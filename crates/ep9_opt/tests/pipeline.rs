@@ -326,6 +326,7 @@ fn random_functions() {
                 exited: &made.exited,
                 live: live.then_some(&made.live),
                 inlinees: &inlinees,
+                signatures: &[],
                 ..request(1, f, &made.facts)
             };
             let end = checked(&req, &|| format!("seed {seed}"));

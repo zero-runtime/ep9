@@ -221,6 +221,17 @@ pub const FI_PARAMETER_COUNT: usize = offset_of!(FunctionInfo, parameter_count);
 /// function's FEEDBACK cell (null: no vector yet).
 pub const FI_FEEDBACK: usize = offset_of!(FunctionInfo, feedback);
 
+/// VM_LAYOUT. The low byte of the upper half of the push word of a FunctionInfo, with the bit [`PUSH_T0`].
+pub const FI_PUSH_BITS: usize = offset_of!(FunctionInfo, push) + 4;
+/// VM_LAYOUT. Set in that byte: the function has no code of form T.
+pub const PUSH_T0: u8 = crate::function_info::push_word::T0 as u8;
+/// VM_LAYOUT. The words that the frames of bodies in optimized text (`crate::deopt`, inline frames) may have above
+/// the registers of their function: that text tests no limit for them, so they lie past `CX_STACK_LIMIT` in the
+/// worst case, and the site room of the VM stack comes after them.
+pub const INLINE_ROOM: u32 = 256;
+/// VM_LAYOUT. The bytes of a FunctionInfo. Those of a unit are 1 array, in the order of the function ids.
+pub const FI_SIZE: usize = size_of::<FunctionInfo>();
+
 // ---- VM frames (frame.rs, H14): byte offsets from fp; FRAME (MC-w16-18) ----
 /// FRAME. Header words between the receiver and `r0`.
 pub const FRAME_HEADER_WORDS: usize = HEADER;
@@ -297,6 +308,15 @@ pub const ELEMENTS_DATA: u32 = elems::DATA as u32;
 pub const FUNCTION_INFO: usize = fun::INFO;
 /// OBJECT_LAYOUT. FUNCTION cell field: its context (Value; `object::fun::CONTEXT`).
 pub const FUNCTION_CONTEXT: usize = fun::CONTEXT;
+/// The kind byte of an ITERATOR cell.
+pub const KIND_ITERATOR: u8 = crate::kinds::ITERATOR.get();
+/// The byte offset of the iterated value of an ITERATOR cell.
+pub const ITERATOR_OBJECT: usize = crate::object::iter::ITERATED;
+/// The byte offset of its next index (an int32 Value).
+pub const ITERATOR_NEXT: usize = crate::object::iter::NEXT;
+/// The byte offset of its kind (an int32 Value); 0: it gives the values.
+pub const ITERATOR_GIVES: usize = crate::object::iter::KIND;
+const _: () = assert!(crate::object::iter_kind::VALUES == 0);
 /// OBJECT_LAYOUT (MC-w16-16). CONTEXT cell: the enclosing context (Value; `object::ctxf`).
 pub const CONTEXT_PREVIOUS: u32 = ctxf::PREVIOUS as u32;
 /// OBJECT_LAYOUT. CONTEXT cell: the scope word (a native word to the context's
@@ -712,6 +732,10 @@ pub struct RuntimeTableTail {
     /// and `Cx::out_pc` the frame and the bytecode where T0 goes on. Then the tier manager hears of the exit
     /// (`TierHooks::on_invalidate`). It never gives 0: an exit that makes no frame ends the process.
     pub deopt_code: RtFn2,
+    /// Entry 34, a new object for optimized code (H41): `(cx, fp, off, ShapeId)`, the ShapeId of a fast shape of
+    /// the kind OBJECT in the low half of the last word. The result is the object, with `undefined` in each
+    /// field; it is never 0. It can run a GC and runs no JS.
+    pub new_object: RtFn1,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -1264,3 +1288,61 @@ pub const FI_FLAG_ASYNC_GENERATOR: u32 = crate::function_info::fi_flags::ASYNC_G
 /// The bit of the slot argument of `poll_loop` ([`RT_POLL_LOOP`]) that optimized text (T2) sets: the sample is
 /// not one of text that waits for it.
 pub const POLL_OPTIMIZED: u64 = 1 << 32;
+
+// ---- the builtins that a unit names (`ep9c`, `ep9_opt`) ----
+/// The builtins that optimized code of a unit has an operation for: the encoding of the `BuiltinId` (the module
+/// in the bits from 9 on, the function below), the module, the function. The ids never change (the append-only
+/// goldens `ids-<module>.txt` of `ep9_builtins`, whose table test reads this list too).
+pub const OPERATIONS: &[(u16, &str, &str)] = &[
+    (8 << 9, "math", "abs"),
+    (8 << 9 | 1, "math", "ceil"),
+    (8 << 9 | 2, "math", "floor"),
+    (8 << 9 | 3, "math", "fround"),
+    (8 << 9 | 4, "math", "max"),
+    (8 << 9 | 5, "math", "min"),
+    (8 << 9 | 7, "math", "round"),
+    (8 << 9 | 8, "math", "sign"),
+    (8 << 9 | 9, "math", "sqrt"),
+    (8 << 9 | 10, "math", "trunc"),
+    (8 << 9 | 11, "math", "clz32"),
+    (8 << 9 | 13, "math", "imul"),
+    (4 << 9 | 8, "number", "parseInt"),
+];
+/// The same for `%ArrayIteratorPrototype%.next`, a function of the table of this crate.
+pub const ARRAY_ITERATOR_NEXT: u16 = {
+    use crate::natives::{VM_MODULE, vm};
+    VM_MODULE.id(vm::ITERATOR_NEXT).bits()
+};
+
+// ---- entry 34, and the room for the new objects of T2 code (H41) ----
+// Appended at the end, so no line above moves: 1 more field at the end of [`RuntimeTableTail`], an H13 index
+// (H13-Q3); no version moves (C-18).
+/// VM_LAYOUT. Entry 34: a new object for optimized code `new_object`.
+pub const RT_NEW_OBJECT: usize = offset_of!(RuntimeTable, tail.new_object);
+/// VM_LAYOUT export of a heap value: the binary logarithm of the size of a page, which is at a multiple of it.
+pub const HEAP_PAGE_LOG2: u32 = ep9_heap::layout::PAGE_SIZE.trailing_zeros();
+/// VM_LAYOUT export of a heap value: the offset in a page of the bits of its cells, 1 bit for 8 bytes.
+pub const HEAP_VO_BITS: usize = ep9_heap::layout::VO_BITS_OFFSET;
+/// OBJECT_LAYOUT. The high half of word 0 of a new ordinary object with no field inside. Their number is in its
+/// top 16 bits.
+pub const NEW_OBJECT_HEADER: u32 = (ep9_value::Word0::pack(
+    ep9_value::ShapeId::new(0),
+    ep9_heap::gc_state::WHITE,
+    crate::kinds::OBJECT.get(),
+    0,
+) >> 32) as u32;
+
+/// The bytes of the cell of an ordinary object with `capacity` fields inside; `None` for more than such an object
+/// can have.
+pub fn new_object_size(capacity: u16) -> Option<u16> {
+    let size = crate::object::obj::FIXED + 8 * usize::from(capacity);
+    let fits = usize::from(capacity) <= crate::object::obj::MAX_INOBJECT;
+    let size = ep9_heap::layout::cell_size_for(size).filter(|_| fits)?;
+    u16::try_from(size).ok()
+}
+/// OBJECT_LAYOUT. The kind byte of a SLOTS cell. An object in dictionary mode has a property table in its place.
+pub const KIND_SLOTS: u8 = crate::kinds::SLOTS.get();
+/// OBJECT_LAYOUT. The offset of the value of `prototype` in the SLOTS cell of a constructor that is no class: its
+/// third property, after `length` and `name`, which are in the FUNCTION cell. It is not configurable, so it stays
+/// there while the function has a SLOTS cell.
+pub const FUNCTION_PROTOTYPE: u32 = crate::shape::slf::DATA as u32;

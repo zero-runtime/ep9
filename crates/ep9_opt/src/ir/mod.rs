@@ -296,6 +296,9 @@ pub struct Block {
     pub entry: Option<FrameId>,
 }
 
+/// The bits of a feedback word in [`Graph::cells`].
+pub const WORD_BITS: u32 = 20;
+
 /// The graph of one function.
 #[derive(Clone, Debug)]
 pub struct Graph {
@@ -315,8 +318,11 @@ pub struct Graph {
     pub frames: Vec<FrameState>,
     /// The shapes of the checks.
     pub shapes: Vec<ShapeFact>,
-    /// The feedback words of the checks.
+    /// The feedback words of the checks. The bits above [`WORD_BITS`]: 0 for a word of the function itself,
+    /// else 1 more than the place in [`Graph::vectors`] of the function that has the word.
     pub cells: Vec<u32>,
+    /// The other functions of the unit whose feedback a check reads: those of bodies.
+    pub vectors: Vec<u32>,
     /// The sets of ShapeIds, each sorted.
     pub ids: Vec<Vec<u32>>,
     /// The places of the sets in [`Graph::ids`], in the order of the sets.
@@ -326,6 +332,9 @@ pub struct Graph {
     /// The ShapeIds of arrays, and those that an added field takes away: an object with one of them can
     /// get another shape between two steps (rule K6 of `keep.rs`).
     pub loose: BTreeSet<u32>,
+    /// The ShapeIds that the graph counts on with no check of them: a unit needs their rows (rule M8 of
+    /// `build/make.rs`).
+    pub counted: BTreeSet<u32>,
     /// The bodies that are in the graph: the instruction of the call or of the access, the copy of its block
     /// ([`Block::copy`]), and the function. Every node of a body has the offset of that instruction and the state
     /// before it (rule V10). In another copy the same call can have no body.
@@ -340,6 +349,10 @@ pub struct Graph {
     /// The calls that go to their callee with no Rust between, each with its operands (rule L9 of
     /// `build/call.rs`).
     pub sites: Vec<(NodeId, Site)>,
+    /// The frames of the bodies that have one (`build/leaf.rs`, the framed form).
+    pub inlines: Vec<Inline>,
+    /// The words that they need above the registers of the function.
+    pub room: u32,
 }
 
 /// The registers of a call.
@@ -353,6 +366,91 @@ pub struct Site {
     pub args: Vec<Register>,
     /// A construct: its feedback slot. The input of its node is new.target.
     pub new: Option<u32>,
+    /// The function that it calls most likely.
+    pub direct: Option<Direct>,
+}
+
+/// How the code knows a function that it calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    /// The one cell of this index of [`LiveIds::holders`](crate::request::LiveIds::holders).
+    Cell(u32),
+    /// Any closure of the function with this id in the unit of the code.
+    Function(u32),
+}
+
+/// A call whose frame is written in place, if the callee is the one that it names (rule L11 of `build/call.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Direct {
+    /// The function.
+    pub who: Who,
+    /// Its parameters.
+    pub params: u32,
+    /// Its registers.
+    pub registers: u32,
+    /// It is sloppy and the call has no receiver: it gets the global object.
+    pub global: bool,
+}
+
+/// The frame of a body: it lies above the frame of its caller, at the place where a call would put it.
+///
+/// ```text
+///  the locals of the function   [ r0 .. ][ .. a1 a0 this | 8 header words ][ r0 .. ][ .. this | header ][ .. ]
+///                                own      the arguments and the header      ^ base   the next inline frame
+/// ```
+///
+/// So each word of it is a local of the outermost function with a number past its own registers: the sync, the
+/// homes and the exit records work for it as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inline {
+    /// The id of the function in its unit.
+    pub function: u32,
+    /// The inline frame of the caller; `None`: the frame of the function itself.
+    pub parent: Option<u32>,
+    /// The local that its `r0` is.
+    pub base: u32,
+    /// Its registers.
+    pub registers: u32,
+    /// Its parameters: the arguments that the frame has a place for.
+    pub params: u32,
+    /// The arguments of the call, at most `params`.
+    pub argc: u32,
+    /// The offset of the call in the caller.
+    pub call: u32,
+    /// The offset of the instruction after it.
+    pub next: u32,
+}
+
+/// The header words between the receiver and `r0`.
+pub const HEADER: u32 = 8;
+
+impl Inline {
+    /// The words of the frame from its last argument to its last register, as locals of the outermost function.
+    pub fn words(&self) -> core::ops::Range<u32> {
+        self.base - HEADER - 1 - self.params..self.base + self.registers
+    }
+
+    /// The register `r` of the body as a local of the outermost function; `None` for one that it has not.
+    pub fn name(&self, r: Register) -> Option<Register> {
+        let i = match (r.local_index(), r.parameter_index()) {
+            (Some(i), _) if i < self.registers => self.base + i,
+            (Some(_), _) => return None,
+            (_, Some(k)) if k < self.params => self.base - HEADER - 2 - k,
+            (_, Some(_)) => return None,
+            _ => self.base - HEADER - 1,
+        };
+        Some(Register::local(i))
+    }
+
+    /// The header word of the function, 6 words below `r0`.
+    pub fn callee(&self) -> Register {
+        Register::local(self.base - 6)
+    }
+
+    /// True for a header word other than the function: no JS value is there.
+    pub fn is_header(&self, local: u32) -> bool {
+        (self.base - HEADER..self.base).contains(&local) && local != self.base - 6
+    }
 }
 
 /// The lengths of the tables of a graph ([`Graph::mark`]).
@@ -360,11 +458,37 @@ pub struct Site {
 pub struct Mark {
     block: BlockId,
     in_block: usize,
-    sizes: [usize; 8],
+    sizes: [usize; 10],
     asked: Asked,
 }
 
 impl Graph {
+    /// The inline frames from the outermost one to `inline`, as indices.
+    pub fn chain(&self, inline: Option<u32>) -> Vec<u32> {
+        let mut all = Vec::new();
+        let mut at = inline;
+        while let Some(i) = at {
+            all.push(i);
+            at = self.inlines.get(i as usize).and_then(|f| f.parent);
+        }
+        all.reverse();
+        all
+    }
+
+    /// The offset in the function itself of the instruction that `state` is for: in a body the outermost call.
+    pub fn root_bc(&self, state: &FrameState) -> u32 {
+        let first = self.chain(state.inline).first().copied();
+        let call = first.and_then(|i| self.inlines.get(i as usize));
+        call.map_or(state.bc, |f| f.call)
+    }
+
+    /// The local after the last register of the innermost frame of `state`: what a callee of it may write starts
+    /// here.
+    pub fn top(&self, state: &FrameState) -> u32 {
+        let frame = state.inline.and_then(|i| self.inlines.get(i as usize));
+        frame.map_or(self.register_count, |f| f.base + f.registers)
+    }
+
     /// The operands of the call `n`, if it goes to its callee with no Rust between.
     pub fn site(&self, n: NodeId) -> Option<&Site> {
         self.sites.iter().find(|s| s.0 == n).map(|s| &s.1)
@@ -384,6 +508,8 @@ impl Graph {
                 self.ids.len(),
                 self.cases.len(),
                 self.bodies.len(),
+                self.inlines.len(),
+                self.sites.len(),
             ],
             asked: self.asked,
         }
@@ -392,7 +518,18 @@ impl Graph {
     /// Takes everything out that came after `mark`. A shape that became loose stays loose: that takes a
     /// fact away and gives none.
     pub fn undo(&mut self, mark: &Mark) {
-        let [blocks, nodes, frames, shapes, cells, ids, cases, bodies] = mark.sizes;
+        let [
+            blocks,
+            nodes,
+            frames,
+            shapes,
+            cells,
+            ids,
+            cases,
+            bodies,
+            inlines,
+            sites,
+        ] = mark.sizes;
         self.blocks.truncate(blocks);
         self.nodes.truncate(nodes);
         self.frames.truncate(frames);
@@ -402,6 +539,8 @@ impl Graph {
         self.ids_in_order.retain(|&i| (i as usize) < ids);
         self.cases.truncate(cases);
         self.bodies.truncate(bodies);
+        self.inlines.truncate(inlines);
+        self.sites.truncate(sites);
         self.asked = mark.asked;
         let block = &mut self.blocks[mark.block.index()];
         block.nodes.truncate(mark.in_block);
@@ -425,15 +564,19 @@ impl Graph {
             frames: Vec::new(),
             shapes: Vec::new(),
             cells: Vec::new(),
+            vectors: Vec::new(),
             ids: Vec::new(),
             ids_in_order: Vec::new(),
             cases: Vec::new(),
             loose: BTreeSet::new(),
+            counted: BTreeSet::new(),
             bodies: Vec::new(),
             claims: Vec::new(),
             asked: Asked::default(),
             osr: false,
             sites: Vec::new(),
+            inlines: Vec::new(),
+            room: 0,
         }
     }
 
@@ -478,6 +621,29 @@ impl Graph {
             self.frames.push(state);
         }
         FrameId::at(self.frames.len() - 1)
+    }
+
+    /// The name of the word `word` in the feedback of the function `of` of the unit, for [`Graph::add_cell`].
+    /// `None`: no room for one more.
+    pub fn word_in(&mut self, of: u32, word: u32) -> Option<u32> {
+        let i = self.vectors.iter().position(|&f| f == of);
+        let i = i.unwrap_or_else(|| {
+            self.vectors.push(of);
+            self.vectors.len() - 1
+        });
+        let high = u32::try_from(i + 1).ok()?;
+        (word >> WORD_BITS == 0 && high >> (32 - WORD_BITS) == 0)
+            .then_some(high << WORD_BITS | word)
+    }
+
+    /// The word that `cell` names, with the function that has it; `None` there: the function of the graph.
+    pub fn word(&self, cell: CellRef) -> Option<(Option<u32>, u32)> {
+        let word = *self.cells.get(cell.index())?;
+        let low = word & ((1 << WORD_BITS) - 1);
+        match (word >> WORD_BITS) as usize {
+            0 => Some((None, low)),
+            i => Some((Some(*self.vectors.get(i - 1)?), low)),
+        }
     }
 
     /// The feedback word `word` as a [`CellRef`]; each word is stored once.

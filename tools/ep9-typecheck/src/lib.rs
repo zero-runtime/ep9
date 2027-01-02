@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 
 /// The `ep9_facts::FACT_SCHEMA_VERSION` that the header names. ep9-typecheck cannot depend on
 /// `ep9_facts` (H26:42 allows only `ep9_hints`), so a test reads the constant from its source.
-pub const FACT_SCHEMA_VERSION: u32 = 2;
+pub const FACT_SCHEMA_VERSION: u32 = 3;
 
 /// The tsrs pin that this binary is built from (`third_party/tsrs.commit`).
 const TSRS_COMMIT_TEXT: &str = include_str!("../../../third_party/tsrs.commit");

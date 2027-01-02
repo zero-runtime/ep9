@@ -183,7 +183,7 @@ fn spots(p: &PropertyFacts) -> Vec<(u8, u16, u16)> {
         .map(|c| match &c.access {
             Access::OwnField { field } => (0, *field, c.receiver.capacity),
             Access::AddField { field, to } => (1, *field, to.capacity),
-            Access::ProtoField { depth, field } => (2, *field, u16::from(*depth)),
+            Access::ProtoField { depth, field, .. } => (2, *field, u16::from(*depth)),
             Access::ArrayLength => (3, 0, 0),
             Access::Getter { depth, .. } => (4, 0, u16::from(*depth)),
             Access::Setter { depth, .. } => (5, 0, u16::from(*depth)),

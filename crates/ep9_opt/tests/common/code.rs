@@ -28,7 +28,7 @@ const SLOTS: u32 = 8;
 const SCOPES: u32 = 4;
 
 /// Opcodes that the builder has a typed form for: they come more often.
-const COMMON: [Opcode; 57] = {
+const COMMON: [Opcode; 59] = {
     use Opcode as O;
     [
         O::LdaZero,
@@ -77,6 +77,8 @@ const COMMON: [Opcode; 57] = {
         O::SetKeyedProperty,
         O::LdaContextSlot,
         O::LdaCurrentContextSlot,
+        O::StaContextSlot,
+        O::StaCurrentContextSlot,
         O::ThrowReferenceErrorIfHole,
         O::GetNamedProperty,
         O::GetNamedProperty,
@@ -172,7 +174,8 @@ impl Made {
                     flags,
                     facts: &self.facts,
                     exited: &b.exited,
-                    live: &b.live,
+                    live: Some(&b.live),
+                    has_vector: true,
                 }
             })
             .collect()
@@ -1003,7 +1006,12 @@ fn named(rng: &mut Rng, store: bool) -> PropertyFacts {
                     field: keys,
                 },
                 0 => Access::Missing { depth: 1 },
-                1 if !store => Access::ProtoField { depth: 1, field: 2 },
+                1 if !store => Access::ProtoField {
+                    depth: 1,
+                    field: 2,
+                    place: FieldPlace::Unknown,
+                    holds: None,
+                },
                 _ => Access::OwnField {
                     field: rng.below(usize::from(keys)) as u16,
                 },

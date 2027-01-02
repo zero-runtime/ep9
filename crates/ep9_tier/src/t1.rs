@@ -54,7 +54,7 @@ use ep9_vm::Dispatch;
 use ep9_vm::layout;
 use ep9_vm::tier::{CodeForm, FunctionRef, HotReason, TierCx, TierHooks, TierState};
 
-use crate::choose::{RUNS, pays};
+use crate::choose::{RUNS, pays, pays_in_t2};
 use crate::exec::{
     CAUSES, COMPILED, ENTERED, LARGEST_TEXT, LOOPS, REFUSED, REFUSED_TEXT, ROUNDS, TEXT,
     TEXT_BY_CLASS,
@@ -98,14 +98,18 @@ const _: () =
 
 /// The table of `--tier=baseline` (`TierStart::Sampled`) with form N code.
 pub(crate) static SAMPLED: TierHooks = TierHooks {
-    on_hot: |cx, f, reason| on_hot_sampled(cx, f, reason, Control::Nested),
+    on_hot: |cx, f, reason| {
+        on_hot_sampled(cx, f, reason, Control::Nested, false);
+    },
     on_osr: |_, _, _| 0,
     on_invalidate: |_, _| {},
 };
 
 /// [`SAMPLED`] with form T code.
 pub(crate) static SAMPLED_T: TierHooks = TierHooks {
-    on_hot: |cx, f, reason| on_hot_sampled(cx, f, reason, Control::Threaded),
+    on_hot: |cx, f, reason| {
+        on_hot_sampled(cx, f, reason, Control::Threaded, false);
+    },
     on_osr: enter_loop,
     on_invalidate: |_, _| {},
 };
@@ -149,19 +153,26 @@ pub(crate) fn hooks(force: bool, control: Control) -> &'static TierHooks {
 /// H38 D8: a function with a vector that runs at a budget poll is hot. It gets T1 code if
 /// `crate::choose` finds that the code pays; if not, it stays Idle for the later samples. In a server
 /// it also has to run [`RUNS`] times in 1 request: until then it waits, and each look asks again.
+///
+/// `t2`: T2 takes the function after T1. True if `f` gets code only for that (`choose::pays_in_t2`).
 pub(crate) fn on_hot_sampled(
     cx: &mut TierCx<'_>,
     f: FunctionRef<'_>,
     reason: HotReason,
     control: Control,
-) {
+    t2: bool,
+) -> bool {
     let hot = matches!(
         reason,
         HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
     );
+    let mut for_t2 = false;
     let wanted = match f.tier().state() {
         TierState::Idle => {
-            hot && hot_again(f) && f.has_vector() && (chosen(f) || pays(cx, f, reason, control))
+            let asked = hot && hot_again(f) && f.has_vector();
+            let pays = asked && (chosen(f) || pays(cx, f, reason, control));
+            for_t2 = asked && !pays && t2 && pays_in_t2(cx, f, reason);
+            pays || for_t2
         }
         TierState::Waiting => hot,
         TierState::Installed | TierState::Refused => false,
@@ -178,6 +189,7 @@ pub(crate) fn on_hot_sampled(
             tier.note_idle_poll(shared_stubs_if_init(control).map(|s| &s.mem));
         }
     }
+    for_t2
 }
 
 /// `TierHooks::on_osr` of form T (H38 D5): the address of the entry for the loop header at `header` in the
@@ -206,7 +218,7 @@ pub(crate) fn enter_loop_of(cx: &mut TierCx<'_>, start: usize, header: u32) -> u
 
 /// One compile per function: an installed or refused function stays as it is, and a function
 /// with no vector waits for the offer of its vector (H38 R10).
-fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
+pub(crate) fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
     if !matches!(f.tier().state(), TierState::Idle | TierState::Waiting) || !f.has_vector() {
         return;
     }

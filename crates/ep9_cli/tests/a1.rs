@@ -238,6 +238,7 @@ fn with_native_f(mut unit: TestUnit, code: &VerifiedUnit) -> TestUnit {
             fuse_count: 0,
             cpu_required: 0,
             loops: Vec::new(),
+            links: Vec::new(),
         }],
     }]);
     unit.header.runtime_table_len = HostInfo::current().runtime_table_len;

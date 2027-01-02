@@ -4,7 +4,8 @@
 //! ```text
 //!  table   uleb records, uleb consts, const* (8 bytes LE: an immediate Value), record*
 //!  record  u8 0 (an exit by speculation), uleb pc, uleb bytecode, uleb counter, uleb slot + 1,
-//!          uleb reason, uleb 0 (inline frames), uleb n, value*
+//!          uleb reason, uleb inline frames, inline*, uleb n, value*
+//!  inline  uleb call, uleb next (offsets in the caller), uleb argc, uleb params, uleb registers
 //!  value   u8 place | form << 4 | accumulator << 7, [zigzag uleb register], payload
 //!            place 0 general register: uleb number       1 native stack: uleb byte offset
 //!                  2 constant: uleb index                3 frame slot: zigzag uleb byte offset
@@ -17,11 +18,12 @@
 //! | M2 | A record lists the registers that the frame does not have ([`SyncPlan::unsynced`](crate::pass::sync::SyncPlan::unsynced)) and the accumulator, if it is live |
 //! | M3 | A value in its home or a constant is a Tagged Value, whatever the form of the node |
 //! | M4 | No cell is in the table: a constant is an immediate Value |
+//! | M6 | An exit in a body with a frame has the inline frames ([`Inline`]), the outermost one first; `bytecode` is an offset of the innermost function. The record then lists each register of the inline frames that is live, also one whose slot has the value: the reader makes the others `undefined`, and the headers. The function of each frame is a value too, in its header word |
 //! | M5 | A double register has no dump word of its own in the form: it is a stack place below 128 |
 
 use ep9_bytecode::Register;
 
-use crate::ir::{Graph, NodeId, Op, Repr};
+use crate::ir::{Graph, Inline, NodeId, Op, Repr};
 use crate::mach::Machine;
 use crate::pass::Passed;
 use crate::regalloc::{Allocation, Loc};
@@ -62,6 +64,8 @@ pub struct ExitRecord {
     pub slot: Option<u32>,
     /// Why the exit is taken: [`UNKNOWN`] or [`SHAPE_DIFFERS`].
     pub reason: u32,
+    /// The frames of the bodies that the exit is in (rule M6).
+    pub inline: Vec<Inline>,
     /// The values.
     pub values: Vec<ExitValue>,
 }
@@ -86,7 +90,9 @@ pub fn record(
     let missing = passed.sync.unsynced(n);
     let mut values = Vec::new();
     for (i, &(r, v)) in state.regs.iter().enumerate() {
-        if missing.contains(&(r, v)) {
+        let inner =
+            state.inline.is_some() && r.local_index().is_some_and(|i| i >= g.register_count);
+        if inner || missing.contains(&(r, v)) {
             let loc = *places.get(i).ok_or(Refusal::Emit)?;
             values.push(value(g, machine, layout, Some(r), v, loc)?);
         }
@@ -106,6 +112,9 @@ pub fn record(
             | Op::StoreCases { .. } => SHAPE_DIFFERS,
             _ => UNKNOWN,
         },
+        inline: (g.chain(state.inline).iter())
+            .map(|&i| g.inlines[i as usize])
+            .collect(),
         values,
     })
 }
@@ -121,6 +130,7 @@ pub fn lost_record(g: &Graph, n: NodeId, pc: u32) -> Result<ExitRecord, Refusal>
         bytecode: next,
         slot: None,
         reason: SHAPE_DIFFERS,
+        inline: Vec::new(),
         values: Vec::new(),
     })
 }
@@ -169,11 +179,16 @@ pub fn write(records: &[ExitRecord]) -> Result<Vec<u8>, Refusal> {
             i as u64,
             slot,
             u64::from(r.reason),
-            0,
-            r.values.len() as u64,
+            r.inline.len() as u64,
         ] {
             uleb(&mut body, field);
         }
+        for f in &r.inline {
+            for field in [f.call, f.next, f.argc, f.params, f.registers] {
+                uleb(&mut body, field.into());
+            }
+        }
+        uleb(&mut body, r.values.len() as u64);
         for v in &r.values {
             let form = match v.repr {
                 Repr::Tagged => 0,

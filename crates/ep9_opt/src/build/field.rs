@@ -19,7 +19,7 @@
 use ep9_bytecode::Opcode;
 use ep9_facts::{Access, ElementsKind, IcState, ObjectKind, SlotFacts};
 
-use super::{Builder, Done, prop};
+use super::{Builder, Done, iter, prop};
 use crate::ir::{FieldAt, Guard, NodeId, Op, ShapeFact, Stores, Ty};
 use crate::request::{OptLayout, Refusal};
 
@@ -55,6 +55,9 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar
     ) {
         return prop::store(b);
+    }
+    if iter::read(b, &insn)? {
+        return Ok(Done::Typed);
     }
     let slot = insn.unsigned(2);
     let Some((SlotFacts::LoadNamed(facts), guard)) = b.fact(slot) else {
@@ -124,6 +127,8 @@ impl Builder<'_> {
         handler: u64,
         guard: Guard,
     ) -> Result<NodeId, Refusal> {
+        // The feedback of a body is that of its own function (rule T9 of `leaf.rs`).
+        let word = self.word(word)?;
         let cell = self.g.add_cell(word);
         // One run of the shape table for each cell, so that the same check is the same op.
         let at = self.g.cells.iter().position(|&w| w == word).unwrap_or(0);

@@ -20,7 +20,7 @@
 //! | V5 | The realm of a function is that of its closure, not the one that runs: a sample at a call comes in the realm of the caller. A body in the text of its caller runs in the realm of the caller, so only a function of the same realm has a row. With no closure, and more than 1 realm in the isolate, no function has one |
 
 use ep9_bytecode::{FeedbackSlotKind, Instruction, Opcode, OperandKind, Register};
-use ep9_facts::{Access, FactSnapshot, IcState, PropertyFacts, SlotFacts};
+use ep9_facts::{Access, FactSnapshot, IcState, PropertyCase, PropertyFacts, SlotFacts};
 
 use super::{Exporter, chain_depth, hc, key_index, native_address};
 use crate::builtins;
@@ -43,9 +43,16 @@ pub struct LiveRows<'t> {
     pub cases: Vec<LiveRow<'t>>,
     /// Its call sites with one callee, sorted by slot.
     pub calls: Vec<LiveTarget<'t>>,
+    /// Its `Construct` sites with one constructor, sorted by slot.
+    pub news: Vec<LiveNew<'t>>,
     /// The functions in the fields of the prototypes that `cases` names. `slot` is the cell index of the holder.
     pub methods: Vec<(u64, LiveTarget<'t>)>,
+    /// The ShapeId of the result objects of the builtin iterators, if one of `calls` is [`ARRAY_NEXT`].
+    pub iter_result: Option<u32>,
 }
+
+/// The function `next` of the iterators of an Array, as a [`TargetIs`]: the table has more than one `next`.
+pub const ARRAY_NEXT: TargetIs<'static> = TargetIs::Builtin("vm", "%ArrayIteratorPrototype%.next");
 
 /// One shape at one named access.
 #[derive(Clone, Copy, Debug)]
@@ -99,6 +106,26 @@ pub struct LiveTarget<'t> {
     pub callee: u32,
     /// What it is.
     pub is: TargetIs<'t>,
+}
+
+/// The constructor of a `Construct` site, a function of a unit, and its objects before their first store.
+#[derive(Clone, Copy, Debug)]
+pub struct LiveNew<'t> {
+    /// The feedback slot.
+    pub slot: u32,
+    /// The function: an index of [`LiveCells`].
+    pub callee: u32,
+    /// The same.
+    pub body: FunctionRef<'t>,
+    /// The ShapeId of a new object.
+    pub first: u32,
+    /// The fields inside it.
+    pub capacity: u16,
+    /// The `prototype` of the constructor, if that can change: an index of [`LiveCells`]. The constructor has it at
+    /// `layout::FUNCTION_PROTOTYPE`.
+    pub prototype: Option<u32>,
+    /// The field initializer of a class: an index of [`LiveCells`], and the function.
+    pub initializer: Option<(u32, FunctionRef<'t>)>,
 }
 
 /// What a [`LiveTarget`] is.
@@ -304,13 +331,47 @@ impl<'t> Look<'_, 't> {
             let i = i as u32;
             if let (K::Call, Some(SlotFacts::Call(f))) = (k, facts.get(id, i))
                 && f.callees.state == IcState::Monomorphic
-                && let Some((callee, is)) = self.callee(i, cells)
             {
                 let slot = i;
-                out.calls.push(LiveTarget { slot, callee, is });
+                let at = self.call_at(i);
+                if at.is_some_and(|at| self.insns[at].opcode == Opcode::Construct) {
+                    out.news.extend(self.constructor(i, cells));
+                } else if let Some((callee, is)) = self.callee(i, cells) {
+                    out.calls.push(LiveTarget { slot, callee, is });
+                    if let (TargetIs::Builtin(_, name), TargetIs::Builtin(_, next)) =
+                        (is, ARRAY_NEXT)
+                        && name == next
+                    {
+                        let shape = shape::made_iter_result_shape(self.rt);
+                        out.iter_result = shape.map(|s| cells.shape(self.rt, s));
+                    }
+                }
             }
         }
         out
+    }
+
+    /// The constructor of the `Construct` at the slot `i`: the key of its slot.
+    fn constructor(&self, i: u32, cells: &mut LiveCells) -> Option<LiveNew<'t>> {
+        let rt = self.rt;
+        let f = feedback::key(self.v, i);
+        // Rule V5.
+        let realm = self.realm?;
+        let info = js_function(realm, f)?;
+        let first = crate::construct_ic::first_object(rt, f)?;
+        let initializer = match first.initializer {
+            Some(i) => Some((i, js_function(realm, i)?)),
+            None => None,
+        };
+        Some(LiveNew {
+            slot: i,
+            callee: cells.add(f),
+            body: FunctionRef::of(info),
+            first: cells.shape(rt, first.shape),
+            capacity: first.capacity,
+            prototype: first.prototype.map(|p| cells.add(p)),
+            initializer: initializer.map(|(i, info)| (cells.add(i), FunctionRef::of(info))),
+        })
     }
 
     /// The rows of the named access at slot `i`; `None`: a key has none.
@@ -337,8 +398,13 @@ impl<'t> Look<'_, 't> {
                     access: LiveAccess::StringLength,
                 })?
             } else {
-                let case = self.ex.case(k, ic::find(self.v, i, k)?, check_chain)?;
-                let case = facts.cases.iter().position(|c| *c == case)? as u32;
+                // The function of the field is read below, from the field itself.
+                let case = self.ex.case(&[], k, ic::find(self.v, i, k)?, check_chain)?;
+                let access = case.access.with_no_function();
+                let same = |c: &PropertyCase| {
+                    c.receiver == case.receiver && c.access.with_no_function() == access
+                };
+                let case = facts.cases.iter().position(same)? as u32;
                 let (handler, access) = self.access(k, raw, cells)?;
                 LiveRow {
                     slot: i,
@@ -482,6 +548,13 @@ impl<'t> Look<'_, 't> {
             for (d, def) in m.defs.iter().enumerate() {
                 let id = m.id(d as u16);
                 if id.bits() == bits {
+                    let next = builtins::BuiltinId::new(
+                        crate::natives::VM_BLOCK,
+                        crate::natives::vm::ITERATOR_NEXT,
+                    );
+                    if bits == next.bits() {
+                        return Some((id, ARRAY_NEXT));
+                    }
                     return Some((id, TargetIs::Builtin(m.name, def.name)));
                 }
             }
@@ -505,12 +578,17 @@ impl<'t> Look<'_, 't> {
                 && kind::is_function(f)
                 && core::ptr::from_ref(object::function_info(f)).addr() == addr
         };
-        let at = self.insns.iter().position(|x| {
-            let slot = (0..x.operand_count()).find(|&j| x.operand_kind(j) == OperandKind::Slot);
-            slot.is_some_and(|j| x.unsigned(j) == i) && x.operand_kind(0) == OperandKind::Reg
-        })?;
+        let at = self.call_at(i)?;
         let f = self.value(self.insns[at].register(0), at, DEEP, &want)?;
         self.target(f, cells)
+    }
+
+    /// The call at the slot `i`: its callee is in operand 0.
+    fn call_at(&self, i: u32) -> Option<usize> {
+        self.insns.iter().position(|x| {
+            let slot = (0..x.operand_count()).find(|&j| x.operand_kind(j) == OperandKind::Slot);
+            slot.is_some_and(|j| x.unsigned(j) == i) && x.operand_kind(0) == OperandKind::Reg
+        })
     }
 
     /// A value that the register `r` can have at the instruction `at`, and that is a `want`: what the last
@@ -652,6 +730,38 @@ fn called(fp: *mut u64, offset: u32) -> Option<u64> {
     let call = slot > 0 && x.operand_kind(0) == OperandKind::Reg;
     // SAFETY: the instruction is one of the function of the frame.
     call.then(|| unsafe { frame_value(fp, x.register(0)) })
+}
+
+/// A closure of `callee` that the call site at the slot `slot` of the function `site` can call: the guess of
+/// rule V3 for a site whose cache has no function. `made`: a closure of `site`, if one is known; `frame`: a live
+/// frame of it.
+pub(crate) fn closure_at(
+    rt: &Runtime,
+    site: &FunctionInfo,
+    made: Option<u64>,
+    frame: Option<*mut u64>,
+    slot: u32,
+    callee: &FunctionInfo,
+) -> Option<u64> {
+    let v = feedback::vector(site)?;
+    if !has_code(site) {
+        return None;
+    }
+    let made = made.filter(|&f| crate::unit_links::is_closure(rt, f, site));
+    let look = Look {
+        rt,
+        fi: site,
+        v,
+        insns: FunctionRef::of(site).instructions().collect(),
+        context: made.map(object::function_context),
+        // `is_closure` takes functions of the realm that runs only.
+        realm: Some(rt.root(Root::Realm)),
+        frame,
+        ex: Exporter::new(rt),
+    };
+    let want = |f: u64| crate::unit_links::is_closure(rt, f, callee);
+    let at = look.call_at(slot)?;
+    look.value(look.insns[at].register(0), at, DEEP, &want)
 }
 
 impl Exporter<'_> {

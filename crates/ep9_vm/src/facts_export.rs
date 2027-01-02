@@ -131,8 +131,8 @@ use std::sync::Arc;
 use ep9_bytecode::{ABI_VERSION, FeedbackSlotKind, Instructions, Opcode, OperandKind, UnitString};
 use ep9_facts::{
     Access, BinaryHint, BindingSet, CallFacts, CloneCase, CloneFacts, ClosureCount, ClosureFacts,
-    CompareHint, ElementsKindSet, FactHeader, FactSnapshot, FactSource, FieldHint, FieldRep,
-    ForInHint, FunctionRef, GlobalFacts, IcState, KeyRef, KeySet, KeyedFacts, KeyedHint,
+    CompareHint, ElementsKindSet, FactHeader, FactSnapshot, FactSource, FieldHint, FieldPlace,
+    FieldRep, ForInHint, FunctionRef, GlobalFacts, IcState, KeyRef, KeySet, KeyedFacts, KeyedHint,
     LiteralFacts, LoopFacts, ObjectKind, PropAttrs, PropertyCase, PropertyFacts, ProtoRef,
     RecordFlags, RecordMeta, ShapeDesc, ShapeFlags, SlotFacts, TargetFacts, TypeSet, UnitHash,
 };
@@ -475,7 +475,7 @@ impl<'a> Exporter<'a> {
         let code = &unit.unit.functions[f as usize].bytecode;
         let kinds = &unit.unit.functions[f as usize].feedback_slots;
         let uses = slot_uses(info, code, kinds.len());
-        debug_assert_eq!(feedback::slot_count(v) as usize, kinds.len());
+        debug_assert!(feedback::slot_count(v) as usize >= kinds.len());
         for (i, (&k, u)) in kinds.iter().zip(&uses).enumerate() {
             let i = i as u32;
             let Some((facts, flags)) =
@@ -507,10 +507,12 @@ impl<'a> Exporter<'a> {
         const NONE: (KeySet, KeyedHint) = (KeySet::EMPTY, KeyedHint::EMPTY);
         let mut flags = RecordFlags::EMPTY;
         let facts = match (k, u.name) {
-            (K::LoadNamed, Some(_)) => SlotFacts::LoadNamed(self.property(v, i, true)),
-            (K::StoreNamed, Some(_)) => SlotFacts::StoreNamed(self.property(v, i, true)),
+            (K::LoadNamed, Some(_)) => SlotFacts::LoadNamed(self.property(units, v, i, true)),
+            (K::StoreNamed, Some(_)) => SlotFacts::StoreNamed(self.property(units, v, i, true)),
             // 0x25 add cases keep no validity cell (ic.rs).
-            (K::DefineNamedOwn, Some(_)) => SlotFacts::DefineNamedOwn(self.property(v, i, false)),
+            (K::DefineNamedOwn, Some(_)) => {
+                SlotFacts::DefineNamedOwn(self.property(units, v, i, false))
+            }
             (K::LoadGlobal, Some(name)) => SlotFacts::LoadGlobal(self.global(v, i, name)),
             (K::LoadGlobalInsideTypeof, Some(name)) => {
                 SlotFacts::LoadGlobalInsideTypeof(self.global(v, i, name))
@@ -813,7 +815,13 @@ impl<'a> Exporter<'a> {
 
     /// The facts of a named-property slot. `check_chain`: an add case checks its validity cell
     /// (0x24, not 0x25).
-    fn property(&mut self, v: u64, i: u32, check_chain: bool) -> PropertyFacts {
+    fn property(
+        &mut self,
+        units: &[KBox<LoadedUnit>],
+        v: u64,
+        i: u32,
+        check_chain: bool,
+    ) -> PropertyFacts {
         let (state, keys) = self.entry(v, i);
         let mut cases: Vec<PropertyCase> = Vec::new();
         for k in keys {
@@ -821,13 +829,23 @@ impl<'a> Exporter<'a> {
                 debug_assert!(false, "a case key with no handler");
                 continue;
             };
-            if let Some(c) = self.case(k, h, check_chain) {
+            if let Some(c) = self.case(units, k, h, check_chain) {
                 cases.push(c);
             }
         }
         // Two live shapes may have one description (for example under an `unknown`
         // prototype). Equal cases merge; a receiver with two different accesses is left out.
         cases.sort();
+        cases.dedup();
+        // Two holders with one description and different functions: the field holds no known one.
+        for j in 1..cases.len() {
+            let (a, b) = (&cases[j - 1], &cases[j]);
+            let access = b.access.with_no_function();
+            if a.receiver == b.receiver && a.access.with_no_function() == access {
+                cases[j - 1].access = access.clone();
+                cases[j].access = access;
+            }
+        }
         cases.dedup();
         let mut keep = vec![true; cases.len()];
         for j in 1..cases.len() {
@@ -846,7 +864,13 @@ impl<'a> Exporter<'a> {
     }
 
     /// The case for key `k` (a shape) and handler `h`, if both have a description.
-    fn case(&mut self, k: u64, h: u64, check_chain: bool) -> Option<PropertyCase> {
+    fn case(
+        &mut self,
+        units: &[KBox<LoadedUnit>],
+        k: u64,
+        h: u64,
+        check_chain: bool,
+    ) -> Option<PropertyCase> {
         if k == ic::KEY_STRING || !is_cell_bits(k) || !shape::is_shape(k) {
             return None;
         }
@@ -872,6 +896,8 @@ impl<'a> Exporter<'a> {
                 hk::PROTO_LOAD if current && r != UNDEFINED => Access::ProtoField {
                     depth: chain_depth(shape::proto(k), Some(r))?,
                     field: key_index(shape::shape_of(r), location)?,
+                    place: field_place(location),
+                    holds: ic::read_field(r, location).and_then(|f| self.function_ref(units, f)),
                 },
                 hk::MISSING if current => Access::Missing {
                     depth: chain_depth(shape::proto(k), None)?,
@@ -894,6 +920,7 @@ impl<'a> Exporter<'a> {
     fn global(&mut self, v: u64, i: u32, name: u64) -> GlobalFacts {
         let (_, keys) = self.entry(v, i);
         let mut bindings = BindingSet::EMPTY;
+        let mut place = FieldPlace::Unknown;
         for k in keys {
             let Some(h) = ic::find(v, i, k) else {
                 continue;
@@ -904,13 +931,17 @@ impl<'a> Exporter<'a> {
             if !val(h).is_int32() {
                 if rd_i32(cell(h), hc::KIND) == hk::GLOBAL {
                     bindings |= BindingSet::DATA;
+                    place = field_place(rd_i32(cell(h), hc::LOCATION));
                 }
                 continue;
             }
             let x = int32_of(h);
             match x & smi::KIND_MASK {
                 // A field case is keyed on the lexical record's shape (`ic::global_case`).
-                smi::FIELD_IN_OBJECT | smi::FIELD_OUT_OF_LINE => bindings |= BindingSet::LEXICAL,
+                smi::FIELD_IN_OBJECT | smi::FIELD_OUT_OF_LINE => {
+                    bindings |= BindingSet::LEXICAL;
+                    place = field_place(x);
+                }
                 // `SLOW`: a dictionary-mode record (the name may be anywhere: nothing known),
                 // a `const` (store), or an accessor or read-only property of the global
                 // object.
@@ -920,8 +951,11 @@ impl<'a> Exporter<'a> {
                 _ => {}
             }
         }
+        // Each new global gives the object another shape and leaves the binding where it is: the cases agree.
+        let one = bindings == BindingSet::DATA || bindings == BindingSet::LEXICAL;
         GlobalFacts {
             bindings,
+            place: if one { place } else { FieldPlace::Unknown },
             values: TypeSet::EMPTY,
         }
     }
@@ -1127,6 +1161,16 @@ fn key_index(s: u64, loc: i32) -> Option<u16> {
     (0..shape::count(s))
         .find(|&i| usize::from(shape::details_at(s, i).field()) == field)
         .and_then(|i| u16::try_from(i).ok())
+}
+
+/// The place that the smi field handler `loc` names.
+fn field_place(loc: i32) -> FieldPlace {
+    let word = u16::try_from((loc >> smi::SHIFT) / 8);
+    match (loc & smi::KIND_MASK, word) {
+        (smi::FIELD_IN_OBJECT, Ok(w)) => FieldPlace::Inside(w),
+        (smi::FIELD_OUT_OF_LINE, Ok(w)) => FieldPlace::Outside(w),
+        _ => FieldPlace::Unknown,
+    }
 }
 
 /// The prototype-chain steps from the prototype `p` of a receiver (1 = `p` itself) to

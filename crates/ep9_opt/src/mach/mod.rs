@@ -93,6 +93,8 @@ pub struct Machine {
     pub back: Gp,
     /// The VM frame pointer. Never allocated; only the return to a site writes it; a compare may read it.
     pub vm_fp: Gp,
+    /// A direct call: the function, the new frame, its FunctionInfo, a free one, the entry of the code.
+    pub call: [Gp; 5],
     /// The byte offset of spill slot 0 from the double dump of an exit.
     pub spill_bias: u32,
     /// What an op needs.
@@ -268,13 +270,30 @@ fn bool_base(v: &ValueBits) -> MachResult<u32> {
     }
 }
 
+/// Where the room for new cells is ([`Mach::alloc_cell`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    /// The offset of the heap word in the isolate.
+    pub heap: u32,
+    /// From there, the address of the next cell.
+    pub cursor: u32,
+    /// From there, the end of the room.
+    pub limit: u32,
+    /// The binary logarithm of the size of a page.
+    pub page: u32,
+    /// The offset in a page of the bits of its cells.
+    pub bits: u32,
+    /// The bytes of the new cell.
+    pub size: u32,
+}
+
 /// The operations that `lower` needs. Every method emits at the end of the stream.
 ///
 /// | Group | Methods |
 /// |---|---|
 /// | stream | `new` `asm` `finish` `offset` `new_label` `bind` `jmp` `brk` |
 /// | moves | `mov` `fmov` `swap` `fswap` `imm64` `imm32` `fimm` `bits_to_f64` `f64_to_bits` |
-/// | memory | `load64` `store64` `load32` `load8` `fload` `fstore` `store_imm` `store32_imm` `copy` `load_ic` `untag_native` `load_data` `heap_const` |
+/// | memory | `load64` `store64` `load32` `load8` `fload` `fstore` `store_imm` `store32_imm` `store32` `copy` `load_ic` `untag_native` `load_data` `heap_const` |
 /// | int32 | `int32` `clz32` |
 /// | double | `float64` `fneg` `float_fn` `int32_to_f64` `truncate_f64` `f64_to_int32` |
 /// | checks | `check_int32` `check_number` `check_bool` `check_cell` `truncate_number` |
@@ -347,6 +366,8 @@ pub trait Mach {
     fn store_imm(&mut self, v: u64, p: Place) -> MachResult;
     /// `[p] = v`, 32 bits. `p` is no [`Place::Item`].
     fn store32_imm(&mut self, v: u32, p: Place) -> MachResult;
+    /// `[p] = src`, the low 32 bits. `p` is no [`Place::Item`].
+    fn store32(&mut self, src: Gp, p: Place) -> MachResult;
     /// `dst` = the address of the live cell `index`: 8 bytes in the text with a `HeapConst` relocation.
     /// aarch64 puts them below the code ([`Mach::finish`]).
     fn heap_const(&mut self, dst: Gp, index: u32) -> MachResult;
@@ -355,6 +376,18 @@ pub trait Mach {
     /// `dst` = the feedback word `word`, through the data register: a load with an `IcCell`
     /// relocation. There is no store through the data register.
     fn load_ic(&mut self, dst: Gp, word: u32) -> MachResult;
+    /// The budget gets the unit back that [`Mach::budget_dec`] took.
+    fn budget_inc(&mut self, budget: u32) -> MachResult;
+    /// To `to` if the address `a` is above the one at `p`.
+    fn br_above(&mut self, a: Gp, p: Place, to: Label) -> MachResult;
+    /// A call of form T whose frame is written but for its native words ([`Mach::direct_way`]): the accumulator is
+    /// `undefined`, `place` and `entry` are the registers of [`Machine::call`]. Then the marker, as in
+    /// [`Mach::site_call`].
+    fn direct_call(&mut self, off: u32, vector: Option<u32>, way: Label) -> MachResult;
+    /// The shared end of the direct calls of a text: the caller's frame and the return address as native words of
+    /// the new frame, whose bits are moved by `native`; then the jump to the entry of a call, `direct` bytes behind
+    /// the entry of the code.
+    fn direct_way(&mut self, native: u64, words: [i32; 2], direct: u32) -> MachResult;
     /// `r` = the address in the native word `r`: the twin of `Ops::untag_native`, and the one place
     /// that decodes one. Only for a word of the VM frame, with the offset that the caller fed in (see
     /// [`Part::NativeFeed`](crate::Part::NativeFeed)).
@@ -435,6 +468,8 @@ pub trait Mach {
     /// To `out` if the 32 bits at `p` are none of `any`, which has at least one number. `p` is no
     /// [`Place::Item`].
     fn br_none32(&mut self, p: Place, any: &[u32], out: Label) -> MachResult;
+    /// The same with the low 32 bits of the feedback words `any` ([`Mach::load_ic`]).
+    fn br_none_ic(&mut self, p: Place, any: &[u32], out: Label) -> MachResult;
     /// To `to` if (the Value `v` is a number) is `when`.
     fn br_number(&mut self, v: Gp, when: bool, to: Label) -> MachResult;
     /// To `out` if bit `n` of `mask` is 0. `n` is a register with a number below 32.
@@ -457,6 +492,11 @@ pub trait Mach {
 
     // ---- address ----
 
+    /// `dst` = the address of `room.size` bytes that no cell has, with the bit of a cell that starts there; to
+    /// `slow` if there is no such room, and then `dst` is as before. It writes nothing into the bytes.
+    fn alloc_cell(&mut self, room: &Room, dst: Gp, temps: (Gp, Gp), slow: Label) -> MachResult;
+    /// `r += by`, 64 bits.
+    fn add_signed(&mut self, r: Gp, by: i32) -> MachResult;
     /// `r += imm`, 64 bits.
     fn add_imm(&mut self, r: Gp, imm: u32) -> MachResult;
     /// `dst` = the address of the shape of `cell`: its cage, with the ShapeId at `id` as the low bits.

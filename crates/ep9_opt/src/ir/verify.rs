@@ -5,13 +5,13 @@
 //! |---|---|
 //! | V1 | A value is made on every path to its use: the maker is above the use in the block, or its block dominates the block of the use. For a phi the use is at the end of the predecessor; for a frame value it is at the guard or the safepoint |
 //! | V2 | A phi has one input for each predecessor, and phis come first in a block |
-//! | V3 | A guard runs before the first effect of its instruction. After an effect of the instruction at `e`, no state may send T0 to an instruction at or before `e`, until a back edge starts the next round of a loop. A state is never after its node |
+//! | V3 | A guard runs before the first effect of its instruction. After an effect of the instruction at `e`, no state may send T0 to an instruction at or before `e`, until a back edge starts the next round of a loop. A state is never after its node. An exit in a body with a frame goes on in the body, which the builder looks at (rule T13 of `build/leaf.rs`). A new object has its state for a collection only: its cold part runs no JS and comes back, so T0 never goes on there, and the rule does not ask it |
 //! | V4 | No cell in the graph: a [`Op::Const`] is an immediate Value, and so is a handler |
-//! | V5 | A value that is live across a JS call is a constant or is in the frame state of the call |
+//! | V5 | A value that is live across a JS call is a constant node or is in the registers of the frame state of the call. The result of a guard of a constant is no constant node |
 //! | V6 | No [`Repr::Raw`] value is live across a safepoint |
 //! | V7 | A type is narrow only for a reason: `ty` holds each type that the op and its inputs give, `trust` is not stronger, and each guard has the policy `Deopt` |
 //! | V8 | A guard at the end of a pre-header with the state of the loop header has the values of the loop entry ([`Graph::entry_from`]): for each register, the input that the phi of the header takes from the pre-header |
-//! | V9 | A field is read or written only below a check that its object has it, with no node between that ends the check ([`Graph::keeps`]): [`Op::CheckShape`], [`Op::CheckShapes`], [`Op::CheckValid`] for a holder, or the [`Op::AddField`] that gave the object its shape. The object of the op is the node of that check. An [`Op::AddField`] needs the check of exactly its shape, and that shape is in [`Graph::loose`] |
+//! | V9 | A field is read or written only below a check that its object has it, with no node between that ends the check ([`Graph::keeps`]): [`Op::CheckShape`], [`Op::CheckShapes`], [`Op::CheckValid`] for a holder, or the [`Op::AddField`] or the [`Op::NewObject`] that gave the object its shape. An [`Op::InitField`] comes below its [`Op::NewObject`] with no safepoint between. The object of the op is the node of that check. An [`Op::AddField`] needs the check of exactly its shape, and that shape is in [`Graph::loose`] |
 //! | V10 | A node of a body ([`Graph::bodies`], in the same copy of its block) is no safepoint and reads no word of the frame, of the FunctionInfo or of the feedback: an exit is the only way out of it, and the frame there is that of the caller before the call |
 //! | V11 | The claim of a loop phi ([`Graph::claims`]) holds: each input is inside it, with all claims taken as true (rule R2 of `ir/range.rs`) |
 //! | V12 | An int32 operation without a check ([`super::Int32Op::AddIn`] and the others) can not fail that check, by the ranges of its inputs. A product with no test for -0 can not be -0, or no use of it can tell -0 from 0 ([`super::range::sees_zero`]) |
@@ -25,7 +25,7 @@
 use core::fmt;
 
 use super::analysis::{Analysis, Liveness};
-use super::frame::frame_order;
+use super::frame::{FrameState, frame_order};
 use super::range::{Ranges, sees_zero};
 use super::ty::Ty;
 use super::{BlockId, Graph, IdSet, Int32Op, JsValue, NodeId, Op, Repr, Safepoint, Takes};
@@ -329,6 +329,7 @@ impl Verifier<'_> {
                         node.op,
                         Op::StoreField { barrier: false, .. }
                             | Op::StoreCases { barrier: false, .. }
+                            | Op::StoreContextSlot { barrier: false, .. }
                     ) && i == 1
                         && r == Repr::Tagged
                         && !g.node(v).ty.disjoint(Ty::CELL)
@@ -341,9 +342,12 @@ impl Verifier<'_> {
                         self.bad(Rule::Form, b, Some(n), format!("input {i} ({v})"));
                     }
                 }
+                // A call at the offset of a body is the one behind the bodies (rule L7 of `build/call.rs`).
                 let at = (node.bc, g.block(b).copy);
                 if g.bodies.iter().any(|&(bc, copy, _)| (bc, copy) == at)
-                    && !crate::build::leaf::may_be_in_body(node.op, false)
+                    && !(node.op == Op::CallAny && self.is_behind_bodies(b))
+                    && !self.has_own_frame(n)
+                    && !crate::build::leaf::may_be_in_body(g, node.op, false)
                 {
                     self.bad(Rule::Body, b, Some(n), "not in a body");
                 }
@@ -422,14 +426,15 @@ impl Verifier<'_> {
                     .all(|w| frame_order(w[0].0) < frame_order(w[1].0));
                 let inside = state.regs.iter().all(|&(r, _)| {
                     r.is_receiver()
-                        || r.local_index().is_some_and(|i| i < g.register_count)
+                        || r.local_index()
+                            .is_some_and(|i| i < g.register_count + g.room)
                         || r.parameter_index().is_some_and(|k| k < g.parameter_count)
                 });
                 if !sorted || !inside {
                     self.bad(Rule::State, b, Some(n), "registers out of order or range");
                 }
-                if state.parent.is_some() {
-                    self.bad(Rule::State, b, Some(n), "an inline frame");
+                if state.inline.is_some_and(|i| i as usize >= g.inlines.len()) {
+                    self.bad(Rule::State, b, Some(n), "an inline frame not in its table");
                 }
                 for v in state.values() {
                     if !g.may_be_in_state(v) {
@@ -449,7 +454,7 @@ impl Verifier<'_> {
                             "the accumulator is not the state's",
                         );
                     }
-                    if state.bc != g.node(n).bc {
+                    if g.root_bc(state) != g.node(n).bc {
                         self.bad(Rule::State, b, Some(n), "the state of another instruction");
                     }
                 }
@@ -567,7 +572,10 @@ impl Verifier<'_> {
             let next = next.filter(|&bc| g.osr && bc < g.block(b).bc);
             for (i, &n) in g.block(b).nodes.iter().enumerate() {
                 let node = g.node(n);
-                if let Some(state) = g.frame_of(n) {
+                // The exit of a body with a frame does not run the call again. A new object has no exit.
+                let leaves = !matches!(node.op, Op::NewObject { .. });
+                let state = g.frame_of(n).filter(|s| s.inline.is_none() && leaves);
+                if let Some(state) = state {
                     let round = next == Some(state.bc) && last.is_none_or(|e| e < i);
                     if state.bc < floor && !round {
                         let text = format!(
@@ -600,7 +608,9 @@ impl Verifier<'_> {
             let header = g.block(l.header);
             let want = g.entry_from(l.header, pre);
             for &n in &g.block(pre).nodes {
-                let Some(state) = g.frame_of(n).filter(|s| s.bc == header.bc) else {
+                // The offset in the state of a body with a frame is one of another function. No body has a loop.
+                let here = |s: &&FrameState| s.inline.is_none() && s.bc == header.bc;
+                let Some(state) = g.frame_of(n).filter(here) else {
                     continue;
                 };
                 let Some(want) = &want else {
@@ -624,6 +634,30 @@ impl Verifier<'_> {
         }
     }
 
+    /// The node is of a body with a frame: another function of the same call can have a leaf.
+    fn has_own_frame(&self, n: NodeId) -> bool {
+        let g = self.g;
+        match g.node(n).op {
+            Op::SlotLoad(r) => {
+                let at = r.local_index();
+                (g.inlines.iter()).any(|i| at.is_some_and(|at| at >= i.words().start))
+            }
+            _ => g.frame_of(n).is_some_and(|s| s.inline.is_some()),
+        }
+    }
+
+    /// The way to `b` is that of a callee that is none of the functions with a body.
+    fn is_behind_bodies(&self, b: BlockId) -> bool {
+        let g = self.g;
+        let [p] = g.block(b).preds[..] else {
+            return false;
+        };
+        let test = g.block(p).nodes.last().map(|&n| g.node(n));
+        test.filter(|t| t.op == Op::Branch)
+            .and_then(|t| t.ins.first())
+            .is_some_and(|&v| matches!(g.node(v).op, Op::Is(_) | Op::IsTarget(_)))
+    }
+
     /// V9. The walk is that of [`super::Known`], but with every check and by its node.
     fn known(&mut self, a: &Analysis) {
         let g = self.g;
@@ -633,6 +667,7 @@ impl Verifier<'_> {
                 Op::LoadField { .. }
                     | Op::LoadSlotsField { .. }
                     | Op::StoreField { .. }
+                    | Op::InitField { .. }
                     | Op::AddField { .. }
             )
         };
@@ -650,9 +685,19 @@ impl Verifier<'_> {
             if let Some((_, w)) = writers.iter().find(|w| w.0 == b) {
                 held.retain(|h| w.iter().all(|&by| g.keeps(by, h.1, None)));
             }
+            // The object whose fields can get their first values.
+            let mut new = None;
             for &n in &g.block(b).nodes {
                 let node = g.node(n);
                 let object = node.ins.first().copied();
+                match node.op {
+                    Op::NewObject { .. } => new = Some(n),
+                    Op::InitField { .. } if object != new => {
+                        self.bad(Rule::Known, b, Some(n), "the object is not new");
+                    }
+                    op if op.safepoint() != Safepoint::None => new = None,
+                    _ => {}
+                }
                 if uses(node.op) {
                     let mut checks = held.iter().filter(|h| Some(h.0) == object);
                     let good = match node.op {
@@ -672,10 +717,17 @@ impl Verifier<'_> {
                     held.retain(|h| g.keeps(n, h.1, None));
                 }
                 match (node.op, object) {
-                    (Op::CheckShape { .. } | Op::CheckShapes(_) | Op::CheckValid { .. }, _) => {
+                    (
+                        Op::CheckShape { .. }
+                        | Op::CheckShapes(_)
+                        | Op::CheckValid { .. }
+                        | Op::CheckIter,
+                        _,
+                    ) => {
                         held.push((n, node.op));
                     }
                     (Op::AddField { to, .. }, Some(o)) => held.push((o, Op::CheckShapes(to))),
+                    (Op::NewObject { shape, .. }, _) => held.push((n, Op::CheckShapes(shape))),
                     _ => {}
                 }
             }
@@ -759,7 +811,7 @@ impl Verifier<'_> {
                         bad.push((Rule::RawLive, n, format!("{v} is an inner address")));
                     }
                     let js = g.js(v);
-                    if op.is_js_call() && matches!(js, JsValue::Node(_)) && !homes.contains(&js) {
+                    if op.is_js_call() && !g.const_node(v) && !homes.contains(&js) {
                         bad.push((Rule::CallHome, n, format!("{v} has no home")));
                     }
                 }
@@ -776,6 +828,7 @@ fn tables(g: &Graph, op: Op) -> Option<&'static str> {
     let ids = |set: IdSet| !g.ids_of(set).is_empty();
     let good = match op {
         Op::CheckShapes(set) => ids(set),
+        Op::NewObject { shape, .. } => g.ids_of(shape).len() == 1,
         Op::LoadCases(list) => {
             let cases = g.cases_of(list);
             !cases.is_empty() && cases.iter().all(|c| ids(c.ids))

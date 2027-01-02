@@ -73,6 +73,12 @@ Float64ToInt32 | int32 | true | None | false | false | false
 CheckIs(h3) | tagged | true | None | false | false | false
 Is(h3) | bool | false | None | false | true | true
 ContextOf(h3) | tagged | false | None | false | true | true
+FunctionContext | tagged | false | None | false | true | true
+ConstOf(k3) | tagged | false | None | false | true | true
+CheckTarget(f3) | tagged | true | None | false | false | false
+IsTarget(f3) | bool | false | None | false | true | true
+CheckIter | tagged | true | None | false | false | false
+IterResult | tagged | false | None | false | false | true
 CheckObject | tagged | true | None | false | false | false
 Truthy | bool | false | None | false | true | true
 BoolNot | bool | false | None | false | true | true
@@ -88,6 +94,8 @@ LoadElement(both) | tagged | true | None | false | false | false
 LoadElement(values, inside) | tagged | true | None | false | false | false
 StoreElement(doubles) | none | true | Cold | true | false | false
 LoadContextSlot(^1, 2) | tagged | true | None | false | false | false
+StoreContextSlot(^1, 2) | none | true | None | true | false | false
+StoreContextSlot(^0, 3, barrier) | none | true | Cold | true | false | false
 Realm(Global) | tagged | false | None | false | true | true
 Realm(Lexical) | tagged | false | None | false | true | true
 CheckShapes(i0) | tagged | true | None | false | false | false

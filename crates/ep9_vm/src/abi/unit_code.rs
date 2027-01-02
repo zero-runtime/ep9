@@ -242,7 +242,19 @@ impl Cx<'_> {
         unwind: &[u8],
         pads: bool,
         host_cpu: u64,
-        functions: &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>, Vec<u8>)],
+        functions: &[(
+            u32,
+            [u8; 16],
+            u8,
+            u8,
+            u8,
+            u32,
+            u32,
+            u64,
+            Vec<u32>,
+            Vec<u8>,
+            Vec<u32>,
+        )],
     ) -> Option<UnitCode> {
         let rows = functions
             .iter()
@@ -258,6 +270,7 @@ impl Cx<'_> {
                     cpu,
                     ref loops,
                     ref deopt,
+                    ref links,
                 )| {
                     crate::unit_hot::Row {
                         function,
@@ -270,6 +283,7 @@ impl Cx<'_> {
                         cpu,
                         loops: loops.clone().into_boxed_slice(),
                         deopt: deopt.clone().into_boxed_slice(),
+                        links: links.clone().into_boxed_slice(),
                     }
                 },
             )

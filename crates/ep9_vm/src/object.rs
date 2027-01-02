@@ -775,12 +775,24 @@ pub(crate) fn alloc_from_shape(rt: &Runtime, k: KindId, shape: u64) -> CellPtr {
 /// `new F` when `slack::instance_capacity` knows no store count for F; else
 /// OrdinaryCreateFromConstructor sizes the object itself, `slack.rs`). GC point.
 pub(crate) fn new_object(rt: &Runtime, proto: u64) -> u64 {
-    let cap = if proto == rt.root(Root::ObjectPrototype) {
+    new_object_with_capacity(rt, proto, usual_capacity(rt, proto))
+}
+
+/// The in-object slots of an object with the prototype `proto` whose fields nobody counted.
+#[inline(always)]
+fn usual_capacity(rt: &Runtime, proto: u64) -> usize {
+    if proto == rt.root(Root::ObjectPrototype) {
         4
     } else {
         usize::from(crate::slack::GENEROUS)
-    };
-    new_object_with_capacity(rt, proto, cap)
+    }
+}
+
+/// The in-object slots of the objects of a constructor with the prototype `proto` and the count `n` of its fields
+/// (`slack::instance_capacity`), as `call::construct_receiver` makes them.
+pub(crate) fn first_capacity(rt: &Runtime, proto: u64, n: Option<usize>) -> u8 {
+    n.unwrap_or_else(|| usual_capacity(rt, proto))
+        .min(obj::MAX_INOBJECT) as u8
 }
 
 /// An ordinary object with `capacity` in-object slots (literals: one per named key, at most

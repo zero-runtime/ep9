@@ -118,6 +118,7 @@ fn var(kind: VariantKind, low: u8, entry: u32, cpu: u64) -> Variant {
         fuse_count: 0,
         cpu_required: cpu,
         loops: Vec::new(),
+        links: Vec::new(),
     }
 }
 

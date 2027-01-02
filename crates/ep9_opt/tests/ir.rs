@@ -84,6 +84,12 @@ fn the_table_of_the_ops() {
         Op::CheckIs(3),
         Op::Is(3),
         Op::ContextOf(3),
+        Op::FunctionContext,
+        Op::ConstOf(3),
+        Op::CheckTarget(3),
+        Op::IsTarget(3),
+        Op::CheckIter,
+        Op::IterResult,
         Op::CheckObject,
         Op::Truthy,
         Op::BoolNot,
@@ -108,6 +114,16 @@ fn the_table_of_the_ops() {
             inside: false,
         },
         Op::LoadContextSlot { depth: 1, index: 2 },
+        Op::StoreContextSlot {
+            depth: 1,
+            index: 2,
+            barrier: false,
+        },
+        Op::StoreContextSlot {
+            depth: 0,
+            index: 3,
+            barrier: true,
+        },
         Op::Realm(RealmCell::Global),
         Op::Realm(RealmCell::Lexical),
         Op::CheckShapes(IdSet(0)),
@@ -179,7 +195,9 @@ fn the_table_of_the_ops() {
         // Only a store of a value that is no cell runs nothing of T0.
         let plain = matches!(
             op,
-            Op::StoreField { barrier: false, .. } | Op::StoreCases { barrier: false, .. }
+            Op::StoreField { barrier: false, .. }
+                | Op::StoreCases { barrier: false, .. }
+                | Op::StoreContextSlot { barrier: false, .. }
         );
         assert_eq!(op.is_effect() && op.safepoint() == Safepoint::None, plain);
         let (min, max) = op.arity();

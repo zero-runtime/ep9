@@ -389,3 +389,15 @@ fn the_list_check_finds_each_fault() {
         );
     }
 }
+
+/// The list of `ep9_vm::layout` for optimized code in units has the ids of this table.
+#[test]
+fn the_operations_of_units_are_these_functions() {
+    for &(bits, module, name) in ep9_vm::layout::OPERATIONS {
+        let m = MODULES.iter().find(|m| m.name == module);
+        let m = m.unwrap_or_else(|| panic!("no module {module}"));
+        let at = m.defs.iter().position(|d| d.name == name);
+        let at = at.unwrap_or_else(|| panic!("no {module}.{name}"));
+        assert_eq!(m.id(at as u16).bits(), bits, "{module}.{name}");
+    }
+}

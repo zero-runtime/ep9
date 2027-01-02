@@ -264,9 +264,9 @@ impl Drop for VmStack {
             unsafe { pages.clear_and_recycle(len) };
         } else if self.touched.get() {
             // SAFETY: Every valid VM stack word (Value, native word, int32) is non-zero
-            // (`ep9_value` zero niche) and frame/T1/scratch writes advance contiguously from
-            // `base` without skipping an entire OS page (>= 4 KiB > `PAST_END * 8`). Direct
-            // `end()` accesses take the `full_dirty` branch above.
+            // (`ep9_value` zero niche) and the writes advance from `base` without skipping a whole OS
+            // page (>= 4 KiB): a gap is in the room of optimized bodies, at most `INLINE_ROOM * 8` = 2 KiB.
+            // Direct `end()` accesses take the `full_dirty` branch above.
             unsafe { pages.zero_nonzero_prefix_and_recycle() };
         } else {
             // SAFETY: Neither `base()` nor `end()` was called, so no byte of `pages` was written

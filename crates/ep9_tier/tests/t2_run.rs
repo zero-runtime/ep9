@@ -55,6 +55,18 @@ fn on_a_large_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -
 /// The text of the completion value of the script `src`, or the message of the uncaught exception. `stress`: a
 /// collection before every n-th allocation.
 fn run(flags: TierFlags, dispatch: Dispatch, src: &str, stress: u32) -> Result<String, String> {
+    let usual = IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD;
+    run_with(flags, dispatch, src, stress, usual)
+}
+
+/// [`run`] in an isolate where a function gets its feedback vector at its `threshold`-th call, or at a poll.
+fn run_with(
+    flags: TierFlags,
+    dispatch: Dispatch,
+    src: &str,
+    stress: u32,
+    threshold: u32,
+) -> Result<String, String> {
     let exec = match flags.on() {
         false => ExecOptions::jit(),
         true => exec_options_for(Preset::JIT, flags, dispatch).expect("T2 in this build"),
@@ -62,6 +74,7 @@ fn run(flags: TierFlags, dispatch: Dispatch, src: &str, stress: u32) -> Result<S
     let mut config = IsolateConfig {
         dispatch,
         builtins: Some(&ep9_builtins::TABLE),
+        feedback_threshold: threshold,
         ..IsolateConfig::default()
     };
     config.heap.gc_stress = stress;
@@ -104,7 +117,7 @@ fn a_loop_of_numbers_goes_up_and_comes_back() {
 }
 
 /// Programs with one shape each of what T2 has typed code for. `run(n)` is hot; the text is its results.
-const PROGRAMS: [(&str, &str); 10] = [
+const PROGRAMS: [(&str, &str); 22] = [
     (
         "numbers and arrays",
         "function run(n) { const a = [], b = [0.5]; let s = 0, d = 1.25;
@@ -172,6 +185,93 @@ const PROGRAMS: [(&str, &str); 10] = [
         "strings and undefined",
         "function run(n) { let s = 0, t = 'abc', u; for (let i = 0; i < n; i++) { s += t.length; if (u === undefined) u = i; else if (typeof u === 'number' && i > 5) u = undefined;
              if (s > 40) { t = t + 'd'; s = 0; } if (t.length > 20) t = ''; } return s + t + String(u); }",
+    ),
+    // The bodies with frames: a step, a call and an exit in the middle of them.
+    (
+        "bodies that write what they closed over",
+        "const make = (k) => { let sum = 0, last; return { add(x) { sum = sum + x * k; last = x; return sum; }, get(y) { return last === undefined ? y : sum + last; } }; };
+         const one = make(2); let two = 0; function put(x, y) { two = x; if (y === undefined) two += 1; return two + (y ?? 0.5); }
+         function run(n) { let s = 0; for (let i = 0; i < n; i++) { s += one.add(i & 3); s += put(i) + put(i, 2) + put(i, 3, 4); if (i % 6 === 5) s += one.get(1); s = s % 1000; } return s + ',' + two; }",
+    ),
+    (
+        "bodies in bodies",
+        "const log = []; function c(x, y) { if (x > 7) log.push(x); return x * y; } function b(x) { const v = c(x, 2) + c(x + 1, 0.5); return v + 'b'.length; }
+         function a(x, y, z) { const t = b(x); y = y + t; return z === undefined ? y : b(z) + y; }
+         function run(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + a(i, s) + a(i, 1, i & 7)) % 512; const k = log.length; log.length = 0; return s + ',' + k; }",
+    ),
+    (
+        "the frames of an error",
+        "function deep(x) { if (x % 5 === 4) return new Error('d' + x).stack.split('\\n').slice(0, 5).map((l) => l.replace(/^.*@|^ *at /, '')).join('<'); return x; }
+         function mid(x, y) {
+           const v = deep(x);
+           return y + v; }
+         const o = { top(x) { return mid(x,
+             this.k) + 1; }, k: 'k' };
+         function run(n) { let s = ''; for (let i = 0; i < n; i++) s = (s + o.top(i)).slice(-300); return s; }",
+    ),
+    (
+        "throws out of bodies",
+        "let g = 0; const boom = (x) => { g = x; if (x % 6 === 5) throw new RangeError('b' + x); return x; };
+         function inner(x, o) { o.n = x; const v = boom(x) + o.n; o.n = v; return v; } function outer(x, o) { return inner(x, o) + inner(x + 1, o) + 1; }
+         function run(n) { let s = 0, k = 1; const o = { n: 0 }; for (let i = 0; i < n; i++) { k = i; try { k = i + 0.5; s += outer(i, o); k = 7; } catch (e) { s += k + o.n + g; if (!(e instanceof RangeError)) throw e; } } return s; }",
+    ),
+    (
+        "bodies that make objects and call themselves",
+        "function V(x, y) { this.x = x; this.y = y; } V.prototype.plus = function (o) { return new V(this.x + o.x, this.y + o.y); }; V.prototype.dot = function (o) { return this.x * o.x + this.y * o.y; };
+         V.prototype.unit = function () { return this.plus(new V(1, 0.5)); }; function down(n) { return n < 1 ? [] : [n, ...down(n - 1)]; } function even(n) { return n === 0 ? true : odd(n - 1); } function odd(n) { return n === 0 ? false : even(n - 1); }
+         function f(n) { return n < 2 ? n : f(n - 1) + f(n - 2); } function loose() { return typeof this + (this === globalThis); }
+         function run(n) { let v = new V(1, 2), s = ''; for (let i = 0; i < n; i++) { v = v.unit(); s = v.dot(v) + ',' + down(i & 3).length + even(i & 15) + f(i & 7) + loose(); } return s; }",
+    ),
+    (
+        "constructors that count before they store",
+        "let made = 0; class Counted { constructor() { made++; this.id = made; } } class Two { constructor(o) { o.n = o.n + 1; this.a = o.n; this.b = o; } } function one(o) { const c = new Counted(); o.n = o.n + c.id; return c; }
+         function run(n) { let s = 0; const o = { n: 0 }; for (let i = 0; i < n; i++) { const a = new Counted(), b = one(o), c = new Two(o); s = s + a.id + b.id + c.a + c.b.n; if (i % 9 === 8) o.n = 0.5; } return s + made; }",
+    ),
+    // Calls with a frame in place, calls with more than one function, steps of iterators, stores into contexts.
+    (
+        "calls that write the frame of their callee",
+        "'use strict'; function long(a, b, c) { let s = a; for (let i = 0; i < 3; i++) s += i * (b ?? 2); if (c === undefined) s += 0.5; if (s > 90) { const f = () => s; s = f() - 90; } return s; }
+         function deep(n) { return n > 0 ? 1 + deep(n - 1) : 0; } function endless(n) { return endless(n + 1) + 1; } function self(x) { return this === undefined ? x : 'bad'; }
+         const o = { k: 3, m(a, b) { for (let i = 0; i < 2; i++) a += this.k; return a + (b === undefined ? 1 : b); } };
+         function run(n) { let s = 0; for (let i = 0; i < n; i++) { s += long(s, i) + long(1) + long(1, 2, 3, 4) + o.m(i) + o.m(i, 1, 2) + deep(i) + self(1); s %= 100; if (i % 9 === 8) try { endless(0); } catch (e) { s += e instanceof RangeError ? 1 : 'bad'; } } return s; }",
+    ),
+    (
+        "calls with more than one function",
+        "class A { constructor(v) { this.v = v; } f(x) { return this.v + x; } g(x, y) { let s = 0; for (let i = 0; i < 2; i++) s += x; return s + (y ?? this.v); } } class B extends A { f(x) { if (x > 9) throw new Error('B' + x); return this.v * x; } }
+         class C extends A { constructor(v) { super(v); this.w = 1; } f(x) { return helper(this, x) + this.w; } g(x) { for (const k of [1, 2]) x += k; return x; } } class D { constructor() { this.v = 1; } f(x) { return x; } g() { return new Error('D').stack.split('\\n').length > 0 ? 1 : 0; } }
+         function helper(o, x) { return o.v - x; } const all = [new A(1), new B(2), new C(3), new D(), new A(4)];
+         function run(n) { let s = 0, old = A.prototype.f; for (let i = 0; i < n; i++) { const o = all[i % 5]; try { s += o.f(i % 13) + o.g(i, i & 1 ? undefined : 2) + o.f(1); } catch (e) { s += e.message.length; }
+             if (i === n - 4) A.prototype.f = function (x) { return x * 100; }; if (i === n - 2) A.prototype.f = Math.abs; } A.prototype.f = old; return s; }",
+    ),
+    (
+        "iterators of arrays",
+        "const ints = [1, 2, 3, 4], half = [0.5, 1.5], mix = ['a', { k: 1 }, 3], holes = [1, , 3], none = []; class L extends Array {} const l = L.from([5, 6]); const t = new Uint8Array([7, 8]);
+         function sum(a) { let s = ''; for (const x of a) s += typeof x === 'object' ? x.k : x; return s; }
+         function grow(a) { const b = a.slice(); let s = 0; for (const x of b) { s += x; if (b.length < 7) b.push(s); if (x === 3) b.length = 5; } return s + b.length; }
+         function outer(n) { for (const x of ints) { if (x === n) return x; for (const y of ints) { if (y > x) break; if (y === n) continue; n += y & 1; } } return -n; }
+         function pair(a) { const [x, y = 9, ...z] = a; let u, v; [u, v] = [y, x]; return x + ',' + u + v + z.length; }
+         function twice(a) { const it = a[Symbol.iterator](); let s = 0; for (const x of it) { s += x; if (x > 1) break; } for (const x of it) s += x * 10; a.push(5); const r = it.next(); a.pop(); return s + ',' + r.done + r.value; }
+         function run(n) { let s = ''; for (let i = 0; i < n; i++) { s = (s + sum(ints) + sum(half) + sum(none) + sum(mix) + grow(ints) + outer(i & 7) + pair(ints) + pair(half) + pair([i]) + twice([1, 2, 3])).slice(-200); if (i % 4 === 3) s += sum(holes) + sum(l) + sum(t) + sum('xy') + sum(new Set([1, 2]));
+             if (i === n - 3) { const p = [][Symbol.iterator]().__proto__, next = p.next; let c = 0; p.next = function () { c++; return next.call(this); }; s += sum(ints) + pair(ints) + c; p.next = next; } } return s; }",
+    ),
+    (
+        "ways out of finally blocks",
+        "let log = 0; const all = [3, 1, 4, 1, 5];
+         function one(n) { try { if (n === 1) return 'r' + n; if (n === 2) throw n; log++; } finally { log += 2; } return 'n' + n; }
+         function loops(n) { let s = 0; out: for (let i = 0; i < 4; i++) { for (const x of all) { try { if (x === n) continue out; if (x + i === n) break; if (x * i === n) return s; s += x; } finally { s += 100; } } s += 1000; } return -s; }
+         function over(n) { for (const x of all) { try { if (x > n) return x; } finally { if (x === 4) continue; if (x === 5) break; } log += x; } return 'end'; }
+         function deep(n) { try { try { return n % 3 ? n : one(n % 5 === 2 ? 3 : n % 5); } finally { log++; if (n % 7 === 6) return 'over'; } } finally { log += 3; } }
+         function run(n) { let s = ''; log = 0; for (let i = 0; i < n; i++) { let r; try { r = one(i % 4); } catch (e) { r = 'c' + e; } s = (s + r + loops(i % 9) + over(i % 6) + deep(i)).slice(-150); } return s + log; }",
+    ),
+    (
+        "counters in contexts",
+        "function maker(k) { let n = 0, last = null, d = 0.5; const o = { inc() { n++; return n; }, add(x) { d = d * 0.5 + x; return () => { n = n + k; last = { n, d }; return last; }; }, all() { return n + ',' + d + (last ? last.n : ''); }, set(x) { last = x; } }; return o; }
+         const a = maker(2), b = maker(3); { let block = 1; var bump = (x) => { block = block + x | 0; { let inner = block; return () => { inner += 1; block = inner; return inner; }; } }; }
+         function run(n) { let s = 0; for (let i = 0; i < n; i++) { const o = i & 1 ? a : b; s += o.inc() + o.add(i)().d + bump(i)() + a.inc(); if (i % 5 === 4) o.set({ n: 'x' + i }); s %= 1000; } return s + a.all() + b.all(); }",
+    ),
+    (
+        "sorts and maps with callbacks",
+        "function run(n) { let s = 0; const a = []; for (let i = 0; i < n; i++) { a.push((i * 7) % 11); const k = i; s += a.map((x) => x * 3 + k).filter((x) => x % 4 !== k % 4).reduce((p, x) => p + x, 0); a.sort((x, y) => { if (y === 10) s++; return x - y; }); a.forEach((x, j) => { s += x * j; }); s %= 10007; } return s + ',' + a; }",
     ),
 ];
 
@@ -249,6 +349,72 @@ fn a_collection_can_come_at_each_allocation() {
             }
         }
     });
+}
+
+/// The 2 tests below: `src` in T2, with a collection before each n-th allocation and without one.
+fn lives_over_a_collection(src: String) {
+    let _lock = lock();
+    on_a_large_stack(move || {
+        let want = run(TierFlags::OFF, Dispatch::Match, &src, 0);
+        assert!(want.is_ok(), "{want:?}");
+        for dispatch in [Dispatch::Sibling, Dispatch::Match] {
+            for stress in [1, 3, 7, 13, 0] {
+                let got = run(FORCED, dispatch, &src, stress);
+                assert_eq!(got, want, "{dispatch:?}, stress {stress}");
+            }
+        }
+    });
+}
+
+/// `a` to `d` have no place but the registers of the frame of `body` when a new object there finds no room.
+#[test]
+fn a_new_object_in_a_body_keeps_the_values_of_the_body() {
+    lives_over_a_collection(
+        "function call(x) { let s = 0; for (let i = 0; i < 2; i++) s += x; return s; }
+         function P(x) { this.x = x; this.y = 1; }
+         function body(i) { const a = { z: i }, b = { z: i + 1 }, c = { z: i + 2 }, d = { z: i + 3 }; call(1);
+           const p = new P(i), q = new P(a); return p.x + q.x.z + a.z + b.z + c.z + d.z; }
+         function body2(i) { const a = { z: [i] }; call(1); const p = new P(i); call(2); const q = new P(p); return q.x.x + a.z[0]; }
+         function run(n) { let s = 0; for (let i = 0; i < n; i++) s += body(i) + body2(i); return s; }
+         const out = []; for (let k = 0; k < 20; k++) out.push(run(k + 40)); out.join();"
+            .to_owned(),
+    );
+}
+
+/// The slow way of the store in `s4` writes the header of its frame over the register that `b2` had `v` in. The
+/// many numbers take the machine registers between the store and `v.z`.
+#[test]
+fn a_store_in_a_body_forgets_the_registers_below_its_header() {
+    let names: Vec<String> = (0..20).map(|i| format!("p{i}")).collect();
+    let mut all = String::new();
+    for first in ["b1(o)", "b2(1, o)"] {
+        for store in [
+            "s2(1, 2, t, w)",
+            "s4(1, 2, 3, 4, t, w)",
+            "s6(1, 2, 3, 4, 5, 6, t, w)",
+        ] {
+            all += &format!(
+                "all.push(function (n) {{ let s = 0; const {{ {} }} = P;
+                   for (let i = 0; i < n; i++) {{
+                     const o = {{ k: {{ z: i }} }}, w = {{ i }}, t = old[i & 1], v = {first}; s += {store};
+                     s += {}; s += v.z; }}
+                   return s; }});",
+                names.join(", "),
+                names.join(" + ")
+            );
+        }
+    }
+    lives_over_a_collection(format!(
+        "const P = {{}}, old = [{{ f: null }}, {{ f: null }}], all = [], out = [];
+         for (let i = 0; i < 20; i++) P['p' + i] = i;
+         function call(x) {{ let s = 0; for (let i = 0; i < 2; i++) s += x; return s; }}
+         function b1(o) {{ const v = o.k; call(1); return v; }}
+         function b2(a, o) {{ const v = o.k; call(a); return v; }}
+         function s2(a, b, o, w) {{ o.f = w; return a; }}
+         function s4(a, b, c, d, o, w) {{ o.f = w; return a; }}
+         function s6(a, b, c, d, e, f, o, w) {{ o.f = w; return a; }}
+         {all} for (let k = 0; k < 12; k++) for (const f of all) out.push(f(k + 20)); out.join();"
+    ));
 }
 
 /// A function whose checks fail again and again keeps no T2 code (rule P4 of `t2.rs`).
@@ -412,6 +578,27 @@ fn a_call_with_many_arguments() {
             assert_eq!(run(FORCED, dispatch, &src, 0), want, "{dispatch:?}");
         }
     });
+}
+
+/// Rule L12 of `ep9_opt` `build/call.rs`: `leaf` has no feedback vector when the code of `run` is made, and the text of
+/// its construct would read it.
+#[test]
+fn a_construct_in_a_body_of_a_function_with_no_feedback() {
+    let _lock = lock();
+    let src = "(function () {
+        class K { constructor(a) { this.a = a; } }
+        const same = (x) => x;
+        function leaf(a) { const k = new K(same(a)); return 1; }
+        function run(n) { let s = leaf(n); for (let i = 0; i < n; i++) s = (s + i) | 0; return s; }
+        let t = 0; for (let k = 0; k < 9000; k++) t = (t + run(100)) | 0;
+        return t; })()";
+    let want = run(TierFlags::OFF, Dispatch::Match, src, 0);
+    let before = opt_counts();
+    // A body has a frame in form T only.
+    let got = on_a_large_stack(move || run_with(SAMPLED, Dispatch::Sibling, src, 0, 1 << 30));
+    assert_eq!(got, want);
+    let after = opt_counts();
+    assert!(after.0 > before.0, "{:#?}", detail_lines());
 }
 
 /// One call with a loop that runs long: the frame goes from T0 and from T1 text into T2 code at the header of

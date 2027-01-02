@@ -21,15 +21,15 @@
 //! | X3 | A 64-bit immediate is in the text for the tag and the offset of a Value. No address is |
 
 use ep9_masm::enc::x64::{
-    self as e, Cond as Flag, EncError, Insn, Mem, R8, R11, R13, R14, R15, RBP, RCX as ARG3, RDI,
-    RDX as ARG2, RSI, RSP, Reg, Xmm,
+    self as e, Cond as Flag, EncError, Insn, Mem, MemX, R8, R11, R13, R14, R15, RBP, RCX as ARG3,
+    RDI, RDX as ARG2, RSI, RSP, Reg, Xmm,
 };
 use ep9_masm::{Arch, Assembler, CodeDesc, Form, Label, Target};
 
 use super::enc_x64 as n;
 use super::{
-    Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, RtArg, Src, Src64, This,
-    ValueBits, bool_base,
+    Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, Room, RtArg, Src, Src64,
+    This, ValueBits, bool_base,
 };
 use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr};
 use crate::product::{UnwindReg, UnwindRow};
@@ -75,6 +75,7 @@ pub static MACHINE: Machine = Machine {
     info: Gp(9),
     back: Gp(9),
     vm_fp: VM_FP,
+    call: [Gp(6), Gp(8), Gp(9), Gp(10), Gp(7)],
     spill_bias: 400,
     needs,
 };
@@ -104,7 +105,22 @@ fn needs(op: &Op) -> Needs {
         | Op::LoadContextSlot { .. }
         | Op::StoreField { .. }
         | Op::StoreCases { .. }
+        | Op::StoreContextSlot { .. }
         | Op::AddField { .. } => Needs {
+            gp_temps: 2,
+            ..Needs::NONE
+        },
+        // New objects.
+        Op::NewObject { .. } | Op::CheckPrototype { .. } => Needs {
+            gp_temps: 2,
+            ..Needs::NONE
+        },
+        Op::InitField { .. } | Op::CheckKnown(_) => Needs {
+            gp_temps: 1,
+            ..Needs::NONE
+        },
+        // Calls of functions that the unit names.
+        Op::CheckTarget(_) | Op::IsTarget(_) | Op::CheckIter => Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
@@ -840,6 +856,11 @@ impl Mach for X64 {
         Ok(())
     }
 
+    fn store32(&mut self, src: Gp, p: Place) -> MachResult {
+        let m = self.place(p)?;
+        self.op(n::mov_store32(m, src))
+    }
+
     fn heap_const(&mut self, dst: Gp, index: u32) -> MachResult {
         let i = n::movabs(dst, 0)?;
         // REX.W, B8 + r, then the 8 bytes.
@@ -861,6 +882,39 @@ impl Mach for X64 {
         self.linked(i, Form::X64Disp32, Target::IcCell(word))
     }
 
+    fn budget_inc(&mut self, budget: u32) -> MachResult {
+        self.put(e::sub_m_ri8(Mem::new(R15, disp(budget)?), -1));
+        Ok(())
+    }
+    fn br_above(&mut self, a: Gp, p: Place, to: Label) -> MachResult {
+        let m = self.mem(p)?;
+        self.put(e::cmp_load(x(a)?, m));
+        self.j(Flag::A, to)
+    }
+    fn direct_call(&mut self, off: u32, _vector: Option<u32>, way: Label) -> MachResult {
+        self.imm64(RAX, self.v.undefined)?;
+        // As in `site_call`.
+        self.put(e::mov_r32_imm(e::RDX, u32::from(super::RESUME) << 24 | off));
+        let i = e::call_rel32(0)?;
+        self.linked(i, Form::X64Rel32, Target::Local(way))
+    }
+    fn direct_way(&mut self, native: u64, [fp, pc]: [i32; 2], direct: u32) -> MachResult {
+        let [_, place, _, t, entry] = MACHINE.call;
+        // The return address: it is no use of the prediction of a `ret`, which the callee makes.
+        self.put(e::pop(e::RDX));
+        self.imm64(RCX, native)?;
+        self.put(e::lea(x(t)?, Mem::new(R13, 0)));
+        self.put(e::add(x(t)?, e::RCX));
+        self.store64(t, Place::At(place, fp))?;
+        // The marker is the last byte before the call of 5 bytes.
+        self.put(e::add(e::RDX, e::RCX));
+        self.put(e::sub_ri(e::RDX, 1 + 5));
+        self.store64(RDX, Place::At(place, pc))?;
+        self.mov(VM_FP, place)?;
+        self.put(e::add_ri(x(entry)?, disp(direct)?));
+        self.put(e::jmp_r(x(entry)?));
+        Ok(())
+    }
     fn untag_native(&mut self, r: Gp, offset: u64) -> MachResult {
         if offset.is_power_of_two() {
             return self.put_r(e::btc_ri(x(r)?, offset.trailing_zeros() as u8));
@@ -1298,6 +1352,21 @@ impl Mach for X64 {
         self.bind(good)
     }
 
+    fn br_none_ic(&mut self, p: Place, any: &[u32], out: Label) -> MachResult {
+        let (last, first) = any.split_last().ok_or(MachError::Range)?;
+        let m = self.place(p)?;
+        let good = self.new_label();
+        for &w in first {
+            self.load_ic(G11, w)?;
+            self.op(n::cmp_r32_m(G11, m))?;
+            self.j(Flag::E, good)?;
+        }
+        self.load_ic(G11, *last)?;
+        self.op(n::cmp_r32_m(G11, m))?;
+        self.j(Flag::Ne, out)?;
+        self.bind(good)
+    }
+
     fn br_number(&mut self, v: Gp, when: bool, to: Label) -> MachResult {
         // A number has a bit of the tag; no other Value has one.
         self.tag()?;
@@ -1408,6 +1477,13 @@ impl Mach for X64 {
 
     // ---- address ----
 
+    fn add_signed(&mut self, r: Gp, by: i32) -> MachResult {
+        if by != 0 {
+            self.put(e::add_ri(x(r)?, by));
+        }
+        Ok(())
+    }
+
     fn add_imm(&mut self, r: Gp, imm: u32) -> MachResult {
         self.put(e::add_ri(x(r)?, disp(imm)?));
         Ok(())
@@ -1458,6 +1534,37 @@ impl Mach for X64 {
         // `mov` keeps the flags of the `sub`.
         self.put(e::mov_store(m, R11));
         self.j(Flag::Le, poll)
+    }
+
+    fn alloc_cell(&mut self, room: &Room, dst: Gp, temps: (Gp, Gp), slow: Label) -> MachResult {
+        let (rd, t, u) = (x(dst)?, x(temps.0)?, x(temps.1)?);
+        let cursor = Mem::new(R11, disp(room.cursor)?);
+        self.put(e::mov_load(R11, Mem::new(R15, disp(room.heap)?)));
+        self.put(e::mov_load(t, cursor));
+        self.put(e::lea(u, Mem::new(t, disp(room.size)?)));
+        self.put(e::cmp_load(u, Mem::new(R11, disp(room.limit)?)));
+        self.j(Flag::A, slow)?;
+        self.put(e::mov_store(cursor, u));
+        self.put(e::mov_rr(rd, t));
+        // The word of its bit: 64 bits stand for 512 bytes.
+        let inside = disp((1u32 << room.page) - 1)?;
+        self.put(e::mov_rr(u, t));
+        self.put_r(e::shr_ri(u, 9))?;
+        self.put(e::and_r32_ri(u, inside >> 9));
+        self.put(e::and_ri(t, !inside));
+        let word = MemX {
+            base: t,
+            index: u,
+            shift: 3,
+            disp: disp(room.bits)?,
+        };
+        self.put_r(e::lea_x(t, word))?;
+        self.put(e::mov_load(R11, Mem::new(t, 0)));
+        self.put(e::mov_rr(u, rd));
+        self.put_r(e::shr_ri(u, 3))?;
+        self.op(n::bts(G11, temps.1))?;
+        self.put(e::mov_store(Mem::new(t, 0), R11));
+        Ok(())
     }
 
     fn barrier(

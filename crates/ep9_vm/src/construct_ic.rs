@@ -1336,6 +1336,74 @@ fn only_constant_fields(fi: &FunctionInfo) -> bool {
     done
 }
 
+// ---- the objects of a constructor for optimized code (H41) --------------------------------------
+
+/// What a new object of a constructor is before the first store: what optimized code needs to make one itself.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FirstObject {
+    /// Its shape, a first shape.
+    pub shape: u64,
+    /// The fields inside it.
+    pub capacity: u16,
+    /// The `prototype` of the constructor, if that can change. It is at `layout::FUNCTION_PROTOTYPE`.
+    pub prototype: Option<u64>,
+    /// The field initializer of a class.
+    pub initializer: Option<u64>,
+}
+
+/// The first object of the constructor `f`, any Value; `None`: `f` made none yet, or it is no base constructor
+/// with bytecode, or its `prototype` is not where a new function has it. Not a GC point.
+pub(crate) fn first_object(rt: &Runtime, f: u64) -> Option<FirstObject> {
+    if !is_cell_bits(f) || !kind::is_function(f) {
+        return None;
+    }
+    let fi = object::function_info(f);
+    // The capacity is chosen at the first construct, and stays (`slack.rs`).
+    if !fi.is_bytecode() || !fi.is_constructor() || fi.is_derived() || fi.slack_capacity.get() == 0
+    {
+        return None;
+    }
+    let (p, attrs) = prototype_of(rt, f)?;
+    if !kind::is_object(p) || !shape::is_prototype_object(p) {
+        return None;
+    }
+    let capacity = object::first_capacity(rt, p, crate::slack::instance_capacity(rt, f, p));
+    let shape = shape::first_seen(rt, p, capacity)?;
+    let prototype = if is_constant(attrs) {
+        None
+    } else {
+        let fs = shape::shape_of(f);
+        let found = (!shape::is_dictionary(fs) && stays_data(attrs))
+            .then(|| shape::lookup(rt, fs, rt.atom(Atom::Prototype)))
+            .flatten()?;
+        let (inside, _) = shape::field_layout(fs);
+        let slot = usize::from(found.details.field()).checked_sub(inside)?;
+        if slf::DATA + 8 * slot != crate::layout::FUNCTION_PROTOTYPE as usize {
+            return None;
+        }
+        Some(p)
+    };
+    let key = crate::symbol::class_fields_key(rt);
+    let initializer = fi
+        .is_class_constructor()
+        .then(|| crate::props::own_get_with(rt, f, key, crate::key::Probe::Bits))
+        .flatten()
+        .map(|(i, _)| i);
+    Some(FirstObject {
+        shape,
+        capacity: capacity.into(),
+        prototype,
+        initializer,
+    })
+}
+
+/// A new object with the fast shape `shape` of the kind OBJECT, and `undefined` in each field. GC point.
+pub(crate) fn new_of(rt: &Runtime, shape: u64) -> u64 {
+    object::alloc_from_shape(rt, kind::OBJECT, shape)
+        .to_value()
+        .to_bits()
+}
+
 /// The int32 at `off` of the handler `h` (tests).
 #[cfg(test)]
 pub(crate) fn handler_i32(h: u64, off: usize) -> i32 {

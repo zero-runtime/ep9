@@ -286,7 +286,13 @@ fn tag_tables_match_the_tags() {
         ),
         (
             Access::TAGS,
-            Access::ProtoField { depth: 0, field: 0 }.tag(),
+            Access::ProtoField {
+                depth: 0,
+                field: 0,
+                place: FieldPlace::Unknown,
+                holds: None,
+            }
+            .tag(),
             "proto-field",
         ),
         (Access::TAGS, Access::Missing { depth: 0 }.tag(), "missing"),

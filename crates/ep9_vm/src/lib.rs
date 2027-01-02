@@ -330,6 +330,7 @@ pub use abi::{Fields, Puts, ReadSite};
 // Native code of a unit that a function gets with its feedback vector: `unit_hot.rs`,
 // `abi/unit_code.rs`. Here, after the cited lines above, so their line numbers stay.
 mod unit_hot;
+mod unit_links;
 pub use abi::UnitCode;
 // The facts of a run, for an embedder that writes them (`--facts-out`).
 pub use abi::export_all_facts;

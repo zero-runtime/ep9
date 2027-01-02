@@ -67,7 +67,9 @@ fn capped(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: Option<HotReason>, co
     let held = ends();
     core::hint::black_box(&held);
     match reason {
-        Some(reason) => on_hot_sampled(cx, f, reason, control),
+        Some(reason) => {
+            on_hot_sampled(cx, f, reason, control, false);
+        }
         None => offer(cx, f, control),
     }
     core::hint::black_box(&held);

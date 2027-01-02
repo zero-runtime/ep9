@@ -37,6 +37,8 @@ pub enum Fallback {
     Branch(StepEntry),
     /// The nested call entry.
     Call,
+    /// A chain of compares (rule W7 of `build/flow.rs`), or a leave.
+    Switch,
     /// T0 goes on at the instruction.
     Leave,
     /// The function is not compiled.
@@ -210,7 +212,8 @@ pub const fn row(op: Opcode) -> Row {
         | O::JumpIfToBooleanFalse
         | O::JumpIfJSReceiver
         | O::JumpIfForInDone => Fallback::Branch(StepEntry::Step1),
-        O::SwitchOnSmi | O::SwitchOnGeneratorState => Fallback::Leave,
+        O::SwitchOnSmi => Fallback::Switch,
+        O::SwitchOnGeneratorState => Fallback::Leave,
         // ---- iteration ----
         O::ForInEnumerate | O::ForInPrepare | O::ForInNext | O::ForInStep | O::GetIterator => STEP,
         // ---- exceptions and returns ----

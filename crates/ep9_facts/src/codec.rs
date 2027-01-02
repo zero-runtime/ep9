@@ -33,8 +33,8 @@ use crate::bits::{
     ShapeFlags, TypeSet, WellKnownSymbol,
 };
 use crate::facts::{
-    Access, CallFacts, CloneCase, CloneFacts, ClosureFacts, FunctionRef, GlobalFacts, KeyRef,
-    KeyedFacts, LiteralFacts, LoopFacts, MAX_CASES, PropertyCase, PropertyFacts, ProtoRef,
+    Access, CallFacts, CloneCase, CloneFacts, ClosureFacts, FieldPlace, FunctionRef, GlobalFacts,
+    KeyRef, KeyedFacts, LiteralFacts, LoopFacts, MAX_CASES, PropertyCase, PropertyFacts, ProtoRef,
     ShapeDesc, SlotFacts, TargetFacts, check_shape,
 };
 use crate::snapshot::{FactError, FactHeader, FactSnapshot, RecordMeta, SlotKey, check_meta};
@@ -161,9 +161,19 @@ impl<'a> Writer<'a> {
             self.u8(c.access.tag());
             match &c.access {
                 Access::OwnField { field } => self.u16(*field),
-                Access::ProtoField { depth, field } => {
+                Access::ProtoField {
+                    depth,
+                    field,
+                    place,
+                    holds,
+                } => {
                     self.u8(*depth);
                     self.u16(*field);
+                    self.place(*place);
+                    self.u8(u8::from(holds.is_some()));
+                    if let Some(f) = holds {
+                        self.function(f);
+                    }
                 }
                 Access::Missing { depth } => self.u8(*depth),
                 Access::Getter { depth, getter: r } | Access::Setter { depth, setter: r } => {
@@ -188,8 +198,15 @@ impl<'a> Writer<'a> {
         self.u16(k.kinds.bits());
     }
 
+    fn place(&mut self, p: FieldPlace) {
+        let (tag, word) = p.parts();
+        self.u8(tag);
+        self.u16(word);
+    }
+
     fn global(&mut self, g: &GlobalFacts) {
         self.u8(g.bindings.bits());
+        self.place(g.place);
         self.u16(g.values.bits());
     }
 
@@ -627,6 +644,12 @@ impl<'a> Reader<'a> {
                 1 => Access::ProtoField {
                     depth: self.u8()?,
                     field: self.u16()?,
+                    place: self.place()?,
+                    holds: match self.u8()? {
+                        0 => None,
+                        1 => Some(self.function()?),
+                        _ => return Err(FactError::BadValue("function of a field")),
+                    },
                 },
                 2 => Access::Missing { depth: self.u8()? },
                 3 => Access::Getter {
@@ -675,10 +698,16 @@ impl<'a> Reader<'a> {
         })
     }
 
+    fn place(&mut self) -> Result<FieldPlace, FactError> {
+        let (tag, word) = (self.u8()?, self.u16()?);
+        FieldPlace::of(tag, word).ok_or(FactError::BadValue("field place"))
+    }
+
     fn global(&mut self) -> Result<GlobalFacts, FactError> {
         let bindings = BindingSet::from_bits(self.u8()?).ok_or(FactError::Reserved)?;
         Ok(GlobalFacts {
             bindings,
+            place: self.place()?,
             values: self.types()?,
         })
     }

@@ -33,6 +33,7 @@
 //! | A function has a row for its optimized code, one for each loop of it, and one for its baseline code, and `select()` picks optimized code first. All have the kind `AotBaseline` in the slot and in the registry: the call paths enter both by the form byte, since the entry contract is one. The rows know which is which. No slot has the code of a loop | [`HotCode::take`], [`HotCode::loop_at`] |
 //! | No code comes into a slot while a debugger is connected; the functions wait for the end of the session | [`HotCode::install`], [`session_ended`] |
 //! | The deopt records of optimized code are in the side table of the isolate before the slot has the code | [`HotCode::make_live`] |
+//! | The shapes and the cells that optimized code counts on are links behind the slots of the vector. An exit looks for them (`unit_links.rs`). An exit that finds one is no wrong guess. All codes of a function, also those of its loops, read one list of links: it is at the row of the whole function | [`HotCode::exited`] |
 //! | An exit whose record names an inline cache that T0 has not filled yet is no wrong guess. It has a bound of its own, for a site that T0 never fills; each major collection starts that count again. The exits of the code of a loop count for its function | [`HotCode::exited`] |
 //! | A run with no unit pays one load per loaded unit and one test per vector | [`attach`], [`vector_made`] |
 
@@ -135,6 +136,9 @@ pub(crate) struct Row {
     pub loops: Box<[u32]>,
     /// The deopt table of optimized code (the H29 bytes); empty for baseline code.
     pub deopt: Box<[u8]>,
+    /// The links that optimized code reads (`unit_links.rs`); empty for a function with none, and for the code of
+    /// a loop, which reads the ones of its function.
+    pub links: Box<[u32]>,
 }
 
 impl Row {
@@ -411,13 +415,20 @@ pub(crate) fn polls_soon(rt: &Runtime) -> bool {
 /// point.
 #[cold]
 #[inline(never)]
-pub(crate) fn exited(cx: &mut Cx, fi: &FunctionInfo, slot: Option<u32>) {
+pub(crate) fn exited(cx: &mut Cx, fi: &FunctionInfo, slot: Option<u32>, fp: *mut u64) {
     let rt = cx.rt();
-    if let Some(hot) = fi.loaded_unit().and_then(|lu| lu.native.get()) {
-        hot.exited(rt, fi, slot);
+    if let Some(lu) = fi.loaded_unit()
+        && let Some(hot) = lu.native.get()
+    {
+        hot.exited(rt, lu, fi, slot, fp);
         rt.look_soon.set(LOOKS);
         cx.budget = cx.budget.min(1);
     }
+}
+
+/// The links that the optimized code of `fi` reads, if its unit has some (`unit_links.rs`).
+pub(crate) fn links(fi: &FunctionInfo) -> Option<&[u32]> {
+    fi.loaded_unit()?.native.get()?.links(fi.function_id)
 }
 
 /// True if the slot `slot` of `fi` is an inline cache with no entry yet.
@@ -444,10 +455,21 @@ fn not_filled(fi: &FunctionInfo, slot: u32) -> bool {
 
 impl HotCode {
     /// [`exited`] in this unit.
-    fn exited(&self, rt: &Runtime, fi: &FunctionInfo, slot: Option<u32>) {
+    fn exited(
+        &self,
+        rt: &Runtime,
+        lu: &LoadedUnit,
+        fi: &FunctionInfo,
+        slot: Option<u32>,
+        fp: *mut u64,
+    ) {
+        let slots = &lu.unit.functions[fi.function_id as usize].feedback_slots;
+        let linked = self
+            .links(fi.function_id)
+            .is_some_and(|words| crate::unit_links::link(rt, lu, fi, words, slots.len(), slot, fp));
         let mut all = self.exits.borrow_mut();
         let e = all.entry(fi.function_id).or_default();
-        if slot.is_some_and(|s| not_filled(fi, s)) {
+        if linked || slot.is_some_and(|s| not_filled(fi, s)) {
             e.unfilled = e.unfilled.saturating_add(1);
             let now = rt.heap.major_collections();
             if e.collection != now {
@@ -476,6 +498,13 @@ impl HotCode {
         if second.is_none_or(|i| self.take(rt, fi, i).is_err()) {
             fi.install_bytecode();
         }
+    }
+
+    /// [`links`] of the function `id`.
+    fn links(&self, id: u32) -> Option<&[u32]> {
+        let whole = |r: &&Row| r.is_opt() && r.whole();
+        let opt = self.rows[self.rows_of(id)].iter().find(whole)?;
+        (!opt.links.is_empty()).then_some(&opt.links)
     }
 
     /// The counts of the optimized code.
@@ -920,6 +949,7 @@ mod tests {
             cpu: 0,
             loops: Box::default(),
             deopt: Box::default(),
+            links: Box::default(),
         }
     }
 

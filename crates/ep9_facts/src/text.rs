@@ -19,8 +19,8 @@ use crate::bits::{
 };
 use crate::codec::HEADER_SIZE;
 use crate::facts::{
-    Access, FunctionRef, KeyRef, MAX_CASES, Payload, PropertyFacts, ProtoRef, ShapeDesc, SlotFacts,
-    TargetFacts,
+    Access, FieldPlace, FunctionRef, KeyRef, MAX_CASES, Payload, PropertyFacts, ProtoRef,
+    ShapeDesc, SlotFacts, TargetFacts,
 };
 use crate::snapshot::FactSnapshot;
 
@@ -41,6 +41,14 @@ fn elements_name(k: Option<ElementsKind>) -> &'static str {
 fn kinds_text(set: ElementsKindSet) -> String {
     let names: Vec<&str> = set.kinds().map(|k| k.name()).collect();
     format!("{{{}}}", names.join(","))
+}
+
+fn place_text(p: FieldPlace) -> String {
+    match p {
+        FieldPlace::Unknown => String::new(),
+        FieldPlace::Inside(w) => format!(" at={w}"),
+        FieldPlace::Outside(w) => format!(" at=slots+{w}"),
+    }
 }
 
 fn hint_text(h: FieldHint) -> String {
@@ -103,7 +111,21 @@ impl Dump<'_> {
     fn access(&self, a: &Access) -> String {
         match a {
             Access::OwnField { field } => format!("own-field {field}"),
-            Access::ProtoField { depth, field } => format!("proto-field depth={depth} {field}"),
+            Access::ProtoField {
+                depth,
+                field,
+                place,
+                holds,
+            } => {
+                let place = place_text(*place);
+                let holds = holds
+                    .as_ref()
+                    .map(|f| format!(" holds {}", self.function(f)));
+                format!(
+                    "proto-field depth={depth} {field}{place}{}",
+                    holds.unwrap_or_default()
+                )
+            }
             Access::Missing { depth } => format!("missing depth={depth}"),
             Access::Getter { depth, getter } => {
                 format!("getter depth={depth} {}", self.function(getter))
@@ -163,8 +185,9 @@ impl Dump<'_> {
             SlotFacts::LoadGlobal(g)
             | SlotFacts::LoadGlobalInsideTypeof(g)
             | SlotFacts::StoreGlobal(g) => format!(
-                "bindings={} values={}",
+                "bindings={}{} values={}",
                 bits_text!(g.bindings, BindingSet),
+                place_text(g.place),
                 bits_text!(g.values, TypeSet)
             ),
             SlotFacts::BinaryOp(h) => bits_text!(h, BinaryHint),
@@ -336,7 +359,7 @@ pub fn schema_format_text() -> String {
          values u16 TypeSet",
         "KeyedFacts = PropertyFacts, keys u8 KeySet, hint u8 KeyedHint, kinds u16 \
          ElementsKindSet",
-        "GlobalFacts = bindings u8 BindingSet, values u16 TypeSet",
+        "GlobalFacts = bindings u8 BindingSet, place FieldPlace, values u16 TypeSet",
         "LiteralFacts = count u32, shape u32 (ShapeIndex + 1), elements u8 (ElementsKind + 1)",
         "CloneFacts = state u8 IcState, count u32, (source ShapeIndex, result ShapeIndex)[count]",
         "LoopFacts = back_edges u32",
@@ -374,7 +397,7 @@ pub fn schema_format_text() -> String {
         Access::TAGS,
         &[
             "field u16",
-            "depth u8, field u16",
+            "depth u8, field u16, place FieldPlace, holds u8 (1: a FunctionRef comes next, 0: none)",
             "depth u8",
             "depth u8, FunctionRef",
             "depth u8, FunctionRef",
@@ -384,6 +407,12 @@ pub fn schema_format_text() -> String {
             "kind u8 (ElementsKind + 1)",
             "",
         ],
+    );
+    tags(
+        &mut s,
+        "FieldPlace",
+        FieldPlace::TAGS,
+        &["word u16 = 0", "word u16", "word u16"],
     );
     s.push_str("kinds (FeedbackSlotKind byte, name, payload):\n");
     for &k in FeedbackSlotKind::ALL {

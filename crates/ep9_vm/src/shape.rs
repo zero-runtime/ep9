@@ -2661,3 +2661,28 @@ pub(crate) fn same_first(a: u64, b: u64, n: usize) -> bool {
     let (d, e) = (cell(descriptors(a)), cell(descriptors(b)));
     (0..n).all(|i| d_key(d, i) == d_key(e, i) && d_details(d, i).same_slot(d_details(e, i)))
 }
+
+/// The shape that an object of the shape `shape` gets with the new data property `key` and the attributes
+/// `attrs`, if one object got it before ([`find_transition`]). Not a GC point.
+pub(crate) fn child_of(shape: u64, key: u64, attrs: i32) -> Option<u64> {
+    if is_dictionary(shape) || flags(shape) & flag::UNIQUE != 0 {
+        return None;
+    }
+    find_transition(shape, key, attrs, key::probe(key))
+}
+
+/// The shape before the last property of `shape` was added, if `shape` is a fast one that a store made
+/// ([`child_of`] the other way round). Not a GC point.
+pub(crate) fn before(shape: u64) -> Option<u64> {
+    let tree = flags(shape) & (flag::DICTIONARY | flag::UNIQUE) == 0;
+    Some(parent(shape)).filter(|&p| tree && p != UNDEFINED)
+}
+
+/// The shape of a new ordinary object with the prototype `p`, an object in prototype mode, and `capacity` in-object
+/// slots, if one object got it before ([`root_shape_for`]). Not a GC point.
+pub(crate) fn first_seen(rt: &Runtime, p: u64, capacity: u8) -> Option<u64> {
+    let want = pack_counts_ek(0, capacity, kind::OBJECT.get(), ek_bits(0));
+    find_in_info(proto_info_of(rt, p), |s| {
+        flags(s) == flag::EXTENSIBLE && rd(cell(s), shf::COUNTS) == want
+    })
+}

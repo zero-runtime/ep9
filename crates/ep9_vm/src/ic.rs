@@ -3398,6 +3398,8 @@ pub(crate) fn prefixed_mega_store(
 // above moves.
 pub(crate) mod private;
 pub(crate) mod setter;
+// The claims of the rows of a unit.
+pub(crate) mod claim;
 
 /// `tier-stats`: the IC state of slot `slot` of the vector of `fi` for the object `o`
 /// (`tier::named_step_counts` has the list). Not a GC point.

@@ -691,6 +691,7 @@ fn a_site_has_the_marker_of_t1() {
                 this: None,
                 args: vec![r(1), r(2), r(0)],
                 new: new.then_some(2),
+                direct: None,
             },
         ));
         m.at(8);

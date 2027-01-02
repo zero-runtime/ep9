@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use ep9_bytecode::{FeedbackSlotKind, FunctionBuilder, FunctionCode, FunctionId, VerifiedUnit};
 use ep9_facts::{
-    Access, BindingSet, ClosureCount, ElementsKind, FactSnapshot, FieldHint, FieldRep, FunctionRef,
-    IcState, KeyRef, ObjectKind, PropAttrs, PropertyFacts, ProtoRef, ShapeDesc, ShapeFlags,
-    SlotFacts, TypeSet,
+    Access, BindingSet, ClosureCount, ElementsKind, FactSnapshot, FieldHint, FieldPlace, FieldRep,
+    FunctionRef, IcState, KeyRef, ObjectKind, PropAttrs, PropertyFacts, ProtoRef, ShapeDesc,
+    ShapeFlags, SlotFacts, TypeSet,
 };
 
 use super::ic::{SLOT, Site as IcSite, T as IcT, int, object_prototype, object_with};
@@ -332,6 +332,11 @@ fn scenario() -> (T, FactSnapshot) {
     (t, snap)
 }
 
+/// Field `i` of an ordinary object, in the object.
+fn in_object(i: usize) -> FieldPlace {
+    FieldPlace::Inside((obj::FIXED / 8 + i) as u16)
+}
+
 #[test]
 fn each_handler_becomes_its_fact() {
     on_big_stack(|| {
@@ -364,7 +369,15 @@ fn each_handler_becomes_its_fact() {
                 plain(object_proto(), &["w", "x"]),
                 Access::OwnField { field: 1 },
             ),
-            (c_proto.clone(), Access::ProtoField { depth: 1, field: 1 }),
+            (
+                c_proto.clone(),
+                Access::ProtoField {
+                    depth: 1,
+                    field: 1,
+                    place: in_object(1),
+                    holds: None,
+                },
+            ),
             (plain(object_proto(), &[]), Access::Missing { depth: 1 }),
         ];
         want.sort();
@@ -1399,7 +1412,10 @@ fn operands_agree(
             };
             key_is_x(o, *field) && reads_x(o, *field, loc) && ty_ok
         }
-        (Access::ProtoField { depth, field }, Some(&Op::LoadHolderField(Ref::HandlerRef, loc))) => {
+        (
+            Access::ProtoField { depth, field, .. },
+            Some(&Op::LoadHolderField(Ref::HandlerRef, loc)),
+        ) => {
             let holder = ic_ops::handler_parts(handler).2;
             let mut p = o;
             for _ in 0..*depth {
@@ -1438,14 +1454,23 @@ fn operands_agree(
 fn changed_accesses(access: &Access) -> Vec<Access> {
     match access {
         Access::OwnField { field } => vec![Access::OwnField { field: field + 1 }],
-        Access::ProtoField { depth, field } => vec![
+        Access::ProtoField {
+            depth,
+            field,
+            place,
+            holds,
+        } => vec![
             Access::ProtoField {
                 depth: depth + 1,
                 field: *field,
+                place: *place,
+                holds: *holds,
             },
             Access::ProtoField {
                 depth: *depth,
                 field: field + 1,
+                place: *place,
+                holds: *holds,
             },
         ],
         Access::Missing { depth } => vec![Access::Missing { depth: depth + 1 }],

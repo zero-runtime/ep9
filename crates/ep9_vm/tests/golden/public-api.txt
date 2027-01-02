@@ -268,7 +268,7 @@ ep9_vm::Cx :: impl Cx<'_>
 ep9_vm::Cx :: impl Cx<'_> :: fn unit_code_counts(&self) -> alloc::vec::Vec<(&'static str, u64)>
 ep9_vm::Cx :: impl Cx<'_> :: fn unit_function_digests(&ep9_bytecode::unit::VerifiedUnit) -> alloc::vec::Vec<[u8; 16]>
 ep9_vm::Cx :: impl Cx<'_> :: fn unit_function_flags(&ep9_bytecode::unit::Function) -> u32
-ep9_vm::Cx :: impl Cx<'_> :: unsafe fn unit_code(&ep9_bytecode::unit::VerifiedUnit, [u8; 32], &[u8], &[u8], bool, u64, &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, alloc::vec::Vec<u32>, alloc::vec::Vec<u8>)]) -> core::option::Option<UnitCode>
+ep9_vm::Cx :: impl Cx<'_> :: unsafe fn unit_code(&ep9_bytecode::unit::VerifiedUnit, [u8; 32], &[u8], &[u8], bool, u64, &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, alloc::vec::Vec<u32>, alloc::vec::Vec<u8>, alloc::vec::Vec<u32>)]) -> core::option::Option<UnitCode>
 ep9_vm::Cx :: impl<'s> !core::marker::Send for Cx<'s> (auto)
 ep9_vm::Cx :: impl<'s> !core::marker::Sync for Cx<'s> (auto)
 ep9_vm::Cx :: impl<'s> Cx<'s>
@@ -2747,6 +2747,7 @@ ep9_vm::layout::ACCESS_ENTERED :: const ACCESS_ENTERED: u64
 ep9_vm::layout::ACCESS_PUSHED :: const ACCESS_PUSHED: u64
 ep9_vm::layout::ACCESS_SLOTS :: const ACCESS_SLOTS: usize
 ep9_vm::layout::ARRAY_ELEMENTS :: const ARRAY_ELEMENTS: u32
+ep9_vm::layout::ARRAY_ITERATOR_NEXT :: const ARRAY_ITERATOR_NEXT: u16
 ep9_vm::layout::ARRAY_LENGTH :: const ARRAY_LENGTH: u32
 ep9_vm::layout::BIGINT_CELL_LENGTH :: const BIGINT_CELL_LENGTH: u32
 ep9_vm::layout::BINARY_HINT_INT32_OVERFLOW :: const BINARY_HINT_INT32_OVERFLOW: u32
@@ -2832,7 +2833,9 @@ ep9_vm::layout::FI_FLAG_CLASS_CONSTRUCTOR :: const FI_FLAG_CLASS_CONSTRUCTOR: u3
 ep9_vm::layout::FI_FLAG_GENERATOR :: const FI_FLAG_GENERATOR: u32
 ep9_vm::layout::FI_FLAG_STRICT :: const FI_FLAG_STRICT: u32
 ep9_vm::layout::FI_PARAMETER_COUNT :: const FI_PARAMETER_COUNT: usize
+ep9_vm::layout::FI_PUSH_BITS :: const FI_PUSH_BITS: usize
 ep9_vm::layout::FI_REGISTER_COUNT :: const FI_REGISTER_COUNT: usize
+ep9_vm::layout::FI_SIZE :: const FI_SIZE: usize
 ep9_vm::layout::FI_SLOT_ENTRY :: const FI_SLOT_ENTRY: usize
 ep9_vm::layout::FI_SLOT_FORM :: const FI_SLOT_FORM: usize
 ep9_vm::layout::FI_SLOT_KIND :: const FI_SLOT_KIND: usize
@@ -2853,6 +2856,7 @@ ep9_vm::layout::FRAME_HEADER_WORDS :: const FRAME_HEADER_WORDS: usize
 ep9_vm::layout::FUNCTION_CONTEXT :: const FUNCTION_CONTEXT: usize
 ep9_vm::layout::FUNCTION_FIELDS :: const FUNCTION_FIELDS: u32
 ep9_vm::layout::FUNCTION_INFO :: const FUNCTION_INFO: usize
+ep9_vm::layout::FUNCTION_PROTOTYPE :: const FUNCTION_PROTOTYPE: u32
 ep9_vm::layout::FUSE_ENTRIES :: const FUSE_ENTRIES: u32
 ep9_vm::layout::FUSE_ENTRY_SIZE :: const FUSE_ENTRY_SIZE: u32
 ep9_vm::layout::FUSE_INTACT :: const FUSE_INTACT: u32
@@ -2871,8 +2875,10 @@ ep9_vm::layout::GEN_STATE :: const GEN_STATE: u32
 ep9_vm::layout::GEN_STATE_EXECUTING :: const GEN_STATE_EXECUTING: i32
 ep9_vm::layout::HEADER_PROTOTYPE :: const HEADER_PROTOTYPE: (u32, u32)
 ep9_vm::layout::HEAP_BARRIER_THRESHOLD :: const HEAP_BARRIER_THRESHOLD: usize
+ep9_vm::layout::HEAP_PAGE_LOG2 :: const HEAP_PAGE_LOG2: u32
 ep9_vm::layout::HEAP_TLAB_CURSOR :: const HEAP_TLAB_CURSOR: usize
 ep9_vm::layout::HEAP_TLAB_LIMIT :: const HEAP_TLAB_LIMIT: usize
+ep9_vm::layout::HEAP_VO_BITS :: const HEAP_VO_BITS: usize
 ep9_vm::layout::HOLE :: const HOLE: u64
 ep9_vm::layout::IC_HANDLER_ADD :: const IC_HANDLER_ADD: i32
 ep9_vm::layout::IC_HANDLER_CELL :: const IC_HANDLER_CELL: u32
@@ -2884,9 +2890,13 @@ ep9_vm::layout::IC_HANDLER_PROTO_DICT_LOAD :: const IC_HANDLER_PROTO_DICT_LOAD: 
 ep9_vm::layout::IC_HANDLER_PROTO_LOAD :: const IC_HANDLER_PROTO_LOAD: i32
 ep9_vm::layout::IC_HANDLER_REF :: const IC_HANDLER_REF: u32
 ep9_vm::layout::IC_MEGA :: const IC_MEGA: u64
+ep9_vm::layout::INLINE_ROOM :: const INLINE_ROOM: u32
 ep9_vm::layout::INSTANCEOF_CELL :: const INSTANCEOF_CELL: u32
 ep9_vm::layout::INSTANCEOF_FIELD :: const INSTANCEOF_FIELD: u32
 ep9_vm::layout::INSTANCEOF_SHAPE :: const INSTANCEOF_SHAPE: u32
+ep9_vm::layout::ITERATOR_GIVES :: const ITERATOR_GIVES: usize
+ep9_vm::layout::ITERATOR_NEXT :: const ITERATOR_NEXT: usize
+ep9_vm::layout::ITERATOR_OBJECT :: const ITERATOR_OBJECT: usize
 ep9_vm::layout::KEYED_ARRAY_BIT :: const KEYED_ARRAY_BIT: u32
 ep9_vm::layout::KEYED_HOLE_BIT :: const KEYED_HOLE_BIT: u32
 ep9_vm::layout::KEYED_INDEX_BIT :: const KEYED_INDEX_BIT: u32
@@ -2909,6 +2919,7 @@ ep9_vm::layout::KIND_FIRST_VIEW :: const KIND_FIRST_VIEW: u8
 ep9_vm::layout::KIND_FUNCTION :: const KIND_FUNCTION: u8
 ep9_vm::layout::KIND_FUSE :: const KIND_FUSE: u8
 ep9_vm::layout::KIND_GENERATOR :: const KIND_GENERATOR: u8
+ep9_vm::layout::KIND_ITERATOR :: const KIND_ITERATOR: u8
 ep9_vm::layout::KIND_LAST_VIEW :: const KIND_LAST_VIEW: u8
 ep9_vm::layout::KIND_MODULE :: const KIND_MODULE: u8
 ep9_vm::layout::KIND_OBJECT :: const KIND_OBJECT: u8
@@ -2918,18 +2929,21 @@ ep9_vm::layout::KIND_PROPS_INDEXED :: const KIND_PROPS_INDEXED: u8
 ep9_vm::layout::KIND_PROXY :: const KIND_PROXY: u8
 ep9_vm::layout::KIND_PROXY_CALLABLE :: const KIND_PROXY_CALLABLE: u8
 ep9_vm::layout::KIND_SHAPE :: const KIND_SHAPE: u8
+ep9_vm::layout::KIND_SLOTS :: const KIND_SLOTS: u8
 ep9_vm::layout::KIND_STRING_LAST :: const KIND_STRING_LAST: u8
 ep9_vm::layout::KIND_SYMBOL :: const KIND_SYMBOL: u8
 ep9_vm::layout::KIND_VALIDITY_CELL :: const KIND_VALIDITY_CELL: u8
 ep9_vm::layout::MODULE_ENVIRONMENT :: const MODULE_ENVIRONMENT: u32
 ep9_vm::layout::MODULE_ENV_CELLS :: const MODULE_ENV_CELLS: u32
 ep9_vm::layout::NATIVE_WORD_OFFSET :: const NATIVE_WORD_OFFSET: u64
+ep9_vm::layout::NEW_OBJECT_HEADER :: const NEW_OBJECT_HEADER: u32
 ep9_vm::layout::NativeCx :: #[repr(c)] struct NativeCx { .. }
 ep9_vm::layout::NativeCx :: impl core::marker::Send for NativeCx (auto)
 ep9_vm::layout::NativeCx :: impl core::marker::Sync for NativeCx (auto)
 ep9_vm::layout::NativeEntry :: type NativeEntry = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64) -> u64
 ep9_vm::layout::OBJECT_FIELDS :: const OBJECT_FIELDS: u32
 ep9_vm::layout::OBJECT_SLOTS :: const OBJECT_SLOTS: u32
+ep9_vm::layout::OPERATIONS :: const OPERATIONS: &[(u16, &str, &str)]
 ep9_vm::layout::POLL_OPTIMIZED :: const POLL_OPTIMIZED: u64
 ep9_vm::layout::POLY_CASES :: const POLY_CASES: u32
 ep9_vm::layout::POLY_CASE_SIZE :: const POLY_CASE_SIZE: u32
@@ -2941,6 +2955,7 @@ ep9_vm::layout::PROPS_INDEXED_COUNT :: const PROPS_INDEXED_COUNT: u32
 ep9_vm::layout::PROPS_INDEXED_ENTRIES :: const PROPS_INDEXED_ENTRIES: u32
 ep9_vm::layout::PROPS_INDEXED_ENTRY_SIZE :: const PROPS_INDEXED_ENTRY_SIZE: u32
 ep9_vm::layout::PROPS_INDEXED_INDEX :: const PROPS_INDEXED_INDEX: u32
+ep9_vm::layout::PUSH_T0 :: const PUSH_T0: u8
 ep9_vm::layout::REALM_GLOBAL_LEXICAL :: const REALM_GLOBAL_LEXICAL: u32
 ep9_vm::layout::REPS_HEAP :: const REPS_HEAP: u32
 ep9_vm::layout::REPS_INT32 :: const REPS_INT32: u32
@@ -2971,6 +2986,7 @@ ep9_vm::layout::RT_GET_KEYED :: const RT_GET_KEYED: usize
 ep9_vm::layout::RT_INC :: const RT_INC: usize
 ep9_vm::layout::RT_INLINE_CAP :: const RT_INLINE_CAP: usize
 ep9_vm::layout::RT_LOAD_GLOBAL :: const RT_LOAD_GLOBAL: usize
+ep9_vm::layout::RT_NEW_OBJECT :: const RT_NEW_OBJECT: usize
 ep9_vm::layout::RT_PLACED_SITE :: const RT_PLACED_SITE: usize
 ep9_vm::layout::RT_POLL :: const RT_POLL: usize
 ep9_vm::layout::RT_POLL_LOOP :: const RT_POLL_LOOP: usize
@@ -3022,6 +3038,7 @@ ep9_vm::layout::RuntimeTableTail :: field construct_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field deopt_code: RtFn2
 ep9_vm::layout::RuntimeTableTail :: field family_access: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_number: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field new_object: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field placed_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field poll_loop: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field record_call: RtFn1
@@ -3090,9 +3107,11 @@ ep9_vm::layout::access_text :: fn access_text(bool) -> &'static [u8]
 ep9_vm::layout::construct_text :: fn construct_text() -> &'static [u8]
 ep9_vm::layout::fp_param :: const fn fp_param(u32) -> isize
 ep9_vm::layout::fp_register :: const fn fp_register(u32) -> isize
+ep9_vm::layout::new_object_size :: fn new_object_size(u16) -> core::option::Option<u16>
 ep9_vm::layout::site_text :: fn site_text(core::option::Option<usize>, bool) -> &'static [u8]
 ep9_vm::prepare_process :: fn prepare_process()
 ep9_vm::tier :: #[doc(hidden)] mod tier
+ep9_vm::tier::ARRAY_NEXT :: const ARRAY_NEXT: TargetIs<'static>
 ep9_vm::tier::CAUSE_MAX :: const CAUSE_MAX: u8
 ep9_vm::tier::CellRoots :: impl core::default::Default for CellRoots
 ep9_vm::tier::CellRoots :: impl core::fmt::Debug for CellRoots
@@ -3251,6 +3270,20 @@ ep9_vm::tier::LiveCells :: impl core::fmt::Debug for LiveCells
 ep9_vm::tier::LiveCells :: impl core::marker::Send for LiveCells (auto)
 ep9_vm::tier::LiveCells :: impl core::marker::Sync for LiveCells (auto)
 ep9_vm::tier::LiveCells :: struct LiveCells { .. }
+ep9_vm::tier::LiveNew :: field body: FunctionRef<'t>
+ep9_vm::tier::LiveNew :: field callee: u32
+ep9_vm::tier::LiveNew :: field capacity: u16
+ep9_vm::tier::LiveNew :: field first: u32
+ep9_vm::tier::LiveNew :: field initializer: core::option::Option<(u32, FunctionRef<'t>)>
+ep9_vm::tier::LiveNew :: field prototype: core::option::Option<u32>
+ep9_vm::tier::LiveNew :: field slot: u32
+ep9_vm::tier::LiveNew :: impl<'t> !core::marker::Send for LiveNew<'t> (auto)
+ep9_vm::tier::LiveNew :: impl<'t> !core::marker::Sync for LiveNew<'t> (auto)
+ep9_vm::tier::LiveNew :: impl<'t> core::clone::Clone for LiveNew<'t>
+ep9_vm::tier::LiveNew :: impl<'t> core::clone::TrivialClone for LiveNew<'t>
+ep9_vm::tier::LiveNew :: impl<'t> core::fmt::Debug for LiveNew<'t>
+ep9_vm::tier::LiveNew :: impl<'t> core::marker::Copy for LiveNew<'t>
+ep9_vm::tier::LiveNew :: struct LiveNew<'t> {}
 ep9_vm::tier::LiveRow :: field access: LiveAccess<'t>
 ep9_vm::tier::LiveRow :: field case: u32
 ep9_vm::tier::LiveRow :: field handler: u64
@@ -3265,7 +3298,9 @@ ep9_vm::tier::LiveRow :: impl<'t> core::marker::Copy for LiveRow<'t>
 ep9_vm::tier::LiveRow :: struct LiveRow<'t> {}
 ep9_vm::tier::LiveRows :: field calls: alloc::vec::Vec<LiveTarget<'t>>
 ep9_vm::tier::LiveRows :: field cases: alloc::vec::Vec<LiveRow<'t>>
+ep9_vm::tier::LiveRows :: field iter_result: core::option::Option<u32>
 ep9_vm::tier::LiveRows :: field methods: alloc::vec::Vec<(u64, LiveTarget<'t>)>
+ep9_vm::tier::LiveRows :: field news: alloc::vec::Vec<LiveNew<'t>>
 ep9_vm::tier::LiveRows :: impl<'t> !core::marker::Send for LiveRows<'t> (auto)
 ep9_vm::tier::LiveRows :: impl<'t> !core::marker::Sync for LiveRows<'t> (auto)
 ep9_vm::tier::LiveRows :: impl<'t> core::default::Default for LiveRows<'t>

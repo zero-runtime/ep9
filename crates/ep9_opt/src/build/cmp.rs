@@ -19,13 +19,14 @@
 //! | T5 | No object is undetectable (T0 has no `document.all`: `TestUndetectable` in `interp/ops.rs`), so an object is true as a boolean and never `== null` |
 //! | T6 | The form of a loop phi is not known in round 1, so a jump on it has a `Truthy`. Round 2 knows it (`learn.rs`) |
 //! | T7 | `Truthy` needs no fact and never leaves: it has the answer for every Value. A jump on a value has no feedback slot, so an exit there could not turn itself off |
+//! | T9 | `JumpIfJSReceiver` asks for the result object of an iterator, and T0 throws for any other value. So any other value leaves: an exit that is taken is a throw |
 //! | T8 | `==` and `===` of two booleans, or of two objects, is a compare of the bits below a check of each side. A site that saw another pair is generic: `==` of an object and a string runs JS |
 
 use ep9_bytecode::Opcode;
 use ep9_facts::{CompareHint, SlotFacts};
 
 use super::num::never;
-use super::{Builder, Done};
+use super::{Builder, Done, iter};
 use crate::ir::{Cond, NodeId, Op, Repr, Ty};
 use crate::pass::forms::no_call_since;
 use crate::request::Refusal;
@@ -71,6 +72,17 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         // the test itself: the compare that made it stays next to the branch (rule T3).
         O::JumpIfFalse if b.g.node(b.form(acc)).repr == Repr::Bool => Some(Test::Node(b.form(acc))),
         O::JumpIfTrue => Some(is_boolean(b, acc, true)),
+        // Rule T9.
+        O::JumpIfJSReceiver if b.ty(acc).is(Ty::RECEIVER) => Some(Test::Is(true)),
+        O::JumpIfJSReceiver if b.ty(acc).disjoint(Ty::RECEIVER) => None,
+        O::JumpIfJSReceiver => match b.no_fact() {
+            Some(guard) => {
+                let v = b.tagged(acc);
+                b.check(Op::CheckObject, &[v], guard)?;
+                Some(Test::Is(true))
+            }
+            None => None,
+        },
         O::LogicalNot | O::JumpIfFalse => Some(is_boolean(b, acc, false)),
         _ => truth(b, acc),
     };
@@ -84,6 +96,7 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         | O::JumpIfNull
         | O::JumpIfUndefined
         | O::JumpIfUndefinedOrNull
+        | O::JumpIfJSReceiver
         | O::JumpIfToBooleanTrue => true,
         O::JumpIfNotNull | O::JumpIfNotUndefined | O::JumpIfToBooleanFalse => false,
         _ => {
@@ -102,6 +115,9 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
     };
     match test {
         Test::Is(t) => b.jump(usize::from(t == when))?,
+        Test::Node(n) if iter::is_end(b, n) => {
+            iter::end(b, n, usize::from(when), usize::from(!when))?
+        }
         Test::Node(n) => b.branch(n, usize::from(when), usize::from(!when))?,
     }
     Ok(Done::Typed)

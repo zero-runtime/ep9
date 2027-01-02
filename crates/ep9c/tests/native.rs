@@ -29,6 +29,7 @@
 //! | `a_debugger_session_starts_no_code_of_a_unit` | a function that gets hot in a session gets its code at the end of it, in both kinds of units |
 //! | `a_frame_leaves_when_a_debugger_comes` | a client that comes while native or optimized code runs: the frame goes on in the interpreter with its registers |
 //! | `a_loop_sees_the_write_of_a_client_that_is_gone` | a debugger client that comes, writes a field and goes within one poll of a loop: the loop reads the new value |
+//! | `a_method_is_the_one_of_its_own_class`, `a_constructor_that_counts_counts_once`, `a_constructor_keeps_the_shape_of_its_objects` | the links of a unit, where a live object has the shape of another text of the facts |
 //! | `a_terminate_request_ends_an_optimized_loop` | the poll of optimized code; it prints how long the loop ran on |
 //! | `isolates_share_a_unit` | two threads at one time, then again after both are gone |
 //! | `an_offer_is_for_its_own_source` | a waiting native part never goes to another program |
@@ -261,7 +262,7 @@ fn on_a_thread<'s, T: Send + 's>(
     s: &'s std::thread::Scope<'s, '_>,
     f: impl FnOnce() -> T + Send + 's,
 ) -> T {
-    let thread = std::thread::Builder::new().stack_size(512 << 20);
+    let thread = std::thread::Builder::new().stack_size(4 << 30);
     let thread = thread.spawn_scoped(s, f).expect("a thread");
     thread
         .join()
@@ -394,8 +395,11 @@ fn the_key_has_every_number_of_the_text() {
     used.extend(names(include_str!("../../ep9_tier/src/steps.rs")));
     used.extend(names(include_str!("../../ep9_tier/src/t2_facts.rs")));
     assert!(used.len() > 100, "the names of facts.rs are not found");
-    // A fact of the value encoding: its version is in the header (`ep9_unit::codegen`).
-    let known = |n: &String| key.contains(n) || n == "NATIVE_WORD_OFFSET";
+    // Facts of the value encoding and of the object layout: their versions are in the header
+    // (`ep9_unit::codegen`).
+    let known = |n: &String| {
+        key.contains(n) || ["NATIVE_WORD_OFFSET", "FUNCTION_INFO"].contains(&n.as_str())
+    };
     let missing: Vec<_> = used.iter().filter(|n| !known(n)).collect();
     assert!(
         missing.is_empty(),
@@ -1031,13 +1035,208 @@ try { field(null, 3); } catch (e) { out += "null"; }
 print(out);
 "#;
 
+/// Calls of the program between its functions: a method of 2 and of 3 classes, one that is too large for a body,
+/// a function that calls itself, a body with a frame that throws, closures over one variable, and the loops over
+/// an Array with each way out. Modes 1 and 2 have another function behind a name, another class, an Array that
+/// changes in its loop, a hole, and things to loop over that are no Array.
+const CALLS: &str = r#"
+const m = mode();
+class A { constructor(k) { this.k = k; } one() { return this.k; } two(v) { return this.one() + v; }
+  large(n) { let s = this.k; for (let i = 0; i < n; i++) { s = (s * 3 + i) & 1023; if (s === 77) s = s + this.one(); } return s; } }
+class B { constructor(k) { this.k = k; } one() { return this.k * 2; } two(v) { return this.one() - v; }
+  large(n) { let s = 1; while (n-- > 0) s = (s + this.one()) & 511; return s; } }
+class C { constructor(k) { this.k = k; } one() { return this.k + 0.5; } two(v) { if (v > 8) throw new Error("two " + this.k); return this.one() * v; }
+  large(n) { return n; } }
+const classes = [A, B, C];
+const first = new A(1), second = new B(2), third = new C(3);
+const own = { k: 4, two(v) { return v; }, large: (n) => -n };
+function kinds(k) { return m === 0 ? [first, second, first] : k % 3 ? [first, third, second] : [own, second, { __proto__: second, k: 9 }]; }
+function sum(list, v) { let s = 0; for (const o of list) s = s + o.two(v); return s; }
+function larges(list, n) { let s = 0; for (const o of list) s = s + o.large(n); return s; }
+function down(n) { return n < 2 ? n : down(n - 1) + down(n - 2); }
+function outer(o, v) { const x = o.two(v); return x + o.one(); }
+function counter() { let c = 0; return { add(v) { c = c + v; return c; }, get() { return c; } }; }
+function count(c, n) { for (let i = 0; i < n; i++) c.add(i); return c.get(); }
+function search(list, x) {
+  let seen = 0;
+  for (const v of list) { try { if (v === x) return seen; if (v < 0) break; if (v === 99) throw v; } finally { seen = seen + 1; } seen = seen + 10; }
+  return -seen;
+}
+function pairs(list) { let s = 0; for (const [a, b] of list) s = s + a * b; return s; }
+function* three() { yield 1; yield 2; yield 3; }
+function* steps(k) { try { yield 1; yield 2; yield 3; yield 4; } finally { k.ends = k.ends + 1; } }
+const ends = { ends: 0 };
+const lists = [(k) => [1, 2, 3, k], (k) => k % 2 ? [1, , 3, k] : [0.5, "1", k], (k) => k % 2 ? steps(ends) : k % 4 ? three() : "123"];
+const list = lists[m];
+let out = "";
+for (let k = 0; k < 24; k++) {
+  const c = counter();
+  out += sum(kinds(k), k & 3) + "," + larges(kinds(k), 5 + (k & 1)) + "," + down(k % 7) + "," + outer(k % 2 ? first : m ? third : first, 2);
+  out += "," + count(c, k) + "," + search(list(k), 3) + "," + pairs([[1, k], [k, 2]]) + " ";
+  if (m === 1 && k === 11) A.prototype.two = function (v) { return this.one() + v + 100; };
+  if (m === 2 && k === 15) { B.prototype.large = (n) => "no"; c.add("x"); out += c.get() + " "; }
+}
+for (const l of [[1, -1, 3], [1, 99], [3], []]) { try { out += search(l, 3) + " "; } catch (e) { out += "thrown " + e + " "; } }
+const grows = [1, 2];
+let passes = 0;
+for (const v of grows) { if (passes++ < (m ? 40 : 4)) grows.push(v + 1); }
+out += grows.length + " ";
+out += ends.ends + " ";
+try { out += sum([first, third], 9); } catch (e) { out += e.stack; }
+try { out += outer(third, 9); } catch (e) { out += e.stack; }
+try { (function deep(n) { return deep(n + 1) + 1; })(0); } catch (e) { out += e.name; }
+try { outer(null, 1); } catch (e) { out += " null"; }
+print(out);
+"#;
+
 #[test]
 fn a_wrong_fact_costs_time_and_no_result() {
+    wrong_facts(LEAVES, 3, true);
+}
+
+#[test]
+fn a_call_of_another_function_gives_its_result() {
+    wrong_facts(CALLS, 8, false);
+}
+
+/// `work` has 2 sites for one shape. Only mode 0 comes to the second, a method of a prototype, so in mode 1 that
+/// chain has no validity cell (rule N8 of `unit_links.rs`). A constructor with `this.x = x` would make the cell.
+const ONE_SITE_WAITS: &str = r#"
+const m = mode();
+const first = { __proto__: { last() { return 1; } }, x: 3 };
+function work(o, k, all) { let s = 0; for (let i = 0; i < 4; i++) s = s + o.x * k; return all ? s + o.last() : s; }
+let out = "";
+for (let k = 0; k < 60; k++) out += work(first, k, m === 0) + " ";
+if (m === 2) out += work(first, 1, true);
+print(out);
+"#;
+
+/// A site that did not run yet does not keep the shape from the others: one exit fills the link for all. With no
+/// such rule each call leaves, and the function loses its code.
+#[test]
+fn a_site_that_waits_does_not_keep_the_shape() {
     let host = HostInfo::current();
     for &threaded in forms() {
         let on_one_thread = || {
-            let bytecode = || with_source(LEAVES);
-            let bytes = optimized(LEAVES, threaded, 3);
+            let bytes = optimized(ONE_SITE_WAITS, threaded, 1);
+            for m in 0..3 {
+                MODE.set(m);
+                let (want, _) = run_here(with_source(ONE_SITE_WAITS), FIRST);
+                let Opened::Native { unit, native } = bunit::open(&bytes, &host) else {
+                    panic!("a unit with native code");
+                };
+                native.code(&unit).expect("the rows lie in pieces").offer();
+                let (got, counts) = run_here(unit, FIRST);
+                let at = format!("values {m}, form T: {threaded}: {counts:?}");
+                assert_eq!(got, want, "{at}");
+                assert!(count(&counts, "opt") >= 1, "{at}");
+                assert_eq!(count(&counts, "pinned"), 0, "{at}");
+                assert!(count(&counts, "exits") < 8, "{at}");
+            }
+        };
+        std::thread::scope(|s| on_a_thread(s, on_one_thread));
+    }
+}
+
+/// `A` and `B` have the same fields. `work` asks `wide`, an `A`, for `get` each time, and its first object only in
+/// the last call. In mode 1 that one is a `B`. No site asked the prototype of `B` before, so its chain has no
+/// validity cell; the chain of `A` has one (rule N10 of `unit_links.rs`).
+const TWO_CLASSES: &str = r#"
+const m = mode();
+class A { x = 1; get() { return 1; } }
+class B { x = 1; get() { return 2; } }
+const a = new A(), b = new B(), wide = new A(); wide.y = 2;
+function work(o, all) { let s = 0; for (let i = 0; i < 4; i++) s = s + o.x + wide.get(); return all ? s * 100 + o.get() : s; }
+let out = "";
+for (let k = 0; k < 40; k++) out += work(m ? b : a, m === 0) + " ";
+out += work(m ? b : a, true);
+print(out);
+"#;
+
+/// The objects of `K` are made in `run` by way of `make`, and `K` counts them. In the modes 1 and 2 the prototype
+/// gets the property `more`, and only a site that does not run any more says that it is missing. So the shape of the new
+/// objects has no link from then on, and the function `K` still has one (rule N5).
+const COUNTS: &str = r#"
+const m = mode(); let made = 0;
+function count() { made++; }
+class K { constructor() { this.z = 3; count(); } other() { return 2; } }
+const first = new K(), wide = new K(); wide.y = 1;
+function call(x) { let s = 0; for (let i = 0; i < 2; i++) s += x; return s; }
+function make() { call(1); return new K(); }
+function run(n, all) { let s = 0; for (let i = 0; i < n; i++) { if (all && first.more) s = 9; s = s + wide.other(); const k = make(); k.z = k.z + 1; } return s; }
+let out = "";
+for (let k = 0; k < 40; k++) {
+  if (m && k === 10) K.prototype.more = 0;
+  const before = made; out += run(10, !m || k < 10) + ":" + (made - before) + " ";
+}
+print(out);
+"#;
+
+/// The facts are right: the site `o.z` has objects of 2 classes, and the text of `L` comes first.
+const TWO_TEXTS: &str = r#"
+class L { z = 1; }
+class K { constructor() { this.z = 3; } }
+const other = new L(), first = new K();
+function call(x) { let s = 0; for (let i = 0; i < 2; i++) s += x; return s; }
+function make() { call(1); return new K(); }
+function run(n, o) { let s = 0; for (let i = 0; i < n; i++) { o.z = i; const k = make(); k.z = k.z + 1; s = s + k.z; } return s; }
+let out = "";
+for (let k = 0; k < 40; k++) out += run(10, k & 1 ? other : first) + " ";
+print(out);
+"#;
+
+/// The output of `text` in each mode, as a unit by the facts of mode 0, is the one of its bytecode. `check` gets the
+/// mode and the counts.
+fn in_each_mode(text: &str, check: impl Fn(i32, &[(&'static str, u64)]) + Sync) {
+    let host = HostInfo::current();
+    for &threaded in forms() {
+        let on_one_thread = || {
+            let bytes = optimized(text, threaded, 1);
+            for m in 0..3 {
+                MODE.set(m);
+                let (want, _) = run_here(with_source(text), FIRST);
+                let Opened::Native { unit, native } = bunit::open(&bytes, &host) else {
+                    panic!("a unit with native code");
+                };
+                native.code(&unit).expect("the rows lie in pieces").offer();
+                let (got, counts) = run_here(unit, FIRST);
+                assert_eq!(got, want, "values {m}, form T: {threaded}: {counts:?}");
+                assert!(count(&counts, "opt") >= 1, "{counts:?}");
+                check(m, &counts);
+            }
+        };
+        std::thread::scope(|s| on_a_thread(s, on_one_thread));
+    }
+}
+
+#[test]
+fn a_method_is_the_one_of_its_own_class() {
+    in_each_mode(TWO_CLASSES, |_, _| ());
+}
+
+/// The check of the shape of a new object is above the body of its constructor (rule M8 of `build/make.rs`).
+#[test]
+fn a_constructor_that_counts_counts_once() {
+    in_each_mode(COUNTS, |_, _| ());
+}
+
+/// A second text at a site does not take the shape of the new objects from the code that makes them.
+#[test]
+fn a_constructor_keeps_the_shape_of_its_objects() {
+    in_each_mode(TWO_TEXTS, |_, counts| {
+        assert_eq!(count(counts, "pinned"), 0, "{counts:?}");
+        assert!(count(counts, "exits") < 16, "{counts:?}");
+    });
+}
+
+/// Runs `text` as a unit with optimized code for at least `least` functions, by the facts of its mode 0, in each
+/// mode. `pins`: the other modes leave so often that functions lose that code.
+fn wrong_facts(text: &str, least: usize, pins: bool) {
+    let host = HostInfo::current();
+    for &threaded in forms() {
+        let on_one_thread = || {
+            let bytecode = || with_source(text);
+            let bytes = optimized(text, threaded, least);
             for m in 0..3 {
                 MODE.set(m);
                 let (want, _) = run_here(bytecode(), FIRST);
@@ -1050,9 +1249,11 @@ fn a_wrong_fact_costs_time_and_no_result() {
                     native.code(&unit).expect("the rows lie in pieces").offer();
                     let (got, counts) = run_here(unit, Mode { gc_stress, ..FIRST });
                     assert_eq!(got, want, "{at}");
-                    assert!(count(&counts, "opt") >= 3, "{at}: {counts:?}");
+                    assert!(count(&counts, "opt") >= least as u64, "{at}: {counts:?}");
                     let (exits, pinned) = (count(&counts, "exits"), count(&counts, "pinned"));
-                    if m == 0 {
+                    if !pins {
+                        assert!(m == 0 || exits > 4, "{at}: {counts:?}");
+                    } else if m == 0 {
                         assert!(pinned == 0 && exits < 16, "{at}: {counts:?}");
                     } else {
                         assert!(pinned >= 2 && exits > 16, "{at}: {counts:?}");

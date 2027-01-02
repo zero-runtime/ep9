@@ -338,7 +338,7 @@ fn the_context_slots() {
         (
             "function g() { var c; function f(a) { c = a; } }",
             2,
-            "Step(access)",
+            "StoreContextSlot",
         ),
         (
             "function g() { var c; function h() { var d; function f() { return c + d; } } }",

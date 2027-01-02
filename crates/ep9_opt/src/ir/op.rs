@@ -4,22 +4,25 @@
 //!  family      ops                                                          leaves  memory
 //!  values      Param Const ConstInt32 ConstFloat64 UnitConst Phi            -       -
 //!              SlotLoad FrameWord Realm                                     -       reads the frame
-//!              ContextOf                                                    -       -
+//!              ContextOf FunctionContext ConstOf                            -       -
 //!  checks      CheckInt32 CheckNumber CheckBool CheckNotHole                guard   -
 //!              TruncateInt32 TruncateFloat64                                guard   -
 //!              CheckShape CheckArray CheckShapes CheckValid                 guard   reads
 //!              CheckString CheckObject CheckTag CheckIs Float64ToInt32      guard   -
+//!              CheckTarget CheckIter                                        guard   -
+//!              CheckKnown CheckPrototype                                    guard   reads
 //!  int32       Int32(And Or Xor Shl Sar Min Max Imul) Clz32                 -       -
 //!              Int32(Add Sub Mul Div Mod Shr)                               guard   -
 //!  double      Float64(Add Sub Mul Div Min Max) Float64Neg Int32ToFloat64   -       -
 //!              Float64Fn(Sqrt Abs Floor Ceil Trunc Round Fround Sign)       -       -
 //!  compare     CompareInt32 CompareFloat64 IsTrue IsFalse IsNullish         -       -
-//!              RefEqual BoolNot Float64ToBool Is Truthy
+//!              RefEqual BoolNot Float64ToBool Is Truthy IsTarget
 //!  box         BoxInt32 BoxFloat64 BoxBool                                  -       -
 //!  memory      LoadField LoadSlotsField ArrayLength DoubleElements          -       reads
 //!              LoadElement LoadContextSlot LoadCases                        guard   reads
-//!              StoreElement StoreCases                                      guard   reads, writes
+//!              StoreElement StoreCases StoreContextSlot                     guard   reads, writes
 //!              StoreField AddField                                          -       reads, writes
+//!              NewObject InitField                                          -       -
 //!              StringLength                                                 -       -
 //!  safepoints  Step StepBranch CallAny                                      T0      writes all
 //!              Poll                                                         T0      -
@@ -684,6 +687,12 @@ pub enum Op {
     /// The context that the function of this index of
     /// [`LiveIds::holders`](crate::request::LiveIds::holders) was made in. A function keeps it.
     ContextOf(u32),
+    /// The context that a function was made in. The input is a function for certain: it is below a
+    /// [`Op::CheckTarget`], or on the way of a [`Op::IsTarget`]. A function keeps it.
+    FunctionContext,
+    /// Entry `i` of the constant pool of the function in the input, a cell that a check above says to be one: its
+    /// strings and BigInts.
+    ConstOf(u32),
 
     // ---- checks ----
     /// The Value is an int32. A double Value leaves, also 5.0.
@@ -740,6 +749,26 @@ pub enum Op {
     Float64ToInt32,
     /// The Value is an object: also an array or a function. What it is never changes.
     CheckObject,
+    /// The function has the live cell `value` as its `prototype`, which is the first field outside of it. A
+    /// constructor has the field from the start and never loses it, so it is there while the function has a
+    /// SLOTS cell; one with a property table leaves.
+    CheckPrototype {
+        /// The offset in the SLOTS cell.
+        offset: u32,
+        /// The value: an index of [`LiveIds::holders`](crate::request::LiveIds::holders).
+        value: u32,
+    },
+    /// The link with this number has its shape (rule I9 of [`LiveIds`](crate::request::LiveIds)). Only for unit
+    /// text: in the text of the JIT an id is there for certain.
+    CheckKnown(u32),
+    /// The Value is a function whose FunctionInfo is that of the function with this id in the unit of the code:
+    /// any closure of it. The code names no cell, so it is good for a unit too (rule C1 of `lower/call.rs`).
+    CheckTarget(u32),
+    /// The Value is an iterator over the values of an object, as `values` of an Array makes it. It stays one.
+    CheckIter,
+    /// The result object of a step of such an iterator, which nobody makes: `build/iter.rs` answers each read of
+    /// it, so no node takes it.
+    IterResult,
 
     // ---- int32 ----
     /// An int32 operation.
@@ -779,6 +808,8 @@ pub enum Op {
     /// ToBoolean of a Value of any type: it never leaves. What it reads of a cell never changes: the length of
     /// a string and of a BigInt.
     Truthy,
+    /// The Value is a function of the one with this id, as [`Op::CheckTarget`].
+    IsTarget(u32),
 
     // ---- box ----
     /// The Value of an int32.
@@ -832,6 +863,15 @@ pub enum Op {
         /// The slot.
         index: u32,
     },
+    /// The same slot = input 1. `barrier`: the value can be a cell, and the slow arm runs the instruction in T0.
+    StoreContextSlot {
+        /// The steps outward.
+        depth: u32,
+        /// The slot.
+        index: u32,
+        /// The value can be a cell.
+        barrier: bool,
+    },
     /// The `length` of a string.
     StringLength,
     /// The property of an object by its shape: one compare for each shape of the cases, in their order.
@@ -866,6 +906,24 @@ pub enum Op {
         at: FieldAt,
         /// The next instruction.
         next: u32,
+    },
+    /// A new ordinary object with one shape and `undefined` in each field. The fields get their values by an
+    /// [`Op::StoreField`] each, with no barrier: a new cell needs none before the next safepoint. It is no
+    /// effect: nothing has the object yet. But two of them are two objects.
+    NewObject {
+        /// The shape.
+        shape: IdSet,
+        /// The fields inside the object.
+        capacity: u16,
+        /// The bytes of its cell.
+        size: u16,
+    },
+    /// The first value of a field of an [`Op::NewObject`], inputs `object, value`. It comes before the next
+    /// safepoint, so it needs no barrier. Nothing has read the field and nothing else has the object: it is no
+    /// effect, and it goes away with its object.
+    InitField {
+        /// The field.
+        at: FieldAt,
     },
 
     // ---- safepoints ----
@@ -932,8 +990,11 @@ impl Op {
             | Op::FrameWord(_)
             | Op::Realm(_)
             | Op::ContextOf(_)
+            | Op::IterResult
             | Op::CheckValid { .. }
             | Op::Poll { .. }
+            | Op::NewObject { .. }
+            | Op::CheckKnown(_)
             | Op::Jump
             | Op::Exit => (0, 0),
             Op::CallAny => (0, 1),
@@ -951,6 +1012,9 @@ impl Op {
             | Op::CheckObject
             | Op::CheckTag(_)
             | Op::CheckIs(_)
+            | Op::CheckTarget(_)
+            | Op::CheckIter
+            | Op::CheckPrototype { .. }
             | Op::Float64ToInt32
             | Op::Clz32
             | Op::Float64Neg
@@ -960,6 +1024,9 @@ impl Op {
             | Op::IsFalse
             | Op::IsNullish
             | Op::Is(_)
+            | Op::IsTarget(_)
+            | Op::FunctionContext
+            | Op::ConstOf(_)
             | Op::Truthy
             | Op::BoolNot
             | Op::Float64ToBool
@@ -981,7 +1048,9 @@ impl Op {
             | Op::CompareFloat64(_)
             | Op::RefEqual
             | Op::StoreField { .. }
+            | Op::InitField { .. }
             | Op::StoreCases { .. }
+            | Op::StoreContextSlot { .. }
             | Op::AddField { .. } => (2, 2),
             Op::LoadElement { .. } => (2, 3),
             Op::StoreElement { .. } => (3, 4),
@@ -1008,7 +1077,13 @@ impl Op {
             Op::LoadElement { .. } if i == 1 => Takes::Is(Repr::Int32),
             Op::StoreElement { .. } if i == 1 => Takes::Is(Repr::Int32),
             Op::StoreElement { .. } if i == 2 => Takes::Number,
-            Op::StoreField { .. } | Op::StoreCases { .. } | Op::AddField { .. } if i == 1 => {
+            Op::StoreField { .. }
+            | Op::InitField { .. }
+            | Op::StoreCases { .. }
+            | Op::StoreContextSlot { .. }
+            | Op::AddField { .. }
+                if i == 1 =>
+            {
                 Takes::Number
             }
             _ => Takes::Is(Repr::Tagged),
@@ -1035,6 +1110,8 @@ impl Op {
             | Op::FrameWord(_)
             | Op::Realm(_)
             | Op::ContextOf(_)
+            | Op::FunctionContext
+            | Op::ConstOf(_)
             | Op::CheckNotHole
             | Op::CheckShape { .. }
             | Op::CheckArray { .. }
@@ -1044,6 +1121,9 @@ impl Op {
             | Op::CheckObject
             | Op::CheckTag(_)
             | Op::CheckIs(_)
+            | Op::CheckTarget(_)
+            | Op::CheckIter
+            | Op::IterResult
             | Op::LoadCases(_)
             | Op::BoxInt32
             | Op::BoxFloat64
@@ -1053,6 +1133,7 @@ impl Op {
             | Op::DoubleElements
             | Op::LoadElement { .. }
             | Op::LoadContextSlot { .. }
+            | Op::NewObject { .. }
             | Op::Step { .. }
             | Op::CallAny => Repr::Tagged,
             Op::ConstInt32(_)
@@ -1077,13 +1158,18 @@ impl Op {
             | Op::IsFalse
             | Op::IsNullish
             | Op::Is(_)
+            | Op::IsTarget(_)
             | Op::Truthy
             | Op::RefEqual
             | Op::BoolNot
             | Op::Float64ToBool => Repr::Bool,
             Op::StoreElement { .. }
             | Op::StoreField { .. }
+            | Op::InitField { .. }
+            | Op::CheckKnown(_)
+            | Op::CheckPrototype { .. }
             | Op::StoreCases { .. }
+            | Op::StoreContextSlot { .. }
             | Op::AddField { .. }
             | Op::StepBranch { .. }
             | Op::Poll { .. }
@@ -1102,7 +1188,7 @@ impl Op {
         match self {
             Op::Param(_) => Ty::ANY,
             Op::Const(v) => values.type_of(*v),
-            Op::UnitConst(_) => Ty::STRING.union(Ty::OTHER),
+            Op::UnitConst(_) | Op::ConstOf(_) => Ty::STRING.union(Ty::OTHER),
             Op::Phi => ins.iter().fold(Ty::NONE, |a, &b| a.union(b)),
             Op::SlotLoad(_)
             | Op::LoadField { .. }
@@ -1112,7 +1198,7 @@ impl Op {
             | Op::Step { .. } => Ty::TOP,
             Op::FrameWord(FrameWord::Callee) => Ty::FUNCTION,
             Op::FrameWord(FrameWord::NewTarget) => Ty::RECEIVER.union(Ty::UNDEFINED),
-            Op::FrameWord(FrameWord::Context) | Op::ContextOf(_) => Ty::OTHER,
+            Op::FrameWord(FrameWord::Context) | Op::ContextOf(_) | Op::FunctionContext => Ty::OTHER,
             Op::Realm(_) => Ty::RECEIVER,
             Op::ConstInt32(_)
             | Op::CheckInt32
@@ -1138,6 +1224,7 @@ impl Op {
             | Op::IsFalse
             | Op::IsNullish
             | Op::Is(_)
+            | Op::IsTarget(_)
             | Op::Truthy
             | Op::RefEqual
             | Op::BoolNot
@@ -1153,10 +1240,12 @@ impl Op {
                 }
             }
             Op::CheckString => first.intersect(Ty::STRING),
-            Op::CheckObject => first.intersect(Ty::RECEIVER),
+            Op::CheckObject | Op::CheckIter => first.intersect(Ty::RECEIVER),
+            Op::IterResult => Ty::RECEIVER,
             Op::CheckTag(true) => first.intersect(Ty::NUMBER),
             Op::CheckTag(false) => first.without(Ty::NUMBER),
             Op::CheckIs(_) => first.intersect(Ty::CELL),
+            Op::CheckTarget(_) => first.intersect(Ty::FUNCTION),
             Op::CheckArray { .. } => first.intersect(Ty::ARRAY),
             Op::DoubleElements => Ty::OTHER,
             Op::LoadElement { stores, .. } => {
@@ -1166,10 +1255,15 @@ impl Op {
                     Ty::ANY
                 }
             }
+            Op::NewObject { .. } => Ty::OBJECT,
             Op::CallAny => Ty::ANY,
             Op::StoreElement { .. }
             | Op::StoreField { .. }
+            | Op::InitField { .. }
+            | Op::CheckKnown(_)
+            | Op::CheckPrototype { .. }
             | Op::StoreCases { .. }
+            | Op::StoreContextSlot { .. }
             | Op::AddField { .. }
             | Op::StepBranch { .. }
             | Op::Poll { .. }
@@ -1191,6 +1285,9 @@ impl Op {
             | Op::FrameWord(_)
             | Op::Realm(_)
             | Op::ContextOf(_)
+            | Op::FunctionContext
+            | Op::ConstOf(_)
+            | Op::NewObject { .. }
             | Op::StringLength
             | Op::TruncateInt32
             | Op::TruncateFloat64
@@ -1205,6 +1302,7 @@ impl Op {
             | Op::IsFalse
             | Op::IsNullish
             | Op::Is(_)
+            | Op::IsTarget(_)
             | Op::Truthy
             | Op::RefEqual
             | Op::BoolNot
@@ -1232,12 +1330,17 @@ impl Op {
             | Op::CheckObject
             | Op::CheckTag(_)
             | Op::CheckIs(_)
+            | Op::CheckTarget(_)
+            | Op::CheckIter
+            | Op::CheckKnown(_)
+            | Op::CheckPrototype { .. }
             | Op::Float64ToInt32
             | Op::LoadElement { .. }
             | Op::StoreElement { .. }
             | Op::LoadContextSlot { .. }
             | Op::LoadCases(_)
             | Op::StoreCases { .. }
+            | Op::StoreContextSlot { .. }
             | Op::Exit => true,
             Op::Int32(o) => !o.proven(),
             _ => false,
@@ -1252,7 +1355,9 @@ impl Op {
             | Op::StoreElement { .. }
             | Op::StoreField { barrier: true, .. }
             | Op::StoreCases { barrier: true, .. }
-            | Op::AddField { .. } => Safepoint::Cold,
+            | Op::StoreContextSlot { barrier: true, .. }
+            | Op::AddField { .. }
+            | Op::NewObject { .. } => Safepoint::Cold,
             _ => Safepoint::None,
         }
     }
@@ -1283,9 +1388,10 @@ impl Op {
             Op::SlotLoad(_) => Mem::FRAME,
             Op::FrameWord(FrameWord::Context) => Mem::CONTEXT,
             Op::CheckShape { .. } | Op::CheckShapes(_) => Mem::SHAPE,
-            Op::CheckValid { .. } => Mem::CHAIN,
+            Op::CheckValid { .. } | Op::CheckKnown(_) => Mem::CHAIN,
             Op::CheckArray { .. } => Mem::KIND,
             Op::LoadField { .. } | Op::LoadSlotsField { .. } => Mem::FIELD,
+            Op::CheckPrototype { .. } => Mem::FIELD.union(Mem::SHAPE),
             Op::ArrayLength => Mem::LENGTH,
             Op::DoubleElements => Mem::STORE.union(Mem::LENGTH),
             Op::LoadElement { .. } | Op::StoreElement { .. } => {
@@ -1313,6 +1419,7 @@ impl Op {
                 .union(Mem::SHAPE)
                 .union(Mem::CHAIN),
             Op::StoreField { .. } | Op::StoreCases { .. } => Mem::FIELD,
+            Op::StoreContextSlot { .. } => Mem::CONTEXT,
             Op::AddField { .. } => Mem::FIELD.union(Mem::SHAPE),
             Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Mem::ALL,
             _ => Mem::NONE,
@@ -1350,6 +1457,8 @@ impl Op {
                 | Op::CheckObject
                 | Op::CheckTag(_)
                 | Op::CheckIs(_)
+                | Op::CheckTarget(_)
+                | Op::CheckIter
                 | Op::Float64ToInt32
                 | Op::Int32ToFloat64
                 | Op::BoxInt32
@@ -1371,6 +1480,12 @@ impl Op {
             Op::FrameWord(_) => "FrameWord",
             Op::Realm(_) => "Realm",
             Op::ContextOf(_) => "ContextOf",
+            Op::FunctionContext => "FunctionContext",
+            Op::ConstOf(_) => "ConstOf",
+            Op::CheckTarget(_) => "CheckTarget",
+            Op::CheckIter => "CheckIter",
+            Op::IterResult => "IterResult",
+            Op::IsTarget(_) => "IsTarget",
             Op::CheckInt32 => "CheckInt32",
             Op::CheckNumber => "CheckNumber",
             Op::CheckBool => "CheckBool",
@@ -1413,11 +1528,16 @@ impl Op {
             Op::LoadElement { .. } => "LoadElement",
             Op::StoreElement { .. } => "StoreElement",
             Op::LoadContextSlot { .. } => "LoadContextSlot",
+            Op::StoreContextSlot { .. } => "StoreContextSlot",
             Op::StringLength => "StringLength",
             Op::LoadCases(_) => "LoadCases",
             Op::StoreField { .. } => "StoreField",
             Op::StoreCases { .. } => "StoreCases",
             Op::AddField { .. } => "AddField",
+            Op::NewObject { .. } => "NewObject",
+            Op::InitField { .. } => "InitField",
+            Op::CheckKnown(_) => "CheckKnown",
+            Op::CheckPrototype { .. } => "CheckPrototype",
             Op::Step { .. } => "Step",
             Op::StepBranch { .. } => "StepBranch",
             Op::CallAny => "CallAny",
@@ -1448,13 +1568,21 @@ impl fmt::Display for OpText {
             Op::Const(v) => write!(f, "{name}({})", self.1.text(v)),
             Op::ConstInt32(i) => write!(f, "{name}({i})"),
             Op::ConstFloat64(b) => write!(f, "{name}({:?})", f64::from_bits(b)),
-            Op::UnitConst(i) => write!(f, "{name}(k{i})"),
+            Op::UnitConst(i) | Op::ConstOf(i) => write!(f, "{name}(k{i})"),
             Op::FrameWord(w) => write!(f, "{name}({w:?})"),
             Op::Realm(c) => write!(f, "{name}({c:?})"),
             Op::CheckShapes(ids) => write!(f, "{name}({ids})"),
             Op::CheckValid { cell, holder } if cell == holder => write!(f, "{name}(h{cell})"),
             Op::CheckValid { cell, holder } => write!(f, "{name}(h{cell}, h{holder})"),
             Op::LoadCases(cases) => write!(f, "{name}({cases})"),
+            Op::StoreContextSlot {
+                depth,
+                index,
+                barrier,
+            } => {
+                let barrier = if barrier { ", barrier" } else { "" };
+                write!(f, "{name}(^{depth}, {index}{barrier})")
+            }
             Op::StoreField { at, barrier } => {
                 write!(f, "{name}({at}{})", if barrier { ", barrier" } else { "" })
             }
@@ -1466,6 +1594,12 @@ impl fmt::Display for OpText {
                 )
             }
             Op::AddField { from, to, at, .. } => write!(f, "{name}({from} -> {to}, {at})"),
+            Op::NewObject {
+                shape, capacity, ..
+            } => write!(f, "{name}({shape}, {capacity})"),
+            Op::InitField { at } => write!(f, "{name}({at})"),
+            Op::CheckKnown(id) => write!(f, "{name}({id})"),
+            Op::CheckPrototype { offset, value } => write!(f, "{name}(+{offset}, h{value})"),
             Op::CheckShape {
                 cell,
                 shapes,
@@ -1485,6 +1619,7 @@ impl fmt::Display for OpText {
             Op::Float64(o) => write!(f, "{name}{}", o.name()),
             Op::Float64Fn(o) => write!(f, "{name}{}", o.name()),
             Op::CheckIs(i) | Op::Is(i) | Op::ContextOf(i) => write!(f, "{name}(h{i})"),
+            Op::CheckTarget(i) | Op::IsTarget(i) => write!(f, "{name}(f{i})"),
             Op::CompareInt32(c) | Op::CompareFloat64(c) => write!(f, "{name}{}", c.name()),
             Op::LoadField { offset } | Op::LoadSlotsField { offset } => {
                 write!(f, "{name}(+{offset})")

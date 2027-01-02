@@ -144,6 +144,8 @@ pub(crate) fn ensure(rt: &Runtime, threshold: u32, fi: &FunctionInfo) {
 /// A function with more than [`MAX_SLOTS`] slots, or whose vector is too large for one
 /// cell, gets none: its count starts again, so `invocations` stays below the threshold.
 fn make(rt: &Runtime, fi: &FunctionInfo) {
+    // The links of the optimized code that a unit may have for `fi`: more slots, behind those of `fi`.
+    let links = crate::unit_hot::links(fi);
     // A debug copy never gets one: its function has it, and an IC of that one must not see the
     // steps of the copy (`debug/twin.rs`).
     if fi.is_debug_twin() {
@@ -160,9 +162,10 @@ fn make(rt: &Runtime, fi: &FunctionInfo) {
         fi.invocations.set(0);
         return;
     }
+    let more = links.map_or(0, crate::unit_links::count);
     let c = match rt
         .heap
-        .alloc(kinds::FEEDBACK, fv::SLOTS + fv::SLOT_SIZE * n)
+        .alloc(kinds::FEEDBACK, fv::SLOTS + fv::SLOT_SIZE * (n + more))
     {
         Ok(c) => c,
         Err(AllocError::TooLarge) => {
@@ -174,10 +177,13 @@ fn make(rt: &Runtime, fi: &FunctionInfo) {
     };
     // E2: `c` is new and no GC point follows until it is linked. Keys stay `undefined` (the
     // allocator's pre-fill).
-    init(c, fv::COUNT, int32_bits(n as i32));
+    init(c, fv::COUNT, int32_bits((n + more) as i32));
     init(c, fv::INFO, ExternalRef::new(fi).to_word());
     for i in 0..n {
         init(c, slot_offset(i) + fv::VALUE, int32_bits(0));
+    }
+    if let Some(words) = links {
+        crate::unit_links::clear(words, c.to_value().to_bits(), n);
     }
     // A slot that sites with different names share gets no IC (still no GC point).
     crate::ic::init_vector(
@@ -337,3 +343,19 @@ pub(crate) const FIRST_SLOT: usize = {
     assert!(fv::SLOT_SIZE == 16 && fv::KEY == 0 && fv::VALUE == 8);
     slot_offset(0)
 };
+
+/// The value word of slot `i` of the new vector `v`: an initializing store, before `v` is linked.
+pub(crate) fn init_value(v: u64, i: u32, value: u64) {
+    init(cell(v), slot_offset(i as usize) + fv::VALUE, value);
+}
+
+/// Sets the value word of slot `i` of the vector `v`, with the barrier; the key stays.
+pub(crate) fn set_value(rt: &Runtime, v: u64, i: u32, value: u64) {
+    debug_assert!(i < slot_count(v));
+    wr(
+        &rt.heap,
+        cell(v),
+        slot_offset(i as usize) + fv::VALUE,
+        value,
+    );
+}

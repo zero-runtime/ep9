@@ -14,9 +14,10 @@
 use std::sync::Arc;
 
 use ep9_facts::{
-    Access, BinaryHint, CompareHint, ElementsKind, ElementsKindSet, FactSnapshot, FieldRep,
-    FunctionRef, IcState, KeySet, KeyedFacts, KeyedHint, LiteralFacts, PropertyCase, PropertyFacts,
-    ProtoRef, RecordFlags, RecordMeta, ShapeDesc, SlotFacts, SlotKey, TypeSet,
+    Access, BinaryHint, BindingSet, CompareHint, ElementsKind, ElementsKindSet, FactSnapshot,
+    FieldPlace, FieldRep, FunctionRef, IcState, KeySet, KeyedFacts, KeyedHint, LiteralFacts,
+    PropertyCase, PropertyFacts, ProtoRef, RecordFlags, RecordMeta, ShapeDesc, SlotFacts, SlotKey,
+    TypeSet,
 };
 
 /// How many records change.
@@ -208,10 +209,21 @@ fn change(
         | SlotFacts::StoreInArrayLiteral(k) => keyed(k, parts, dice),
         SlotFacts::LoadGlobal(g)
         | SlotFacts::LoadGlobalInsideTypeof(g)
-        | SlotFacts::StoreGlobal(g) => {
-            types(&mut g.values, dice);
-            "another kind of a global name"
-        }
+        | SlotFacts::StoreGlobal(g) => match dice.below(3) {
+            0 => {
+                types(&mut g.values, dice);
+                "another kind of a global name"
+            }
+            1 => {
+                g.place = place(dice);
+                "another place of a global name"
+            }
+            _ => {
+                g.bindings =
+                    [BindingSet::EMPTY, BindingSet::LEXICAL, BindingSet::DATA][dice.below(3)];
+                "another kind of a binding"
+            }
+        },
         SlotFacts::Literal(l) => literal(l, parts, dice),
         SlotFacts::CloneObject(c) => {
             c.state = IcState::Megamorphic;
@@ -286,6 +298,16 @@ fn targets(state: &mut IcState, list: &mut Vec<FunctionRef>, parts: &Parts, dice
     }
 }
 
+/// A place that the field of a small object can have, in its cell or in its cell of slots.
+fn place(dice: &mut Dice) -> FieldPlace {
+    let word = dice.below(9) as u16;
+    [
+        FieldPlace::Unknown,
+        FieldPlace::Inside(word),
+        FieldPlace::Outside(word),
+    ][dice.below(3)]
+}
+
 fn property(p: &mut PropertyFacts, parts: &Parts, dice: &mut Dice) -> &'static str {
     if dice.below(6) == 0 {
         types(&mut p.values, dice);
@@ -307,6 +329,23 @@ fn property(p: &mut PropertyFacts, parts: &Parts, dice: &mut Dice) -> &'static s
         return "a case where there was none";
     };
     let count = case.receiver.keys.len() as u16;
+    if let Access::ProtoField {
+        place: p, holds: h, ..
+    } = &mut case.access
+    {
+        // The field of a holder: its place, and the function that the code may take in.
+        match dice.below(4) {
+            0 => {
+                *p = place(dice);
+                return "another place of a field";
+            }
+            1 => {
+                *h = dice.pick(&parts.targets).copied();
+                return "another function in a field";
+            }
+            _ => {}
+        }
+    }
     match dice.below(6) {
         0 => {
             let field = dice.below(count.into()) as u16;
@@ -360,7 +399,12 @@ fn property(p: &mut PropertyFacts, parts: &Parts, dice: &mut Dice) -> &'static s
                 Access::StringLength,
                 Access::Generic,
                 Access::Missing { depth: 1 },
-                Access::ProtoField { depth: 1, field: 0 },
+                Access::ProtoField {
+                    depth: 1,
+                    field: 0,
+                    place: place(dice),
+                    holds: dice.pick(&parts.targets).copied(),
+                },
             ][dice.below(5)]
             .clone();
             "another way to the value"

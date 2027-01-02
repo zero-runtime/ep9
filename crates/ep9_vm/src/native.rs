@@ -1290,6 +1290,61 @@ unsafe fn deopt_at(cx: &mut Cx, fp: *mut u64, pc: u32, dump: u64, native_fp: u64
     unsafe { deopt_from(cx, start, fp, pc, dump, native_fp) }
 }
 
+/// The headers of the inline frames of `resume` above the frame `fp`, as a call writes them. It gives the
+/// innermost frame with its FunctionInfo.
+///
+/// # Safety
+/// `fp` is a live frame, and `deopt::rebuild` wrote the slots of these frames.
+unsafe fn inline_headers<'a>(
+    fp: *mut u64,
+    resume: &crate::deopt::Resume,
+) -> Result<(*mut u64, &'a FunctionInfo), String> {
+    let mut caller = fp;
+    // SAFETY: the FunctionInfo of a live frame; those of a unit live as long as the isolate.
+    let mut fi: &'a FunctionInfo = unsafe { &*core::ptr::from_ref(FrameRef(fp).info()) };
+    let starts = |fi: &FunctionInfo, at: u32| {
+        // SAFETY: a bytecode FunctionInfo's code is `code_len` bytes of verified bytecode.
+        let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+        let mut all = ep9_bytecode::Instructions::new(code).map_while(Result::ok);
+        all.any(|i| i.offset == at)
+    };
+    for &(base, f) in &resume.frames {
+        let at = fp.wrapping_offset(base);
+        // SAFETY: `rebuild` wrote the word, a cell.
+        let callee = unsafe { *at.offset(slot::CALLEE) };
+        if !object::is_function(callee) {
+            return Err("the function of an inline frame is none".into());
+        }
+        // SAFETY: a FUNCTION cell has a live FunctionInfo; those of a unit live as long as the isolate.
+        let of: &'a FunctionInfo = unsafe { &*core::ptr::from_ref(object::function_info(callee)) };
+        if !of.is_bytecode()
+            || (of.register_count, of.parameter_count) != (f.registers, f.params)
+            || !starts(fi, f.call)
+            || !starts(fi, f.next)
+        {
+            return Err("an inline frame of another function".into());
+        }
+        // SAFETY: the header of the frame lies between its arguments and its registers, above `caller`.
+        unsafe {
+            *caller.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(f.call as i32);
+            call::write_call_header::<false>(
+                at,
+                of,
+                callee,
+                f.argc,
+                caller,
+                fi.code.wrapping_add(f.next as usize),
+                || object::function_context(callee),
+            );
+        }
+        (caller, fi) = (at, of);
+    }
+    if !resume.frames.is_empty() && !starts(fi, resume.bytecode) {
+        return Err("an inline frame goes on at no instruction".into());
+    }
+    Ok((caller, fi))
+}
+
 /// [`deopt_at`] for the code whose first byte is at `start`.
 ///
 /// # Safety
@@ -1323,7 +1378,13 @@ unsafe fn deopt_from(
     let r = unsafe { rt.deopt.deopt(start, function, pc, &exit, fp, shape) };
     match r {
         Ok(resume) => {
-            // `CodeMeta::read` checked that the offset is an instruction start.
+            // SAFETY: `rebuild` wrote the slots of the inline frames above the live frame `fp`.
+            let (fp, fi) = match unsafe { inline_headers(fp, &resume) } {
+                Ok(top) => top,
+                Err(e) => fatal_deopt(pc, &e),
+            };
+            // `CodeMeta::read` checked that the offset is an instruction start; `inline_headers` for an inline
+            // frame.
             let at = fi.code.wrapping_add(resume.bytecode as usize);
             rt.enter(fp, at);
             cx.out_fp = fp;
@@ -1351,13 +1412,30 @@ native_fns! {
         // SAFETY: caller contract.
         let acc = unsafe { deopt_from(cx, start, fp, pc, dump, native_fp) };
         let (rt, fi) = (cx.rt(), FrameRef(fp).info());
+        // The function whose code it is: `fp` is its frame, also below inline ones.
         if rt.exec.get().tier_table().is_some() {
             crate::tier::exited(rt, fi, start);
         } else {
             let slot = rt.deopt.slot_at(start, pc);
-            crate::unit_hot::exited(cx, fi, slot);
+            crate::unit_hot::exited(cx, fi, slot, fp);
         }
         acc
+    }
+}
+
+native_fns! {
+    /// [`RuntimeTableTail::new_object`](crate::layout::RuntimeTableTail::new_object): the room of the TLAB has no
+    /// place for a new object of optimized code. GC point.
+    ///
+    /// # Safety
+    /// As [`rt_poll`]; the low half of `shape` is the ShapeId of a live fast shape of the kind OBJECT.
+    unsafe fn rt_new_object(cx: *mut NativeCx, fp: *mut u64, off: u32, shape: u64) -> u64 {
+        // SAFETY: caller contract.
+        let (cx, _) = unsafe { enter(cx, fp, off) };
+        let rt = cx.rt();
+        // SAFETY: caller contract: a live shape has this id.
+        let shape = unsafe { rt.heap.shape_cell(ep9_value::ShapeId::new(shape as u32)) };
+        crate::construct_ic::new_of(rt, shape.to_value().to_bits())
     }
 }
 
@@ -2100,11 +2178,12 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     placed_site: crate::t1_call::placed_site,
     access_site: crate::t1_call::access_site,
     deopt_code: rt_deopt_code,
+    new_object: rt_new_object,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
 #[cfg(feature = "spike-native")]
-const TAIL_ENTRIES: [(&str, usize, &str); 20] = [
+const TAIL_ENTRIES: [(&str, usize, &str); 21] = [
     ("step1", layout::RT_STEP1, "RtFn1"),
     ("run_t0", layout::RT_RUN_T0, "RtFn1"),
     ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
@@ -2125,6 +2204,7 @@ const TAIL_ENTRIES: [(&str, usize, &str); 20] = [
     ("placed_site", layout::RT_PLACED_SITE, "RtSite"),
     ("access_site", layout::RT_ACCESS_SITE, "RtSite"),
     ("deopt_code", layout::RT_DEOPT_CODE, "RtFn2"),
+    ("new_object", layout::RT_NEW_OBJECT, "RtFn1"),
 ];
 
 /// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].

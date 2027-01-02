@@ -293,6 +293,21 @@ pub(crate) fn pays(
     pays && !(ask == Ask::Direct && cx.waits_for_records(f))
 }
 
+/// The samples of a function in T0 from which on T2 takes it, whatever [`pays`] says ([`pays_in_t2`]).
+const LONG: u32 = 16;
+
+/// The same for a function whose T1 text does not pay by itself and that T2 takes after it (rule P7 of
+/// `crate::t2`): one that is in T0 at so many samples that the entries of its text do not count. Its callers
+/// are hot too: from T2 code the call of a function in T0 costs more than the function, and the call of one
+/// in T2 code costs almost nothing.
+pub(crate) fn pays_in_t2(cx: &TierCx<'_>, f: FunctionRef<'_>, reason: HotReason) -> bool {
+    let word = f.tier();
+    f.bytecode().len() <= SIZE_MAX
+        && f.function_id() != 0
+        && word.hotness() >= LONG
+        && asks(word.hotness(), word.direct(), reason, cx.records_came()).is_some()
+}
+
 /// What 1 pass of a loop gains, from its header to its back edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pass {

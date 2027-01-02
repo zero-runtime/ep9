@@ -34,8 +34,14 @@
 //!             uleb feedback the guard's feedback slot + 1, 0 = none (a note, MC-w13-7)
 //!             uleb reason   why the exit is taken: 0 unknown, 1 shape differs, 2 not a cell,
 //!                           3 no vector, 4 unfilled, 5 megamorphic (append-only; V11-D13)
-//!             uleb inline   inline frames: 0 (no inline frame kind is built; more is refused)
+//!             uleb inline   inline frames, at most 8, the outermost one first
+//!             frame*
 //!             uleb n, value*
+//!  frame   := uleb call     the offset of the call in the bytecode of the caller
+//!             uleb next     the offset of the instruction after it
+//!             uleb argc     the arguments of the call, at most params
+//!             uleb params   the places for arguments
+//!             uleb registers
 //!  value   := u8 tag        bits 0-3 location: 0 reg, 1 stack, 2 const-index, 3 VM frame slot
 //!                           (append-only, 16 values; 3 is the M5-P1 fill, V10-D30)
 //!                           bits 4-6 repr: 0 Tagged, 1 Int32, 2 Bool, 3 Float64 (4-7 refused)
@@ -48,6 +54,19 @@
 //!                           VM frame slot: ZigZag + uleb byte offset from fp (8n; the
 //!                           receiver, a parameter or a register of the frame)
 //! ```
+//!
+//! **Inline frames.** Code that has the body of a callee in its text makes no frame for it. An exit there makes
+//! the frames, each at the place where a call puts it, right above the frame before it:
+//!
+//! ```text
+//!  fp --> r0 .. r<n-1> | a<p-1> .. a0 this | 8 header words | r0 .. r<m-1> | ..
+//!                                                             ^ fp of the inline frame
+//! ```
+//!
+//! A value names a slot of such a frame as the local of the outermost frame that lies there. The word of the
+//! callee must have a value; each other slot that no value is for gets undefined. `bytecode` is an offset of
+//! the innermost function. The header needs the FunctionInfos, so the caller of [`rebuild`] writes it
+//! ([`Resume::frames`]).
 //!
 //! A signed field is ZigZag + uleb: `uleb((v << 1) ^ (v >> 63))`, so -1 is 0x01 and 1 is 0x02
 //! (not SLEB128, the two's-complement form of DWARF CFI; H29-Q2).
@@ -80,6 +99,9 @@ use ep9_bytecode::Register;
 use ep9_value::Value;
 
 use crate::frame::slot;
+
+/// The header words of a frame.
+const HEADER: u32 = crate::frame::HEADER as u32;
 
 // ---- the H29 byte form ----
 
@@ -247,8 +269,23 @@ pub(crate) struct Record {
     pub counter: u32,
     pub feedback: Option<u32>,
     pub reason: ExitReason,
+    /// The frames of the bodies that the exit is in, the outermost one first.
+    pub inline: Vec<InlineFrame>,
     pub values: Vec<ExitValue>,
 }
+
+/// One inline frame of a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InlineFrame {
+    pub call: u32,
+    pub next: u32,
+    pub argc: u32,
+    pub params: u32,
+    pub registers: u32,
+}
+
+/// The most inline frames of a record.
+const MOST_INLINE: u32 = 8;
 
 /// The metadata of one code object.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -302,7 +339,7 @@ impl Reader<'_> {
 impl Table {
     /// Reads a table in the H29 byte form. Refuses every unknown tag, class, reason or repr
     /// value, a cut or overlong table, a const that is a cell, records out of pc order, a
-    /// counter index past the records, an inline frame, a register past the dump, a stack
+    /// counter index past the records, too many inline frames, a register past the dump, a stack
     /// or frame offset that is not a word, a const index past the list and two values for
     /// one target.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Table, String> {
@@ -398,9 +435,14 @@ impl Table {
                 r.counter,
                 r.feedback.map_or(0, |s| s + 1),
                 reason,
-                0,
+                r.inline.len() as u32,
             ] {
                 uleb(&mut out, u64::from(f));
+            }
+            for f in &r.inline {
+                for x in [f.call, f.next, f.argc, f.params, f.registers] {
+                    uleb(&mut out, u64::from(x));
+                }
             }
             uleb(&mut out, r.values.len() as u64);
             for v in &r.values {
@@ -470,11 +512,28 @@ fn decode_record(r: &mut Reader<'_>, consts: &[u64], records: u32) -> Result<Rec
         form::REASON_MEGAMORPHIC => ExitReason::Megamorphic,
         x => return Err(format!("unknown exit reason {x}")),
     };
-    let inline = r.uleb()?;
-    if inline != 0 {
-        return Err(format!(
-            "{inline} inline frames (no inline frame kind is built)"
-        ));
+    let count = r.u32()?;
+    if count > MOST_INLINE {
+        return Err(format!("{count} inline frames"));
+    }
+    let mut inline = Vec::with_capacity(count as usize);
+    let mut words = 0u32;
+    for i in 0..count {
+        let (call, next, argc) = (r.u32()?, r.u32()?, r.u32()?);
+        let (params, registers) = (r.u32()?, r.u32()?);
+        words = [params, registers, 1 + HEADER]
+            .iter()
+            .fold(words, |a, &b| a.saturating_add(b));
+        if next <= call || argc > params || words > crate::layout::INLINE_ROOM {
+            return Err(format!("inline frame {i} is no frame"));
+        }
+        inline.push(InlineFrame {
+            call,
+            next,
+            argc,
+            params,
+            registers,
+        });
     }
     let nv = r.u32()?;
     let mut values: Vec<ExitValue> = Vec::new();
@@ -493,6 +552,7 @@ fn decode_record(r: &mut Reader<'_>, consts: &[u64], records: u32) -> Result<Rec
         counter,
         feedback,
         reason,
+        inline,
         values,
     })
 }
@@ -568,6 +628,58 @@ pub(crate) struct FrameShape {
     pub params: u32,
 }
 
+/// The slots of a frame and of the inline frames of a record above it.
+#[derive(Clone, Copy, Debug)]
+struct Slots<'a> {
+    frame: FrameShape,
+    inline: &'a [InlineFrame],
+}
+
+impl Slots<'_> {
+    /// The place of `r0` of each inline frame, in words from fp.
+    fn bases(&self) -> impl Iterator<Item = (isize, &InlineFrame)> {
+        self.inline
+            .iter()
+            .scan(self.frame.registers as isize, |top, f| {
+                let base = *top + f.params as isize + 1 + HEADER as isize;
+                *top = base + f.registers as isize;
+                Some((base, f))
+            })
+    }
+
+    /// True for a slot of an inline frame that has a Value and that a value of the record may name.
+    fn is_inline(&self, s: isize) -> bool {
+        self.bases().any(|(base, f)| {
+            let args = base - HEADER as isize - 1 - f.params as isize;
+            (args..base - HEADER as isize).contains(&s)
+                || (base..base + f.registers as isize).contains(&s)
+                || s == base + slot::CALLEE
+        })
+    }
+
+    fn slot_of(&self, r: Register) -> Option<isize> {
+        let inner = r.local_index().map(|i| i as isize);
+        self.frame
+            .slot_of(r)
+            .or(inner.filter(|&s| self.is_inline(s)))
+    }
+
+    /// The place at byte offset `off` from fp, if it is a word above the frame: a value that a body with a
+    /// frame wrote there can have its home in it after the body.
+    fn above(&self, off: i32) -> Option<isize> {
+        let first = self.frame.registers as isize;
+        let room = first..first + crate::layout::INLINE_ROOM as isize;
+        Some(off as isize / 8).filter(|s| room.contains(s))
+    }
+
+    fn slot_at(&self, off: i32) -> Option<isize> {
+        let s = off as isize / 8;
+        self.frame
+            .slot_at(off)
+            .or(Some(s).filter(|&s| self.is_inline(s)))
+    }
+}
+
 impl FrameShape {
     /// The slot (word offset from fp) of register `r`, if the frame has it.
     fn slot_of(self, r: Register) -> Option<isize> {
@@ -593,12 +705,15 @@ impl FrameShape {
 }
 
 /// Where T0 goes on after a deopt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Resume {
-    /// The bytecode offset to run next.
+    /// The bytecode offset to run next, in the function of the innermost frame.
     pub bytecode: u32,
     /// The accumulator there (undefined if the record has no accumulator value: it is dead).
     pub acc: u64,
+    /// The inline frames, each with the place of its `r0` in words from fp: all their slots are written, but of
+    /// the header only the callee.
+    pub frames: Vec<(isize, InlineFrame)>,
 }
 
 /// The Value of the machine word `bits` of form `repr` (no allocation: an int32, a boolean
@@ -620,8 +735,9 @@ fn box_value(repr: Repr, bits: u64) -> Option<u64> {
 /// Tagged bits no Value has).
 ///
 /// # Safety
-/// `fp` is a live VM frame with the slots `shape` names; for each stack value of `rec`,
-/// `exit.native_fp` plus its offset is a readable word of the exit's native frame.
+/// `fp` is a live VM frame with the slots `shape` names, the top one, and `layout::INLINE_ROOM` words above it are
+/// free; for each stack value of `rec`, `exit.native_fp` plus its offset is a readable word of the exit's native
+/// frame.
 pub(crate) unsafe fn rebuild(
     table: &Table,
     rec: &Record,
@@ -637,6 +753,10 @@ pub(crate) unsafe fn rebuild(
             rec.pc, rec.tag
         ));
     }
+    let slots = Slots {
+        frame: shape,
+        inline: &rec.inline,
+    };
     let mut writes: Vec<(Option<isize>, u64)> = Vec::with_capacity(rec.values.len());
     for v in &rec.values {
         let bits = match v.loc {
@@ -645,10 +765,9 @@ pub(crate) unsafe fn rebuild(
             Loc::Stack(o) => unsafe { exit.native_fp.add(o as usize).cast::<u64>().read() },
             Loc::Const(i) => table.consts[i as usize],
             Loc::Frame(o) => {
-                let s = shape
-                    .slot_at(o)
+                let s = (slots.slot_at(o).or(slots.above(o)))
                     .ok_or_else(|| format!("frame offset {o} is not a value slot of the frame"))?;
-                // SAFETY: `s` is a slot of the live frame `fp` (caller contract, `shape`).
+                // SAFETY: `s` is a slot of the live frame `fp`, or a word of the room above it (caller contract).
                 unsafe { *fp.offset(s) }
             }
         };
@@ -657,12 +776,28 @@ pub(crate) unsafe fn rebuild(
         let slot = match v.target {
             Target::Acc => None,
             Target::Reg(r) => Some(
-                shape
+                slots
                     .slot_of(r)
                     .ok_or_else(|| format!("the frame has no register {r}"))?,
             ),
         };
         writes.push((slot, boxed));
+    }
+    let frames: Vec<(isize, InlineFrame)> = slots.bases().map(|(base, f)| (base, *f)).collect();
+    for &(base, _) in &frames {
+        let callee = base + slot::CALLEE;
+        if !writes
+            .iter()
+            .any(|w| w.0 == Some(callee) && is_cell_bits(w.1))
+        {
+            return Err(format!("the inline frame at {base} has no function"));
+        }
+    }
+    if let Some(&(base, f)) = frames.last() {
+        for s in shape.registers as isize..base + f.registers as isize {
+            // SAFETY: the words above the frame are free (caller contract; `decode_record` has the bound).
+            unsafe { *fp.offset(s) = Value::UNDEFINED.to_bits() };
+        }
     }
     let mut acc = Value::UNDEFINED.to_bits();
     for (slot, bits) in writes {
@@ -675,6 +810,7 @@ pub(crate) unsafe fn rebuild(
     Ok(Resume {
         bytecode: rec.bytecode,
         acc,
+        frames,
     })
 }
 
@@ -708,10 +844,15 @@ impl CodeMeta {
             if r.pc as usize >= len {
                 return Err(format!("record at pc {} of {len} code bytes", r.pc));
             }
-            if !insn_start(r.bytecode) {
+            // The bytecode of an inline frame is that of another function: the exit looks at it.
+            let own = r
+                .inline
+                .first()
+                .map_or([r.bytecode; 2], |f| [f.call, f.next]);
+            if let Some(at) = own.into_iter().find(|&at| !insn_start(at)) {
                 return Err(format!(
-                    "record at pc {} resumes at bytecode offset {}, not an instruction start",
-                    r.pc, r.bytecode
+                    "record at pc {} resumes at bytecode offset {at}, not an instruction start",
+                    r.pc
                 ));
             }
         }

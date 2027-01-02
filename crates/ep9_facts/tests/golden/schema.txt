@@ -19,7 +19,7 @@ types:
   TargetFacts = state u8 IcState, count u32, FunctionRef[count]
   PropertyFacts = state u8 IcState, count u32, (receiver ShapeIndex, Access)[count], values u16 TypeSet
   KeyedFacts = PropertyFacts, keys u8 KeySet, hint u8 KeyedHint, kinds u16 ElementsKindSet
-  GlobalFacts = bindings u8 BindingSet, values u16 TypeSet
+  GlobalFacts = bindings u8 BindingSet, place FieldPlace, values u16 TypeSet
   LiteralFacts = count u32, shape u32 (ShapeIndex + 1), elements u8 (ElementsKind + 1)
   CloneFacts = state u8 IcState, count u32, (source ShapeIndex, result ShapeIndex)[count]
   LoopFacts = back_edges u32
@@ -40,7 +40,7 @@ types:
     1 builtin builtin_id u16
   Access = tag u8:
     0 own-field field u16
-    1 proto-field depth u8, field u16
+    1 proto-field depth u8, field u16, place FieldPlace, holds u8 (1: a FunctionRef comes next, 0: none)
     2 missing depth u8
     3 getter depth u8, FunctionRef
     4 setter depth u8, FunctionRef
@@ -49,6 +49,10 @@ types:
     7 string-length
     8 element kind u8 (ElementsKind + 1)
     9 generic
+  FieldPlace = tag u8:
+    0 unknown word u16 = 0
+    1 inside word u16
+    2 outside word u16
 kinds (FeedbackSlotKind byte, name, payload):
   0 Call CallFacts
   1 LoadNamed PropertyFacts

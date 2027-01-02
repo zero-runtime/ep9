@@ -18,11 +18,14 @@
 //! | S1 | [`SyncPlan::unsynced`] of a node is the part of its state that is not in the slots. A safepoint writes these registers before the table call, boxed; an exit record lists them, and no other. For a store the exit and the slow arm have the same list |
 //! | S2 | Equal means equal as a JS value ([`JsValue`]): a slot with the parameter is in sync with its `CheckInt32` |
 //! | S3 | A slot changes only at a safepoint: by a store of the plan, or by the step itself. So between two safepoints a value stays in its home ([`Homes`]) |
+//! | S5 | **The words above a frame.** A step or a call may put a frame above the one that it runs in ([`Graph::top`]), so after a safepoint nothing is known about the words there. In a body with a frame each safepoint finds the frames of the body whole: a register that the state does not name and that nothing wrote is `undefined` ([`SyncPlan::frames`]), and the header is there. The header has a mark in its first word, so that it is written once; its other words hold no value of an earlier frame any more |
 //! | S4 | A slot can name a node of a loop only in the round that made it. A header takes from its back edge only what a phi of the header takes, so an old value never looks like a new one |
+
+use std::collections::BTreeMap;
 
 use ep9_bytecode::Register;
 
-use crate::ir::{BlockId, Graph, JsValue, NodeId, Op, Safepoint};
+use crate::ir::{BlockId, Graph, HEADER, JsValue, NodeId, Op, Safepoint};
 
 /// The value that a slot holds; `None` when nothing is known.
 type Held = Option<JsValue>;
@@ -40,24 +43,41 @@ pub struct SyncPlan {
     /// The slots at each block entry.
     entry: Vec<Vec<Held>>,
     parameter_count: u32,
+    frames: BTreeMap<NodeId, Frames>,
+}
+
+/// What a safepoint in a body with a frame writes beside its state (rule S5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frames {
+    /// The registers that get `undefined`.
+    pub fills: Vec<Register>,
+    /// The inline frames whose header is not there, from the outermost one on.
+    pub headers: Vec<u32>,
+}
+
+/// What the first header word of the inline frame `i` holds: no Value has these bits.
+fn mark(i: u32) -> Held {
+    Some(JsValue::Const(u64::MAX - u64::from(i)))
 }
 
 impl SyncPlan {
     /// The plan of a graph that `verify` passed.
     pub fn new(g: &Graph) -> SyncPlan {
-        let slots = 1 + g.parameter_count as usize + g.register_count as usize;
+        let own = 1 + g.parameter_count as usize + g.register_count as usize;
+        let slots = own + g.room as usize;
         let mut plan = SyncPlan {
             runs: vec![(0, 0); g.nodes.len()],
             list: Vec::new(),
             entry: Vec::new(),
             parameter_count: g.parameter_count,
+            frames: BTreeMap::new(),
         };
         if g.blocks.is_empty() {
             return plan;
         }
         let mut first: Vec<Held> = vec![None; slots];
         if !g.osr {
-            for held in first.iter_mut().skip(1 + g.parameter_count as usize) {
+            for held in first[..own].iter_mut().skip(1 + g.parameter_count as usize) {
                 *held = Some(JsValue::Const(g.values.undefined));
             }
         }
@@ -121,6 +141,10 @@ impl SyncPlan {
                     plan.list
                         .extend(regs.filter(|&(r, v)| homes.get(r) != Some(g.js(v))));
                     plan.runs[n.index()] = (from as u32, plan.list.len() as u32);
+                    let safepoint = g.node(n).op.safepoint() != Safepoint::None;
+                    if safepoint && state.inline.is_some() {
+                        plan.frames.insert(n, homes.frames(g, n));
+                    }
                 }
                 homes.after(g, n);
             }
@@ -133,6 +157,11 @@ impl SyncPlan {
     pub fn unsynced(&self, n: NodeId) -> &[(Register, NodeId)] {
         let (from, to) = self.runs[n.index()];
         &self.list[from as usize..to as usize]
+    }
+
+    /// What the safepoint `n` writes beside [`SyncPlan::unsynced`]; `None` outside of a body with a frame.
+    pub fn frames(&self, n: NodeId) -> Option<&Frames> {
+        self.frames.get(&n)
     }
 
     /// The slots at the entry of `b`. Walk it with [`Homes::after`].
@@ -223,6 +252,63 @@ impl Homes {
             .map(|x| register(self.parameter_count, x))
     }
 
+    /// Rule S5 for the safepoint `n`, before it.
+    fn frames(&self, g: &Graph, n: NodeId) -> Frames {
+        let mut out = Frames::default();
+        let Some(state) = g.frame_of(n) else {
+            return out;
+        };
+        for i in g.chain(state.inline) {
+            let f = &g.inlines[i as usize];
+            for x in f.words().filter(|&x| !f.is_header(x)) {
+                let r = Register::local(x);
+                if self.get(r).is_none() && state.get(r).is_none() {
+                    out.fills.push(r);
+                }
+            }
+            if self.get(Register::local(f.base - HEADER)) != mark(i) {
+                out.headers.push(i);
+            }
+        }
+        out
+    }
+
+    /// The same after it.
+    fn after_frames(&mut self, g: &Graph, n: NodeId, hot: bool) {
+        let Some(state) = g.frame_of(n) else { return };
+        let undefined = Some(JsValue::Const(g.values.undefined));
+        let first = 1 + self.parameter_count as usize;
+        if state.inline.is_some() {
+            let new = self.frames(g, n);
+            // A cold way writes the same words, but only if the text takes it: then a word has one of 2 values.
+            for r in new.fills.into_iter().filter(|_| hot) {
+                if let Some(held) = slot(self.parameter_count, r).and_then(|x| self.held.get_mut(x))
+                {
+                    *held = undefined;
+                }
+            }
+            for i in new.headers {
+                // The header goes over what an earlier frame had in these words.
+                let base = g.inlines[i as usize].base;
+                for x in base - HEADER..base {
+                    if let Some(held) = self.held.get_mut(first + x as usize)
+                        && state.get(Register::local(x)).is_none()
+                    {
+                        *held = None;
+                    }
+                }
+                if let Some(held) = self.held.get_mut(first + (base - HEADER) as usize)
+                    && hot
+                {
+                    *held = mark(i);
+                }
+            }
+        }
+        for held in self.held.iter_mut().skip(first + g.top(state) as usize) {
+            *held = None;
+        }
+    }
+
     /// Goes past the node `n`.
     pub fn after(&mut self, g: &Graph, n: NodeId) {
         let op = g.node(n).op;
@@ -240,6 +326,10 @@ impl Homes {
                     Safepoint::Cold => *held = None,
                 }
             }
+        }
+        match op.safepoint() {
+            Safepoint::None => {}
+            s => self.after_frames(g, n, s == Safepoint::Hot),
         }
         let mut write = |r: Register, v: Held| {
             if let Some(held) = slot(self.parameter_count, r).and_then(|x| self.held.get_mut(x)) {

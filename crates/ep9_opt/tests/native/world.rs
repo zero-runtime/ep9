@@ -77,6 +77,9 @@ pub struct World<'r> {
     pub returned: Option<u64>,
     pub polls: Vec<(u32, Slots)>,
     pub overflows: u32,
+    /// The new objects that the room of the code has space for, and those that the runtime made.
+    pub room: usize,
+    pub slow_news: u32,
     /// The native stack in `run` before the code, then at each table call. Only for a test that asks.
     pub walks: Option<Vec<Vec<usize>>>,
     /// Who runs T0, in place of the answers of the seed.
@@ -121,6 +124,8 @@ impl<'r> World<'r> {
             returned: None,
             polls: Vec::new(),
             overflows: 0,
+            room: 2,
+            slow_news: 0,
             walks: None,
             mirror: None,
         }
@@ -312,6 +317,24 @@ impl<'r> World<'r> {
     }
 
     /// The state byte of the cell that has the field.
+    /// The offsets of the context `depth` steps out from `context` and of its slot `index`, if they are there.
+    fn context_at(&self, context: u64, depth: u32, index: u32) -> Option<(usize, usize)> {
+        let l = &LAYOUT.context;
+        let mut c = context;
+        for _ in 0..depth {
+            if !V.is_cell(c) {
+                return None;
+            }
+            c = self.arena.word(self.arena.offset(c) + l.previous as usize);
+        }
+        if !V.is_cell(c) {
+            return None;
+        }
+        let at = self.arena.offset(c);
+        let slot = at + l.slots as usize + 8 * index as usize;
+        (index < self.arena.half(at + l.length as usize)).then_some((at, slot))
+    }
+
     fn state_at(&self, object: u64, at: FieldAt) -> usize {
         let cell = match at {
             FieldAt::Inside(o) | FieldAt::Outside(o) => self.field_at(object, at) - o as usize,
@@ -819,21 +842,30 @@ impl Host for World<'_> {
     }
 
     fn context_slot(&mut self, context: u64, depth: u32, index: u32) -> Option<Option<u64>> {
-        let l = &LAYOUT.context;
-        let mut c = context;
-        for _ in 0..depth {
-            if !V.is_cell(c) {
-                return Some(None);
+        let at = self.context_at(context, depth, index);
+        Some(at.map(|(_, slot)| self.arena.word(slot)))
+    }
+
+    fn set_context_slot(
+        &mut self,
+        context: u64,
+        (depth, index): (u32, u32),
+        value: u64,
+        barrier: bool,
+    ) -> Option<Stored> {
+        let Some((cell, slot)) = self.context_at(context, depth, index) else {
+            return Some(Stored::Leaves);
+        };
+        if V.is_cell(value) {
+            if !barrier {
+                return None;
             }
-            c = self.arena.word(self.arena.offset(c) + l.previous as usize);
+            if self.arena.byte(cell + LAYOUT.object.gc_state as usize) <= THRESHOLD {
+                return Some(Stored::Slow);
+            }
         }
-        if !V.is_cell(c) {
-            return Some(None);
-        }
-        let at = self.arena.offset(c);
-        let length = self.arena.half(at + l.length as usize);
-        let slot = at + l.slots as usize + 8 * index as usize;
-        Some((index < length).then(|| self.arena.word(slot)))
+        self.arena.set_word(slot, value);
+        Some(Stored::Done)
     }
 
     fn frame_word(&mut self, word: FrameWord) -> Option<u64> {

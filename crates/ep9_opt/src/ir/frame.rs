@@ -2,7 +2,7 @@
 //! value".
 //!
 //! ```text
-//!  FrameState { bc, acc, regs, parent }
+//!  FrameState { bc, acc, regs, inline }
 //!     guard fails     -> T0 goes on at `bc` with these registers and this accumulator
 //!     safepoint       -> the sync writes these registers to their slots before the table call
 //! ```
@@ -13,11 +13,12 @@
 //! | F2 | `acc` is set if and only if the accumulator is live into `bc` |
 //! | F3 | A value of a state has a form that boxes with no allocation ([`Repr::is_js`]) and is no [`Op::DoubleElements`] |
 //! | F4 | The state of a hot safepoint is also what a throw needs: the handler of this frame runs in T0 with the slots |
+//! | F6 | In a body with a frame ([`Inline`](super::Inline)) `bc` and `acc` are those of the innermost function. `regs` has the registers of every frame, each under the name that it has as a local of the outermost one ([`Inline::name`](super::Inline::name)), and the function of each inline frame |
 //! | F5 | A state may name a node or any node with the same [`JsValue`]. A pass may change one for the other |
 
 use ep9_bytecode::Register;
 
-use super::{FrameId, Graph, Node, NodeId, Op, Repr, Ty};
+use super::{Graph, Node, NodeId, Op, Repr, Ty};
 
 /// The T0 state before one instruction.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -28,8 +29,8 @@ pub struct FrameState {
     pub acc: Option<NodeId>,
     /// The live registers and their values, sorted: the receiver, the parameters, the locals.
     pub regs: Vec<(Register, NodeId)>,
-    /// The state of the caller and its call instruction, for an inlined body (S4). None in S1.
-    pub parent: Option<(FrameId, u32)>,
+    /// The innermost inline frame, an index of [`Graph::inlines`]; `None`: the frame of the function itself.
+    pub inline: Option<u32>,
 }
 
 /// The place of a register in a state: the receiver, the parameters, the locals.
@@ -49,7 +50,7 @@ impl FrameState {
             bc,
             acc,
             regs,
-            parent: None,
+            inline: None,
         }
     }
 

@@ -7,6 +7,7 @@
 //!  EP9_OPT_COUNT=<n>   as many of each kind
 //!  EP9_OPT_SEED=<n>    the first seed (1)
 //!  EP9_OPT_SHOW=1      print the scripts, run nothing
+//!  EP9_OPT_LOUD=1      name each run before it starts: an abort has no other text
 //! ```
 #![cfg(all(
     feature = "jit",
@@ -223,6 +224,7 @@ fn all(name: &str, source: fn(u64) -> String, train: Train, more: &'static [&'st
     let count = number("EP9_OPT_COUNT").unwrap_or(if cfg!(debug_assertions) { 6 } else { 40 });
     let first = number("EP9_OPT_SEED").unwrap_or(1);
     let show = std::env::var_os("EP9_OPT_SHOW").is_some();
+    let loud = std::env::var_os("EP9_OPT_LOUD").is_some();
     let name = name.to_string();
     // With no optimization each instruction that T0 runs takes some of the native stack.
     let body = move || {
@@ -234,6 +236,9 @@ fn all(name: &str, source: fn(u64) -> String, train: Train, more: &'static [&'st
             }
             let want = run(TierFlags::OFF, Dispatch::Sibling, &src, 0);
             for (dispatch, faults, stress) in ways(seed) {
+                if loud {
+                    eprintln!("{name}, seed {seed}, {dispatch:?}, {faults:?}, stress {stress}");
+                }
                 set_opt_tests(faults);
                 let got = run(FORCED, dispatch, &src, stress);
                 set_opt_tests(OptTests::default());

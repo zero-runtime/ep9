@@ -1036,9 +1036,9 @@ fn emit_shape(s: &mut Asm, shape: Shape, callee: &str, l: RegisterList) {
 }
 
 /// Taken for the whole body of [`run_host`], so no two `run_host` runs overlap (M7-P4 fixer
-/// r2, reviewer R1 and J3). The human fast path switch is process-wide (`call::ANY_OFF`): while
-/// one test runs with the switch off, the T0 call fast path of every other thread goes cold,
-/// and a test that counts T0 forwards sees too few.
+/// r2, reviewer R1 and J3). The human fast path switch was process-wide in the tests, too, and
+/// a test that counts T0 forwards saw too few while another had it off. `call::ANY_OFF` is one
+/// for each thread there now.
 pub(super) static RUN_HOST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Runs `make` with `echo`, `sp`, `targs`, `fcall` and `fapply` registered, the human fast
@@ -1074,7 +1074,6 @@ fn run_host(
                 cx.run_script(make(), "host.js").map(|v| cx.display(v))
             })
         };
-        // (tests that do not hold [`RUN_HOST`] turn the switch off, too)
         let r = match on {
             true => crate::call::with_all_fast_paths_on(go),
             false => go(),

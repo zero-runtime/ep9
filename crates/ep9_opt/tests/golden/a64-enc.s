@@ -5,6 +5,8 @@ cset w0, eq
 cset w17, lt
 cset w9, mi
 lsl w0, w1, w2
+lsl x0, x1, x2
+lsl x17, x17, x9
 asr w15, w14, w13
 sdiv w0, w1, w2
 msub w0, w1, w2, w3

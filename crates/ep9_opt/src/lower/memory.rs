@@ -50,6 +50,8 @@ pub(super) enum Arm {
     Slow { n: NodeId, back: Label },
     /// The store that adds a field runs in T0. Then the object must have the shape `to`.
     Add { n: NodeId, to: u32, back: Label },
+    /// The VM makes the new object: there is no room for it.
+    New { n: NodeId, shape: u32, back: Label },
 }
 
 /// The kinds whose cells take any Value.
@@ -85,10 +87,20 @@ impl<M: Mach> Lower<'_, M> {
         if shapes.len != 1 {
             return Err(Refusal::Mode);
         }
-        let key = *self.g.cells.get(cell.index()).ok_or(Refusal::Emit)?;
+        let (of, key) = self.g.word(cell).ok_or(Refusal::Emit)?;
         let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
         let (t, u) = self.temps(n)?;
         self.m.check_cell(a, exit)?;
+        // The entry of another function of the unit.
+        if let Some(function) = of {
+            self.vector_of(t, function, exit)?;
+            self.m.load64(u, self.ic_word(t, key + 1)?)?;
+            self.m.br_eq64(u, Src64::Imm(handler), false, exit)?;
+            self.m.load64(t, self.ic_word(t, key)?)?;
+            self.m.load32(u, near(a, self.l.object.shape_id)?)?;
+            self.m.br_int32(crate::ir::Cond::Ne, u, Src::Reg(t), exit)?;
+            return Ok(self.m.mov(dst, a)?);
+        }
         self.m.load_ic(t, key)?;
         self.m.load32(u, near(a, self.l.object.shape_id)?)?;
         self.m.br_int32(crate::ir::Cond::Ne, u, Src::Reg(t), exit)?;
@@ -484,6 +496,10 @@ impl<M: Mach> Lower<'_, M> {
                 self.restore(n)?;
                 self.m.jmp(back)?;
             }
+            Arm::New { n, shape, back } => {
+                self.new_slow(n, shape)?;
+                self.m.jmp(back)?;
+            }
         }
         Ok(())
     }
@@ -491,7 +507,6 @@ impl<M: Mach> Lower<'_, M> {
     /// The slow arm: `step1` runs the store in T0, with the frame of before the store.
     fn store_slow(&mut self, n: NodeId) -> Result<(), Refusal> {
         let g = self.g;
-        let node = g.node(n);
         let acc = self.machine.acc;
         self.moves(&self.alloc(n).saves)?;
         // Rule W9.
@@ -514,14 +529,15 @@ impl<M: Mach> Lower<'_, M> {
                 RtArg::Reg(acc)
             }
         };
-        self.m.call_rt(self.l.rt.step1, node.bc, arg)?;
+        self.enter_frames(n, &[acc])?;
+        self.m.call_rt(self.l.rt.step1, self.off(n), arg)?;
         let label = self.m.new_label();
         self.m.br_eq64(acc, Src64::Imm(0), true, label)?;
         self.cold.push(Cold::Zero {
             label,
-            off: node.bc,
+            off: self.off(n),
         });
-        Ok(())
+        self.leave_frames(n)
     }
 
     /// `dst` = the Value of `v`, which is at `from`. Every register is saved: it may change them.
@@ -570,8 +586,40 @@ impl<M: Mach> Lower<'_, M> {
         depth: u32,
         index: u32,
     ) -> Result<(), Refusal> {
-        let (dst, exit) = (self.out(n)?, self.exit(n)?);
+        let (dst, (next, t)) = (self.out(n)?, self.temps(n)?);
+        let slot = self.context_place(n, (depth, index), next, t)?;
+        Ok(self.m.load64(dst, slot.1)?)
+    }
+
+    /// The store of the value of `n`: its slow arm runs in T0 with the frame of before it.
+    pub(super) fn store_context(
+        &mut self,
+        n: NodeId,
+        depth: u32,
+        index: u32,
+        barrier: bool,
+    ) -> Result<(), Refusal> {
         let (next, t) = self.temps(n)?;
+        let (host, to) = self.context_place(n, (depth, index), next, t)?;
+        let back = self.m.new_label();
+        if barrier {
+            let slow = self.arm(Arm::Slow { n, back });
+            self.value_barrier(n, host, slow)?;
+        }
+        self.write(n, to, t)?;
+        Ok(self.m.bind(back)?)
+    }
+
+    /// The context `depth` steps out from the input of `n`, in the input or in `next`, and the place of its slot.
+    /// To the exit if there is none.
+    fn context_place(
+        &mut self,
+        n: NodeId,
+        (depth, index): (u32, u32),
+        next: Gp,
+        t: Gp,
+    ) -> Result<(Gp, Place), Refusal> {
+        let exit = self.exit(n)?;
         let c = self.l.context;
         let mut at = self.gp(n, 0)?;
         for step in 0..=depth {
@@ -589,6 +637,6 @@ impl<M: Mach> Lower<'_, M> {
         self.m
             .br_int32(NOT_BELOW.swap(), t, Src::Imm(limit), exit)?;
         let slot = index.checked_mul(8).and_then(|o| o.checked_add(c.slots));
-        Ok(self.m.load64(dst, near(at, slot.ok_or(Refusal::Emit)?)?)?)
+        Ok((at, near(at, slot.ok_or(Refusal::Emit)?)?))
     }
 }

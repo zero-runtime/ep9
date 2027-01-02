@@ -1488,7 +1488,7 @@ fn t1_frame_the_layout() {
             offset_of!(layout::RuntimeTable, tail.call_frame),
             size_of::<layout::RuntimeTable>()
         ),
-        (184, 184, 272)
+        (184, 184, 280)
     );
     let s = Site {
         off: 0,

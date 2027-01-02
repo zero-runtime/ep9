@@ -31,7 +31,7 @@ fn layout_9_versions() {
     );
     assert_eq!(ep9_bytecode::ABI_VERSION, 7);
     assert_eq!(ep9_value::encoding::VERSION, 1);
-    assert_eq!(ep9_facts::FACT_SCHEMA_VERSION, 2);
+    assert_eq!(ep9_facts::FACT_SCHEMA_VERSION, 3);
 }
 
 /// The view kinds 29-40 in spec Table 71 order (TA-D1) with their element sizes, and BYTES 85

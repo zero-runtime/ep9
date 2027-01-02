@@ -14,9 +14,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ep9_bytecode::{FeedbackSlotKind, Function, UnitString};
+use ep9_bytecode::{FeedbackSlotKind, Function, Instruction, Instructions, Opcode, UnitString};
 use ep9_facts::*;
-use ep9_opt::request::{Callee, LiveAccess, LiveCall, LiveCase, LiveHolder, LiveIds, LiveMethod};
+use ep9_opt::request::{
+    Callee, LiveAccess, LiveCall, LiveCase, LiveHolder, LiveIds, LiveMethod, LiveNew, LivePrototype,
+};
 
 use super::t0::{CAPACITY, Cell, Native, T0};
 use super::{LAYOUT, V};
@@ -613,7 +615,14 @@ impl T0<'_> {
             let slot = slot as u32;
             let global = || GlobalFacts::default();
             let fact = match kind {
-                K::Call => SlotFacts::Call(self.callees(slot, base, out)),
+                K::Call => {
+                    let new = |x: &Instruction<'_>| {
+                        x.opcode == Opcode::Construct && x.unsigned(3) == slot
+                    };
+                    let mut all = Instructions::new(&f.bytecode).map_while(Result::ok);
+                    let new = all.any(|x| new(&x));
+                    SlotFacts::Call(self.callees(slot, base, new, out))
+                }
                 K::LoadNamed => SlotFacts::LoadNamed(self.property(slot, rows, false, out)),
                 K::StoreNamed => SlotFacts::StoreNamed(self.property(slot, rows, true, out)),
                 K::DefineNamedOwn => {
@@ -646,7 +655,7 @@ impl T0<'_> {
     }
 
     /// The callees of a site. It has a row if there is one, and if the graph can have it in it.
-    fn callees(&self, slot: u32, base: u32, out: &mut Live) -> CallFacts {
+    fn callees(&self, slot: u32, base: u32, new: bool, out: &mut Live) -> CallFacts {
         let seen = self.tables.calls.get(&(base + slot));
         let seen = seen.map_or(&[][..], |s| &s[..]);
         let mut targets: Vec<FunctionRef> = seen.iter().filter_map(|&v| self.target(v)).collect();
@@ -662,6 +671,11 @@ impl T0<'_> {
             }
         };
         if let &[callee] = seen
+            && new
+        {
+            let row = self.constructor(slot, callee, out);
+            out.ids.news.extend(row);
+        } else if let &[callee] = seen
             && callee < self.known
         {
             let is = match self.cell(callee) {
@@ -680,6 +694,41 @@ impl T0<'_> {
             callees: TargetFacts { state, targets },
             result: TypeSet::EMPTY,
         }
+    }
+
+    /// The row of a `new` with the constructor `callee`. It needs the first shape of its objects.
+    fn constructor(&self, slot: u32, callee: u64, out: &mut Live) -> Option<LiveNew> {
+        let &Cell::Function(f) = self.cell(callee)? else {
+            return None;
+        };
+        let proto = *self.prototypes.get(&callee)?;
+        let first = Shape::Object {
+            proto,
+            keys: Vec::new(),
+            closed: false,
+            dictionary: false,
+            of: None,
+        };
+        let i = self.tables.shapes.iter().position(|s| *s == first)?;
+        // A class never gets another prototype.
+        let class = self.is_class(f);
+        if self.slow.contains(&callee) || proto >= self.known {
+            return None;
+        }
+        let prototype = (!class).then(|| LivePrototype {
+            offset: LAYOUT.object.slots_data,
+            value: out.hold(slot, Hold::Object(proto)),
+        });
+        Some(LiveNew {
+            slot,
+            callee: out.hold(slot, Hold::Object(callee)),
+            body: out.body(f),
+            first: SHAPES + 128 * (i as u32 + 1),
+            capacity: CAPACITY,
+            size: 48,
+            prototype,
+            initializer: self.initializer(f).map(|i| (None, out.body(i))),
+        })
     }
 
     fn property(
@@ -760,7 +809,12 @@ impl T0<'_> {
                         }
                     }
                     (
-                        Access::ProtoField { depth, field },
+                        Access::ProtoField {
+                            depth,
+                            field,
+                            place: FieldPlace::Unknown,
+                            holds: None,
+                        },
                         case(handler(i, None), access),
                     )
                 }

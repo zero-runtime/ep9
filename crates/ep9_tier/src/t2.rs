@@ -18,7 +18,9 @@
 //! | P3 | A slot whose check failed in 2 codes of the function has no check in the next one. The second code must be newer than the first failure: an older one has the record of that time too, and says nothing about the wider form |
 //! | P4 | A function gets [`MAX`] codes at most; then it stays in T1 (in T0 with a forced tier) |
 //! | P6 | A frame that is still in a loop when its function has T2 code gets code of its own for that loop, in form T: it goes on there at the header ([`LoopCode`]). An exit goes to T0. The next poll of the loop goes into the T1 code, whose steps leave the record of the new case, and the one after it into T2 code again |
+//! | P7 | A function whose T1 text does not pay gets it all the same after many samples (`choose::pays_in_t2`): its steps leave the records that T2 needs. If T2 refuses it, it goes back to T0 |
 //! | P5 | A refusal is for ever, but the one for no room in the code memory |
+//! | P8 | T0 keeps no record of a double, and T1 code does. So a compile that takes the body of a function with no code gives that function T1 code and waits for one sample (once per code). Without the records a double looks like an int32: the check in the body fails, and the call that failed has no body in any later code |
 
 use core::ops::Range;
 use core::sync::atomic::Ordering;
@@ -50,7 +52,7 @@ const SITE: u64 = GuardTable::JIT.site_budget as u64;
 /// Rule P2.
 const CODE: u64 = GuardTable::JIT.function_budget as u64;
 /// Rule P4.
-const MAX: u32 = 5;
+const MAX: u32 = 8;
 /// The most codes of a function for frames in loops.
 const MAX_LOOPS: u32 = 12;
 
@@ -70,6 +72,8 @@ const STATE: u8 = PERMIT + 1;
 const FACTS: u8 = STATE + 1;
 /// Rule P4 (a forced tier).
 const RETIRED: u8 = FACTS + 1;
+/// Rule P8: the next sample asks again. It is no refusal.
+const LATER: u8 = RETIRED + 1;
 /// The cause in the tier word of a function that a forced tier refuses is this one plus the cause here: T1 has
 /// the numbers below it.
 const WORD: u8 = 20;
@@ -125,6 +129,10 @@ struct Function {
     once: Vec<(u32, u32)>,
     /// The ones whose check failed in more (rule P3), sorted.
     exited: Vec<u32>,
+    /// Its T1 code is there for its T2 code only (rule P7).
+    for_t2: bool,
+    /// Rule P8: a compile waited for records since the last exit.
+    waited: bool,
     /// No more compiles.
     done: bool,
     /// The codes for frames that are in a loop (rule P6).
@@ -201,13 +209,21 @@ fn tier<'c>(cx: &'c mut TierCx<'_>) -> Option<&'c mut IsolateTier> {
 
 /// A sample with the sampled tier: T1 for a function with no code, and T2 for one that is hot in T1 code.
 fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, control: Control) {
-    if f.tier().state() != TierState::Installed {
-        return t1::on_hot_sampled(cx, f, reason, control);
-    }
     let polled = matches!(
         reason,
         HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
     );
+    if f.tier().state() != TierState::Installed {
+        // Rule P7.
+        let known = tier(cx).and_then(|t| t.opt.by.get(&f.id()));
+        let t2 = known.is_none_or(|k| !k.done);
+        if t1::on_hot_sampled(cx, f, reason, control, t2)
+            && let Some(tier) = tier(cx)
+        {
+            tier.opt.by.entry(f.id()).or_default().for_t2 = true;
+        }
+        return;
+    }
     let (Some(slot), true) = (cx.slot(f), polled) else {
         return;
     };
@@ -244,7 +260,15 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, control: C
     if let Err(cause) = compile(cx, f, control, false, Way::Slot(Some(slot)))
         && let Some(tier) = self::tier(cx)
     {
-        tier.opt.by.entry(f.id()).or_default().done = cause != SPACE;
+        let known = tier.opt.by.entry(f.id()).or_default();
+        known.done = !matches!(cause, SPACE | LATER);
+        if cause == LATER {
+            known.samples = HOT - 1;
+        }
+        let back = known.done && known.for_t2;
+        if back {
+            cx.to_t0(f);
+        }
     }
 }
 
@@ -273,7 +297,7 @@ fn loop_code(cx: &mut TierCx<'_>, f: FunctionRef<'_>, header: u32, force: bool) 
     match compile(cx, f, Control::Threaded, force, Way::Loop(header)) {
         Ok(()) => known_loop(cx, f, header).unwrap_or(0),
         Err(cause) => {
-            if cause != SPACE
+            if !matches!(cause, SPACE | LATER)
                 && let Some(tier) = self::tier(cx)
             {
                 let known = tier.opt.by.entry(f.id()).or_default();
@@ -366,11 +390,13 @@ fn exited(cx: &mut TierCx<'_>, code: CodeEntry, force: bool) {
         }
     }
     if let Some(i) = in_loop {
+        known.waited = false;
         // The next poll in the loop makes the next one.
         known.loops.remove(i);
         replaced.fetch_add(1, Ordering::Relaxed);
         return;
     }
+    known.waited = false;
     known.code = 0;
     known.done = known.codes >= MAX;
     // The records of the exits are there: the next sample makes the next code.
@@ -409,7 +435,8 @@ fn compile(
         t1::CAUSE_STATE => STATE,
         _ => SPACE,
     })?;
-    let r = compile_in(&mut held, cx, f, control, force, way);
+    let mut wants = Vec::new();
+    let r = compile_in(&mut held, cx, f, control, force, way, &mut wants);
     let [made, text, bytecode, ns] = &OPT.made;
     let time = u64::try_from(from.elapsed().as_nanos()).unwrap_or(u64::MAX);
     ns.fetch_add(time, Ordering::Relaxed);
@@ -449,6 +476,7 @@ fn compile(
             }
             Ok(())
         }
+        Err(LATER) => Err(LATER),
         Err(cause) => {
             if let Some(n) = OPT.refused.get(usize::from(cause)) {
                 n.fetch_add(1, Ordering::Relaxed);
@@ -457,16 +485,20 @@ fn compile(
         }
     };
     held.put_back(cx);
+    for b in wants {
+        t1::offer(cx, b, control);
+    }
     r
 }
 
-fn compile_in(
+fn compile_in<'t>(
     held: &mut Held,
     cx: &mut TierCx<'_>,
-    f: FunctionRef<'_>,
+    f: FunctionRef<'t>,
     control: Control,
     force: bool,
     way: Way,
+    wants: &mut Vec<FunctionRef<'t>>,
 ) -> Result<(usize, Product), u8> {
     if !crate::permit::permit().allows_t2() {
         return Err(PERMIT);
@@ -478,6 +510,17 @@ fn compile_in(
     };
     let parts = live::parts(cx, f, exited, &mut cells).ok_or(FACTS)?;
     let (own, bodies) = parts.split_first().ok_or(FACTS)?;
+    if !force && !held.opt.by.get(&f.id()).is_some_and(|k| k.waited) {
+        let idle = bodies.iter().map(|p| p.f);
+        wants.extend(idle.filter(|f| f.tier().state() == TierState::Idle));
+        if !wants.is_empty() {
+            held.opt.by.entry(f.id()).or_default().waited = true;
+            for b in wants {
+                held.opt.by.entry(b.id()).or_default().for_t2 = true;
+            }
+            return Err(LATER);
+        }
+    }
     let inlinees: Vec<Inlinee<'_>> = bodies.iter().map(live::Part::inlinee).collect();
     let layout = layout();
     let p = ep9_opt::compile(&CompileRequest {
@@ -500,6 +543,7 @@ fn compile_in(
         exited: &own.exited,
         live: Some(&own.live),
         inlinees: &inlinees,
+        signatures: &[],
         arch: HOST,
         control: match control {
             Control::Nested => ep9_opt::request::Control::Nested,

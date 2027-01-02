@@ -14,7 +14,8 @@
 //! is not clean. The test `the_key_has_every_number_of_the_text` of `ep9c` reads the names that the
 //! translator gets and looks for each one here. One is missing on purpose: the offset of a native word
 //! is a fact of the value encoding, whose version is a field of the header (`Versions`), and H25 keeps
-//! its name out of this crate.
+//! its name out of this crate. The offset of the FunctionInfo word of a function cell is missing for the same
+//! reason: it is a fact of the object layout, another field of the header.
 //!
 //! No text has a root shape in it, so the header field `root_shapes` stays 0 on both sides.
 
@@ -326,6 +327,25 @@ pub const LAYOUT: &[u64] = &[
     layout::OBJECT_FIELDS as u64,
     layout::FUNCTION_CONTEXT as u64,
     layout::DUMP_BYTES as u64,
+    layout::FI_SIZE as u64,
+    layout::RT_NEW_OBJECT as u64,
+    layout::KIND_SLOTS as u64,
+    layout::HEAP_TLAB_CURSOR as u64,
+    layout::HEAP_TLAB_LIMIT as u64,
+    layout::HEAP_PAGE_LOG2 as u64,
+    layout::HEAP_VO_BITS as u64,
+    layout::NEW_OBJECT_HEADER as u64,
+    layout::POLL_OPTIMIZED as u64,
+    layout::CX_STACK_LIMIT as u64,
+    layout::FP_ARGC as u64,
+    layout::FI_PUSH_BITS as u64,
+    layout::PUSH_T0 as u64,
+    layout::DIRECT_ENTRY as u64,
+    layout::KIND_ITERATOR as u64,
+    layout::ITERATOR_OBJECT as u64,
+    layout::ITERATOR_NEXT as u64,
+    layout::ITERATOR_GIVES as u64,
+    layout::INLINE_ROOM as u64,
 ];
 
 #[cfg(test)]

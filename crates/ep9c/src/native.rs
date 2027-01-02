@@ -255,6 +255,7 @@ pub fn native_part(unit: &VerifiedUnit, request: &Request<'_>) -> Native {
                     fuse_count: 0,
                     cpu_required: 0,
                     loops: one.code.loops.iter().map(loop_entry).collect(),
+                    links: Vec::new(),
                 }],
             });
         }
@@ -286,7 +287,7 @@ fn optimize(
         return Vec::new();
     };
     counts.facts = true;
-    let optimizer = Optimizer::new(&facts, options, request.take);
+    let optimizer = Optimizer::new(unit, &facts, options, request.take);
     let mut out = Vec::new();
     let mut with_facts: Vec<u32> = facts.records().map(|(k, _)| k.function).collect();
     with_facts.dedup();
@@ -302,17 +303,14 @@ fn optimize(
                 String::from_utf16_lossy(&unit.string(n).to_utf16())
             });
             let end = match &one {
-                Ok(one) => format!("{} B, {} checks", one.text.len(), one.guards),
+                Ok(all) => format!("{} B, {} checks", all[0].text.len(), all[0].guards),
                 Err(cause) => format!("refused, cause {cause}"),
             };
             let generic = optimizer.generic(i, f);
             (counts.lines).push(format!("function {i} {name}: {end}; generic: {generic}"));
         }
         match one {
-            Ok(one) => {
-                out.push((i, one));
-                out.extend(optimizer.loops(i, f).into_iter().map(|one| (i, one)));
-            }
+            Ok(all) => out.extend(all.into_iter().map(|one| (i, one))),
             Err(cause) => counts.refused[cause] += 1,
         }
     }
@@ -331,11 +329,17 @@ fn place_optimized(
     unwind: &mut Unwind,
     mut piece: Option<usize>,
 ) {
+    // The function whose own code has no place. Its loops go with it: they read the links that it names.
+    let mut none = None;
     for (index, one) in all {
+        if none == Some(*index) {
+            continue;
+        }
         let len = one.text.len();
         let Some(room) = Unwind::room(len, &one.unwind) else {
             if one.way_in.is_none() {
                 out.counts.opt.refused[Refused::default().len() - 1] += 1;
+                none = Some(*index);
             }
             continue;
         };
@@ -388,6 +392,7 @@ fn place_optimized(
                     ..LoopEntry::default()
                 })
                 .collect(),
+            links: one.links.clone(),
         };
         out.deopt.extend_from_slice(&one.deopt);
         let function = *index as u32;

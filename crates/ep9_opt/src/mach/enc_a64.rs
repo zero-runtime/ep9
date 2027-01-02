@@ -61,6 +61,11 @@ pub fn lslv_w(rd: Gp, rn: Gp, rm: Gp) -> Word {
     rrr(0x1ac0_2000, rd, rn, rm)
 }
 
+/// `lsl xd, xn, xm`: by the low 6 bits of `xm`.
+pub fn lslv(rd: Gp, rn: Gp, rm: Gp) -> Word {
+    rrr(0x9ac0_2000, rd, rn, rm)
+}
+
 /// `asr wd, wn, wm`: by the low 5 bits of `wm`.
 pub fn asrv_w(rd: Gp, rn: Gp, rm: Gp) -> Word {
     rrr(0x1ac0_2800, rd, rn, rm)

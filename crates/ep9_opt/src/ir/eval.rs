@@ -173,6 +173,12 @@ pub trait Host {
         None
     }
 
+    /// [`Host::shape`] for a word of the feedback of the function `function` of the unit.
+    fn shape_in(&mut self, function: u32, v: u64, word: u32, handler: u64) -> Option<bool> {
+        let _ = (function, v, word, handler);
+        None
+    }
+
     /// The Array `v`; the inner `None` if `v` is no Array.
     fn array(&mut self, v: u64) -> Option<Option<ArrayInfo>> {
         let _ = v;
@@ -210,6 +216,25 @@ pub trait Host {
         None
     }
 
+    /// The cell is an iterator over the values of an object.
+    fn is_iterator(&mut self, v: u64) -> Option<bool> {
+        let _ = v;
+        None
+    }
+
+    /// `at` = `value` for the slot `at.1` of the context `at.0` steps out from `context`; `Leaves` when there is no
+    /// such slot.
+    fn set_context_slot(
+        &mut self,
+        context: u64,
+        at: (u32, u32),
+        value: u64,
+        barrier: bool,
+    ) -> Option<Stored> {
+        let _ = (context, at, value, barrier);
+        None
+    }
+
     /// A word of the frame header.
     fn frame_word(&mut self, word: FrameWord) -> Option<u64> {
         let _ = word;
@@ -219,6 +244,12 @@ pub trait Host {
     /// The context of the function `v`.
     fn context_of(&mut self, v: u64) -> Option<u64> {
         let _ = v;
+        None
+    }
+
+    /// True if the cell `v` is a function of the unit of the code with the id `function`.
+    fn is_function(&mut self, v: u64, function: u32) -> Option<bool> {
+        let _ = (v, function);
         None
     }
 
@@ -282,6 +313,31 @@ pub trait Host {
     fn add_field(&mut self, object: u64, at: FieldAt, value: u64, to: u32) -> Option<Stored> {
         let _ = (object, at, value, to);
         None
+    }
+
+    /// A new object with the shape `shape`, that has `capacity` fields inside, each with `undefined`.
+    fn new_object(&mut self, shape: u32, capacity: u16) -> Option<u64> {
+        let _ = (shape, capacity);
+        None
+    }
+
+    /// The first value of the field `at` of a new object.
+    fn init_field(&mut self, object: u64, at: FieldAt, value: u64) -> Option<()> {
+        let _ = (object, at, value);
+        None
+    }
+
+    /// The `prototype` of a function: the field at `offset` of its SLOTS cell. `Some(None)`: it has a property
+    /// table.
+    fn prototype(&mut self, function: u64, offset: u32) -> Option<Option<u64>> {
+        let _ = (function, offset);
+        None
+    }
+
+    /// True if the link `id` of a unit has its shape.
+    fn is_known(&mut self, id: u32) -> Option<bool> {
+        let _ = id;
+        Some(true)
     }
 }
 
@@ -693,9 +749,13 @@ impl Machine<'_, '_> {
             },
             Op::CheckShape { cell, handler, .. } => {
                 let v = self.tagged(n, 0)?;
-                let word = *self.g.cells.get(cell.index()).ok_or(Error::Value(n, n))?;
-                let pass =
-                    values.is_cell(v) && self.host.shape(v, word, handler).ok_or(Error::Host(n))?;
+                let (of, word) = self.g.word(cell).ok_or(Error::Value(n, n))?;
+                let pass = values.is_cell(v)
+                    && match of {
+                        None => self.host.shape(v, word, handler),
+                        Some(function) => self.host.shape_in(function, v, word, handler),
+                    }
+                    .ok_or(Error::Host(n))?;
                 if !pass {
                     return self.leave(n);
                 }
@@ -772,6 +832,22 @@ impl Machine<'_, '_> {
                 let v = self.tagged(n, 0)?;
                 Word::Bool(self.host.holder(cell).ok_or(Error::Host(n))? == v)
             }
+            // Calls of functions that the unit names.
+            Op::ConstOf(_) => return Err(Error::Host(n)),
+            Op::FunctionContext => {
+                let v = self.tagged(n, 0)?;
+                Word::Tagged(self.host.context_of(v).ok_or(Error::Host(n))?)
+            }
+            Op::CheckTarget(function) | Op::IsTarget(function) => {
+                let v = self.tagged(n, 0)?;
+                let is = values.is_cell(v)
+                    && self.host.is_function(v, function).ok_or(Error::Host(n))?;
+                match node.op {
+                    Op::IsTarget(_) => Word::Bool(is),
+                    _ if is => Word::Tagged(v),
+                    _ => return self.leave(n),
+                }
+            }
             Op::IsNullish => {
                 let v = self.tagged(n, 0)?;
                 Word::Bool(v == values.undefined || v == values.null)
@@ -831,6 +907,18 @@ impl Machine<'_, '_> {
                     None => return Err(Error::Host(n)),
                 }
             }
+            Op::StoreContextSlot {
+                depth,
+                index,
+                barrier,
+            } => {
+                let (c, v) = (self.tagged(n, 0)?, self.input(n, 1)?.1.boxed(&values));
+                let did = self.host.set_context_slot(c, (depth, index), v, barrier);
+                return match did.ok_or(Error::Host(n))? {
+                    Stored::Leaves => self.leave(n),
+                    did => self.stored(n, did),
+                };
+            }
             Op::Realm(cell) => Word::Tagged(self.host.realm(cell).ok_or(Error::Host(n))?),
             Op::CheckShapes(ids) => {
                 let v = self.tagged(n, 0)?;
@@ -858,6 +946,15 @@ impl Machine<'_, '_> {
                     None
                 };
                 if text.is_none() {
+                    return self.leave(n);
+                }
+                Word::Tagged(v)
+            }
+            // No node reads it.
+            Op::IterResult => Word::Tagged(POISON),
+            Op::CheckIter => {
+                let v = self.tagged(n, 0)?;
+                if !values.is_cell(v) || !self.host.is_iterator(v).ok_or(Error::Host(n))? {
                     return self.leave(n);
                 }
                 Word::Tagged(v)
@@ -940,6 +1037,34 @@ impl Machine<'_, '_> {
                     Flow::Next if !there || lost => self.gone(next, None),
                     end => end,
                 });
+            }
+            Op::NewObject {
+                shape, capacity, ..
+            } => {
+                let id = *self.g.ids_of(shape).first().ok_or(Error::Value(n, n))?;
+                let new = self.host.new_object(id, capacity);
+                Word::Tagged(new.ok_or(Error::Host(n))?)
+            }
+            Op::InitField { at } => {
+                let (o, v) = (self.tagged(n, 0)?, self.input(n, 1)?.1.boxed(&values));
+                self.host.init_field(o, at, v).ok_or(Error::Host(n))?;
+                return Ok(Flow::Next);
+            }
+            Op::CheckPrototype { offset, value } => {
+                let v = self.tagged(n, 0)?;
+                let want = self.host.holder(value).ok_or(Error::Host(n))?;
+                return match self.host.prototype(v, offset) {
+                    Some(have) if have == Some(want) => Ok(Flow::Next),
+                    Some(_) => self.leave(n),
+                    None => Err(Error::Host(n)),
+                };
+            }
+            Op::CheckKnown(id) => {
+                return match self.host.is_known(id) {
+                    Some(true) => Ok(Flow::Next),
+                    Some(false) => self.leave(n),
+                    None => Err(Error::Host(n)),
+                };
             }
             Op::Step { .. } | Op::CallAny => {
                 let r = self.t0(n)?;

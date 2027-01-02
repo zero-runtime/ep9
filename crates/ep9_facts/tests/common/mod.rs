@@ -323,7 +323,15 @@ pub fn sample_records() -> Vec<(u32, u32, SlotFacts)> {
                 state: IcState::Polymorphic,
                 cases: vec![
                     case(point(), Access::OwnField { field: 1 }),
-                    case(point3(), Access::ProtoField { depth: 1, field: 3 }),
+                    case(
+                        point3(),
+                        Access::ProtoField {
+                            depth: 1,
+                            field: 3,
+                            place: FieldPlace::Inside(6),
+                            holds: Some(FunctionRef::Builtin(9)),
+                        },
+                    ),
                     case(bare(), Access::Missing { depth: 1 }),
                     case(
                         instance(),
@@ -409,6 +417,7 @@ pub fn sample_records() -> Vec<(u32, u32, SlotFacts)> {
             0,
             F::LoadGlobal(GlobalFacts {
                 bindings: BindingSet::LEXICAL | BindingSet::DATA,
+                place: FieldPlace::Unknown,
                 values: TypeSet::PLAIN_OBJECT,
             }),
         ),
@@ -417,6 +426,7 @@ pub fn sample_records() -> Vec<(u32, u32, SlotFacts)> {
             1,
             F::LoadGlobalInsideTypeof(GlobalFacts {
                 bindings: BindingSet::MISSING,
+                place: FieldPlace::Unknown,
                 values: TypeSet::UNDEFINED,
             }),
         ),
@@ -425,6 +435,7 @@ pub fn sample_records() -> Vec<(u32, u32, SlotFacts)> {
             2,
             F::StoreGlobal(GlobalFacts {
                 bindings: BindingSet::ACCESSOR,
+                place: FieldPlace::Outside(9),
                 values: TypeSet::NULL | TypeSet::BOOLEAN,
             }),
         ),
@@ -923,6 +934,14 @@ pub fn random_shape(rng: &mut Rng) -> ShapeDesc {
     )
 }
 
+fn random_place(rng: &mut Rng) -> FieldPlace {
+    match rng.below(3) {
+        0 => FieldPlace::Unknown,
+        1 => FieldPlace::Inside(rng.below(1 << 16) as u16),
+        _ => FieldPlace::Outside(rng.below(1 << 16) as u16),
+    }
+}
+
 fn random_access(rng: &mut Rng, receiver: &ShapeDesc) -> Access {
     loop {
         let a = match rng.below(10) {
@@ -932,6 +951,8 @@ fn random_access(rng: &mut Rng, receiver: &ShapeDesc) -> Access {
             1 => Access::ProtoField {
                 depth: rng.below(4) as u8,
                 field: rng.below(300) as u16,
+                place: random_place(rng),
+                holds: rng.next().is_multiple_of(2).then(|| random_function(rng)),
             },
             2 => Access::Missing {
                 depth: rng.below(4) as u8,
@@ -1027,6 +1048,7 @@ pub fn random_facts(rng: &mut Rng, kind: FeedbackSlotKind) -> SlotFacts {
     };
     let global = |rng: &mut Rng| GlobalFacts {
         bindings: BindingSet::from_bits(rng.below(16) as u8).unwrap(),
+        place: random_place(rng),
         values: types(rng),
     };
     match kind {

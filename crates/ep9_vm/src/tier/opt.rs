@@ -34,7 +34,7 @@ use core::ops::Range;
 use ep9_facts::FactSnapshot;
 
 pub use crate::facts_export::live::{
-    CellRoots, LiveAccess, LiveCells, LiveRow, LiveRows, LiveTarget, TargetIs,
+    ARRAY_NEXT, CellRoots, LiveAccess, LiveCells, LiveNew, LiveRow, LiveRows, LiveTarget, TargetIs,
 };
 
 use super::{
