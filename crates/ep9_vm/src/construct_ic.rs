@@ -841,6 +841,12 @@ const _: () = assert!(size_of::<FirstShape>() == 64);
 const IN_TABLE: u32 = 1;
 
 impl FirstShape {
+    /// True if a new object of the entry comes with constant fields.
+    #[cfg(test)]
+    pub(crate) fn has_fields(&self) -> bool {
+        !self.fields.get().is_null()
+    }
+
     /// The shape of the entry.
     #[inline(always)]
     pub(crate) fn shape(&self) -> u64 {
@@ -1220,6 +1226,11 @@ pub(crate) fn fields_end(rt: &Runtime, callee: u64, receiver: u64, start: &Field
         object::function_info(start.f)
             .slack_capacity
             .set(OTHER_FIELDS);
+        return;
+    }
+    // The first runs of the initializer fill its inline caches: optimized code reads there which shapes the
+    // object has on its way.
+    if feedback::vector(object::function_info(start.f)).is_none() {
         return;
     }
     // No entry: the allocation of the object asked for one already.

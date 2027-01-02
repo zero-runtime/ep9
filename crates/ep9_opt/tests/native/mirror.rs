@@ -70,6 +70,54 @@ fn is_double(kind: ElementsKind) -> bool {
     matches!(kind, ElementsKind::PackedDouble | ElementsKind::HoleyDouble)
 }
 
+/// The bytes of a string cell before the one of a part, which is in the same place.
+const TEXT: usize = 32;
+
+/// Writes the string cell at `at`, in one of the forms that a string has: 8-bit units, 16-bit units, a rope whose
+/// first part has all of them, a rope whose first part has one half, and a slice.
+fn text(arena: &Arena, at: usize, units: &[u16], form: usize) {
+    let o = &LAYOUT.object;
+    let flat = |at: usize, units: &[u16]| {
+        let narrow = units.iter().all(|&u| u < 256) && form != 1;
+        let kind = if narrow {
+            o.string_wide - 1
+        } else {
+            o.string_wide
+        };
+        arena.set_byte(at + o.kind as usize, kind);
+        arena.set_half(at + o.string_length as usize, units.len() as u32);
+        for (k, u) in units.iter().enumerate() {
+            let (data, [low, high]) = (at + o.string_data as usize, u.to_le_bytes());
+            if narrow {
+                arena.set_byte(data + k, low);
+            } else {
+                arena.set_byte(data + 2 * k, low);
+                arena.set_byte(data + 2 * k + 1, high);
+            }
+        }
+    };
+    if form < 2 {
+        return flat(at, units);
+    }
+    let part = at + TEXT;
+    flat(
+        part,
+        if form == 2 {
+            units
+        } else {
+            &units[..units.len() / 2]
+        },
+    );
+    let kind = if form == 4 {
+        o.string_slice
+    } else {
+        o.string_wide + 1
+    };
+    arena.set_byte(at + o.kind as usize, kind);
+    arena.set_half(at + o.string_length as usize, units.len() as u32);
+    arena.set_word(at + o.string_first as usize, arena.base() + part as u64);
+}
+
 impl<'a> Mirror<'a> {
     pub fn new(mut t: T0<'a>) -> Mirror<'a> {
         let consts = (0..t.f.constants.len())
@@ -199,7 +247,7 @@ impl<'a> Mirror<'a> {
                 Cell::Array { .. } => (48, e.kind),
                 Cell::Object(_) => (o.fields as usize + 8 * usize::from(CAPACITY), 20),
                 Cell::Context { slots, .. } => (c.slots as usize + 8 * slots.len(), c.kind),
-                Cell::Text(_) => (16, 2),
+                Cell::Text(s) => (TEXT + 32 + 2 * s.len(), 2),
                 Cell::Function(_) => (o.function_context as usize + 8, 13),
                 Cell::Native(_) | Cell::Pair(_) => (16, 13),
                 Cell::Symbol => (16, 5),
@@ -288,8 +336,8 @@ impl<'a> Mirror<'a> {
                     }
                 }
                 Cell::Text(s) => {
-                    let length = s.encode_utf16().count() as u32;
-                    arena.set_half(at + o.string_length as usize, length);
+                    let units: Vec<u16> = s.encode_utf16().collect();
+                    text(arena, at, &units, i % 5);
                 }
                 Cell::Function(_) => {
                     let context = self.t.context_of(value).expect("a context");
@@ -473,6 +521,13 @@ impl<'a> Mirror<'a> {
         let state = arena.offset(v) + LAYOUT.object.gc_state as usize;
         arena.set_byte(state, THRESHOLD + 1);
         v
+    }
+
+    /// What the VM reads from the string at `v`.
+    pub fn code_unit(&mut self, arena: &Arena, v: u64, index: i32) -> u16 {
+        let text = self.back(arena, v);
+        let unit = self.t.code_unit(text, index).expect("a string");
+        unit.expect("an index in the string")
     }
 
     /// Takes the elements and the fields that the code stored. It writes no other word of a cell.

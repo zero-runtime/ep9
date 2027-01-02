@@ -1291,7 +1291,7 @@ fn chain_cell(
 /// %String.prototype% for [`KEY_STRING`] (a string's prototype in the current realm; a vector
 /// belongs to one FunctionInfo, whose functions are all of one realm, `realm.rs`). Not a GC
 /// point.
-fn key_proto(rt: &Runtime, key: u64) -> u64 {
+pub(crate) fn key_proto(rt: &Runtime, key: u64) -> u64 {
     if key == KEY_STRING {
         rt.root(Root::StringPrototype)
     } else {

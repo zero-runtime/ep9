@@ -23,6 +23,8 @@
 use ep9_bytecode::Register;
 use ep9_facts::{ElementsKind, ElementsKindSet};
 
+use super::FloatCall;
+use super::frame::frame_order;
 use super::{
     BlockId, FieldAt, FrameWord, Get, Graph, IdSet, Int32Op, NodeId, Op, RealmCell, Repr, Stores,
 };
@@ -321,6 +323,18 @@ pub trait Host {
         None
     }
 
+    /// The code unit of the string `v` at `index`; `Some(None)`: the string is not that long.
+    fn code_unit(&mut self, v: u64, index: i32) -> Option<Option<u16>> {
+        let _ = (v, index);
+        None
+    }
+
+    /// The function `f` of the VM. `y` is 0 for one of one number.
+    fn math(&mut self, f: FloatCall, x: f64, y: f64) -> Option<f64> {
+        let _ = (f, x, y);
+        None
+    }
+
     /// The first value of the field `at` of a new object.
     fn init_field(&mut self, object: u64, at: FieldAt, value: u64) -> Option<()> {
         let _ = (object, at, value);
@@ -576,7 +590,7 @@ impl Machine<'_, '_> {
     }
 
     /// The state of the guard `n`, for T0.
-    fn leave(&self, n: NodeId) -> Result<Flow, Error> {
+    fn leave(&mut self, n: NodeId) -> Result<Flow, Error> {
         let (Some(state), Some(index)) = (self.g.frame_of(n), self.exit[n.index()]) else {
             return Err(Error::Value(n, n));
         };
@@ -595,10 +609,24 @@ impl Machine<'_, '_> {
             }
             regs.push((r, bits));
         }
-        let acc = match state.acc {
+        let mut acc = match state.acc {
             Some(v) => Some(self.word(n, v)?.boxed(values)),
             None => None,
         };
+        for o in &state.objects {
+            let new = (self.host.new_object(o.shape, o.capacity)).ok_or(Error::Host(n))?;
+            for &(offset, v) in &o.fields {
+                let (at, v) = (FieldAt::Inside(offset), self.word(n, v)?.boxed(values));
+                (self.host.init_field(new, at, v)).ok_or(Error::Host(n))?;
+            }
+            for &to in &o.to {
+                match to {
+                    Some(r) => regs.push((r, new)),
+                    None => acc = Some(new),
+                }
+            }
+        }
+        regs.sort_by_key(|&(r, _)| frame_order(r));
         Ok(Flow::End(End::Exit {
             index,
             bc: state.bc,
@@ -788,6 +816,11 @@ impl Machine<'_, '_> {
             Op::Float64(op) => Word::Float64(op.eval(self.float64(n, 0)?, self.float64(n, 1)?)),
             Op::Float64Neg => Word::Float64(-self.float64(n, 0)?),
             Op::Float64Fn(f) => Word::Float64(f.eval(self.float64(n, 0)?)),
+            Op::Float64Call(f) => {
+                let x = self.float64(n, 0)?;
+                let y = if f.two() { self.float64(n, 1)? } else { 0.0 };
+                Word::Float64(self.host.math(f, x, y).ok_or(Error::Host(n))?)
+            }
             Op::Clz32 => Word::Int32(self.int32(n, 0)?.leading_zeros() as i32),
             Op::Float64ToInt32 => {
                 let v = values.number(self.float64(n, 0)?);
@@ -965,6 +998,13 @@ impl Machine<'_, '_> {
                     return self.leave(n);
                 }
                 Word::Tagged(v)
+            }
+            Op::CodeUnit => {
+                let (v, i) = (self.tagged(n, 0)?, self.int32(n, 1)?);
+                match self.host.code_unit(v, i).ok_or(Error::Host(n))? {
+                    Some(unit) => Word::Int32(i32::from(unit)),
+                    None => return self.leave(n),
+                }
             }
             Op::StringLength => {
                 let v = self.host.string_length(self.tagged(n, 0)?).flatten();

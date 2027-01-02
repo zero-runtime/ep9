@@ -1698,6 +1698,8 @@ fn all_entries(t: &RuntimeTable) -> Vec<(&'static str, usize, usize, usize)> {
         e!(access_site, RT_ACCESS_SITE),
         e!(deopt_code, RT_DEOPT_CODE),
         e!(new_object, RT_NEW_OBJECT),
+        e!(math, RT_MATH),
+        e!(code_unit, RT_CODE_UNIT),
     ]);
     all
 }

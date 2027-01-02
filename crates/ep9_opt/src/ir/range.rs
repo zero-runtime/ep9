@@ -300,6 +300,7 @@ impl<'a> Ranges<'a> {
                         | Op::ConstInt32(_)
                         | Op::ArrayLength
                         | Op::StringLength
+                        | Op::CodeUnit
                         | Op::Clz32
                 );
                 if int && has {
@@ -368,6 +369,7 @@ impl<'a> Ranges<'a> {
                 Op::ConstInt32(v) => Range::one(v),
                 Op::ArrayLength | Op::StringLength => Range::LENGTH,
                 Op::Clz32 => Range::new(0, 32),
+                Op::CodeUnit => Range::new(0, 0xffff),
                 Op::Int32(op) => Range::of(op, one(self, 0), one(self, 1)),
                 _ => Range::FULL,
             };

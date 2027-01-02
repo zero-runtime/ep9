@@ -61,6 +61,7 @@ mod tag {
     pub(super) const CALL: u32 = 6;
     pub(super) const NEW: u32 = 7;
     pub(super) const PROTOTYPE: u32 = 8;
+    pub(super) const STRING: u32 = 9;
 }
 
 /// The words of a row: the function and the slot of the site, the tag, 3 links or numbers, the place.
@@ -83,6 +84,8 @@ enum Claim {
         valid: u32,
         place: i32,
     },
+    /// Strings get the field at `place` of `holder` while `valid` says so.
+    OfString { holder: u32, valid: u32, place: i32 },
     /// Objects of `shape` have no such property while `valid` says so.
     Missing { shape: u32, valid: u32 },
     /// The store gives an object of `shape` the shape `to`.
@@ -195,6 +198,11 @@ fn rows(words: &[u32]) -> Option<Vec<Row>> {
             },
             tag::PROTO => Claim::Proto {
                 shape: shape(a)?,
+                holder: cell(b)?,
+                valid: cell(c)?,
+                place,
+            },
+            tag::STRING => Claim::OfString {
                 holder: cell(b)?,
                 valid: cell(c)?,
                 place,
@@ -376,6 +384,12 @@ impl Search<'_> {
                     || claim::proto(rt, self.is(shape), name, place)
                         .is_some_and(|c| self.on_chain(c, Some(holder), valid))
             }
+            Claim::OfString {
+                holder,
+                valid,
+                place,
+            } => claim::of_string(rt, name, place)
+                .is_some_and(|c| self.on_chain(c, Some(holder), valid)),
             Claim::Missing { shape, valid } => {
                 self.is(shape) == 0
                     || claim::missing(rt, self.is(shape), name)
@@ -493,6 +507,13 @@ impl Search<'_> {
                     self.attempt(value, p);
                 }
             }
+            Claim::OfString { holder, place, .. } => {
+                let found = self.site(r);
+                let chain = found.and_then(|(name, _)| claim::of_string(self.rt, name, place));
+                if let Some((_, h)) = chain.and_then(|c| c.valid) {
+                    self.attempt(holder, h);
+                }
+            }
             Claim::Call { .. } => {}
         }
     }
@@ -572,6 +593,7 @@ pub(crate) fn link(
                 valid,
                 ..
             } => [Some(shape), Some(holder), Some(valid)],
+            Claim::OfString { holder, valid, .. } => [Some(holder), Some(valid), None],
             Claim::Missing { shape, valid } => [Some(shape), Some(valid), None],
             Claim::Add {
                 shape, to, valid, ..
@@ -665,11 +687,8 @@ pub(crate) fn link(
         }
     }
     let mut changed = false;
-    for (k, &found) in s.value.iter().enumerate() {
-        let x = match found {
-            0 => empty(words, k, v),
-            x => x,
-        };
+    for (k, &x) in s.value.iter().enumerate() {
+        let x = if x == 0 { empty(words, k, v) } else { x };
         if x != word(k) {
             feedback::set_value(rt, v, (first + k) as u32, x);
             changed = true;

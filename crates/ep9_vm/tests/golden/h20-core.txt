@@ -600,6 +600,7 @@ embed (not core): pub const KIND_OBJECT: u8
 embed (not core): pub const KIND_PROPS_INDEXED: u8
 embed (not core): pub const KIND_PROXY: u8
 embed (not core): pub const KIND_SHAPE: u8
+embed (not core): pub const KIND_SLICED: u8
 embed (not core): pub const KIND_SLOTS: u8
 embed (not core): pub const NATIVE_WORD_OFFSET: u64
 embed (not core): pub const NEW_OBJECT_HEADER: u32
@@ -625,6 +626,7 @@ embed (not core): pub const RT_DEOPT: usize
 embed (not core): pub const RT_GET_KEYED: usize
 embed (not core): pub const RT_INC: usize
 embed (not core): pub const RT_LOAD_GLOBAL: usize
+embed (not core): pub const RT_MATH: usize
 embed (not core): pub const RT_NEW_OBJECT: usize
 embed (not core): pub const RT_POLL: usize
 embed (not core): pub const RT_SET_KEYED: usize
@@ -890,6 +892,7 @@ embed (not core): RuntimeTable field 12: pub alloc_site: RtFn2
 embed (not core): RuntimeTable field 13: pub clone_widen: RtFn3
 embed (not core): pub const RT_ALLOC_SITE: usize
 embed (not core): pub const RT_CLONE_WIDEN: usize
+embed (not core): pub const RT_CODE_UNIT: usize
 embed (not core): pub const BYTES_DATA: u32
 embed (not core): pub const BYTES_LENGTH: u32
 embed (not core): pub const ELEMENTS_KIND_TYPED_FIXED: u8
@@ -1104,6 +1107,7 @@ embed (not core): pub const RT_STEPS: usize
 embed (not core): pub const STATS: bool
 embed (not core): pub const STRESS: bool
 embed (not core): pub const STRING_DATA: u32
+embed (not core): pub const STRING_FIRST: u32
 embed (not core): pub const fn family_of(ep9_bytecode::Opcode) -> Option<Family>
 abi: impl<'s> Cx<'s> :: pub fn run_script_from_code_units(&mut self, VerifiedUnit, &str, &[u16]) -> JsResult<Local<'s>>
 embed (not core): impl Isolate :: pub fn set_import_hook(&mut self, Option<for<'s> fn(&mut Cx<'s>, &str, &str, &mut Vec<(String, String)>) -> JsResult<()>>)
@@ -1266,8 +1270,11 @@ embed (not core): pub const KIND_BOUND_FUNCTION: u8
 embed (not core): pub const KIND_FUNCTION: u8
 embed (not core): pub const KIND_MODULE: u8
 embed (not core): pub const KIND_PROXY_CALLABLE: u8
+embed (not core): pub const KIND_SEQ_UTF16: u8
 embed (not core): pub const KIND_SYMBOL: u8
+embed (not core): pub const KIND_THIN: u8
 embed (not core): pub const KIND_VALIDITY_CELL: u8
+embed (not core): pub const MATH_MOD: u32
 embed (not core): pub const MODULE_ENVIRONMENT: u32
 embed (not core): pub const MODULE_ENV_CELLS: u32
 abi: #[derive(Clone, Copy, Debug)] pub struct RegExpFast { .. }
@@ -1841,7 +1848,7 @@ abi: impl<'s> Cx<'s> :: pub fn running_frames(&mut self, Local<'s>, usize) -> (L
 path: ep9_vm::abi::PromiseEvent
 path: ep9_vm::abi::PromiseHook
 abi: impl<'s> Cx<'s> :: pub fn dense_shift_run(&mut self, impl Into<Local<'s>>) -> Option<Local<'s>>
-embed (not core): #[derive(Clone, Copy, Debug)] pub enum LiveAccess<'t> { Own, Proto { holder: u32, valid: u32 }, Missing { valid: u32 }, Add { to: u32, valid: Option<u32> }, Accessor { holder: u32, valid: u32, pair: u32, function: u32, body: FunctionRef<'t> }, StringLength, Lexical, Global { lexical: u32 } }
+embed (not core): #[derive(Clone, Copy, Debug)] pub enum LiveAccess<'t> { Own, Proto { holder: u32, valid: u32 }, Missing { valid: u32 }, Add { to: u32, valid: Option<u32> }, Accessor { holder: u32, valid: u32, pair: u32, function: u32, body: FunctionRef<'t> }, StringLength, OfString { holder: u32, valid: u32 }, Lexical, Global { lexical: u32 } }
 embed (not core): #[derive(Clone, Copy, Debug)] pub enum TargetIs<'t> { Builtin(&'static str, &'static str), Function(FunctionRef<'t>) }
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct LiveRow<'t> { one line per pub field }
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct LiveTarget<'t> { one line per pub field }
@@ -1864,6 +1871,8 @@ embed (not core): LiveTarget field 01: pub callee: u32
 embed (not core): LiveTarget field 02: pub is: TargetIs<'t>
 embed (not core): RuntimeTableTail field 19: pub deopt_code: RtFn2
 embed (not core): RuntimeTableTail field 20: pub new_object: RtFn1
+embed (not core): RuntimeTableTail field 21: pub math: RtFn2
+embed (not core): RuntimeTableTail field 22: pub code_unit: RtFn2
 embed (not core): impl ExecOptions :: pub const fn sample_code(self) -> ExecOptions
 embed (not core): impl LiveCells :: pub fn cells(&self) -> &[u64]
 embed (not core): impl Registered<'_> :: pub fn keep(mut self) -> CodeEntry

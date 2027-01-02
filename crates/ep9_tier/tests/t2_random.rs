@@ -92,9 +92,12 @@ for (const k in world) if (typeof globalThis[k] !== 'function') globalThis[k] = 
 if (typeof m === 'function') globalThis.in_h = m();
 const own = (k, or) => (typeof globalThis[k] === 'function' ? globalThis[k] : or);
 var Top = { __proto__: null, top: 1 }, Far, Proto;
-const floor = Math.floor;
+const floor = Math.floor, cos = Math.cos, unit = String.prototype.charCodeAt;
 function build() {
   Math.floor = floor;
+  Math.cos = cos;
+  String.prototype.charCodeAt = unit;
+  if (typeof prototype === 'object') { F.prototype = prototype; delete V.prototype.k; delete V.prototype.n; }
   Far = { __proto__: Top, far: 8, n: 2.5, a: own('far_a', function (q) { return q; }), c: own('far_c', function (q) { return q; }) };
   Proto = { __proto__: Far, k: 4, a: own('any_a', function (q, r) { return this.x + r; }), b: own('any_b', function (q) { return q; }) };
   Object.defineProperty(Proto, 'v', { configurable: true, get: own('get_v', function () { return this.x; }), set: own('set_v', function (q) { this.y = q; }) });
@@ -279,6 +282,11 @@ fn objects() {
 #[test]
 fn leaves() {
     all("leaves", p::leaves, p::train_objects, p::MORE_OBJECTS);
+}
+
+#[test]
+fn news() {
+    all("news", p::news, p::train_objects, p::MORE_OBJECTS);
 }
 
 #[test]

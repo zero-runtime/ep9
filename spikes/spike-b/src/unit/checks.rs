@@ -881,7 +881,7 @@ fn scrub_stack() {
 
 /// Calls of each runtime-table entry through the counting table. The entries 26, 27 and 30 to 32 have a convention of
 /// their own, so they are not counted.
-static COUNTS: [AtomicU64; 35] = [const { AtomicU64::new(0) }; 35];
+static COUNTS: [AtomicU64; 37] = [const { AtomicU64::new(0) }; 37];
 
 macro_rules! counting {
     ($($name:ident = $idx:literal, $($field:ident).+, ($($a:ident: $t:ty),*);)*) => {$(
@@ -929,7 +929,9 @@ counting! {
     c_construct_frame = 25, tail.construct_frame, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
     c_access_frame = 28, tail.access_frame, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64, h: u64, o: u64);
     c_deopt_code = 33, tail.deopt_code, (cx: *mut NativeCx, fp: *mut u64, off: u32, dump: u64, native_fp: u64);
-    c_new_object = 34, tail.new_object, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
+    c_new_object = 34, tail.new_object, (cx: *mut NativeCx, fp: *mut u64, off: u32, shape: u64);
+    c_math = 35, tail.math, (cx: *mut NativeCx, fp: *mut u64, f: u32, x: u64, y: u64);
+    c_code_unit = 36, tail.code_unit, (cx: *mut NativeCx, fp: *mut u64, off: u32, text: u64, index: u64);
 }
 
 /// In place of the entries 26, 27 and 30 to 32: only T1 text of form T comes to them, with a convention of its own, so
@@ -981,6 +983,8 @@ static COUNTING: RuntimeTable = RuntimeTable {
         access_site: c_no_site,
         deopt_code: c_deopt_code,
         new_object: c_new_object,
+        math: c_math,
+        code_unit: c_code_unit,
     },
 };
 

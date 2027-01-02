@@ -29,13 +29,13 @@ use ep9_facts::{FunctionRef, IcState, SlotFacts};
 
 use super::iter;
 use super::leaf::{self, Receiver};
-use super::num::never;
+use super::num::{self, never};
 use super::prop::{Fits, field_of};
 use super::{Builder, Done};
 use crate::effects::Fallback;
 use crate::ir::{
-    Case, Direct, FieldAt, FloatFn, FloatOp, Get, Guard, Int32Op, JsValue, NodeId, Op, Site, Ty,
-    Who,
+    Case, Direct, FieldAt, FloatCall, FloatFn, FloatOp, Get, Guard, Int32Op, JsValue, NodeId, Op,
+    Site, Ty, Who,
 };
 use crate::request::{Callee, Control, LiveMethod, MathFn, Refusal, Signature, Target};
 
@@ -348,6 +348,25 @@ fn typed(b: &mut Builder<'_>) -> Result<Option<NodeId>, Refusal> {
             b.g.asked.calls += 1;
             b.int32(x, guard).map(Some)
         }
+        (&[FunctionRef::Builtin(_)], Callee::CharCodeAt) => {
+            // With an index that is no int32 or outside, the result can be a NaN.
+            let index = args.first().copied();
+            let index = index.unwrap_or_else(|| b.int(0));
+            if b.ty(this).disjoint(Ty::STRING) || b.ty(index).disjoint(Ty::INT32) {
+                return Ok(None);
+            }
+            let callee = b.tagged(callee);
+            b.check(Op::CheckIs(row.callee), &[callee], guard)?;
+            b.g.asked.calls += 1;
+            let text = b.tagged(this);
+            let text = b.check(Op::CheckString, &[text], guard)?;
+            let index = b.int32(index, guard)?;
+            b.settle();
+            let (block, bc, state) = (b.block, b.bc(), b.state()?);
+            let n =
+                b.g.push_guard(block, bc, Op::CodeUnit, &[text, index], state, guard);
+            Ok(Some(n))
+        }
         (&[target], Callee::Body(i)) if leaf::is(b, i, target) => bodies(
             b,
             callee,
@@ -496,6 +515,9 @@ fn bodies(
             return Ok(None);
         }
         let mut bad = None;
+        // Rule M3 of `make.rs`: with more than 1 way, no body is on all of them.
+        let sure = b.sure;
+        b.sure &= arms.len() == 1 && !call;
         let done = b.attempt(|b| {
             let callee = b.tagged(callee);
             let this = if checked && !arms.is_empty() {
@@ -509,7 +531,9 @@ fn bodies(
             }
             let rest = (slot, guard, call.then_some(&known[..]));
             leaf::switch(b, callee, &arms, (this, args), rest, &mut bad)
-        })?;
+        });
+        b.sure = sure;
+        let done = done?;
         // The body that did not fit takes its next form.
         match all.iter_mut().find(|a| Some(a.0) == bad) {
             Some(a) if done.is_none() => a.2 += 1,
@@ -538,6 +562,11 @@ fn operands(b: &Builder<'_>, f: MathFn, args: &[NodeId]) -> Option<(NodeId, Opti
         (MathFn::Max | MathFn::Min, _) => return None,
         (MathFn::Imul, &[x, y, ..]) => (x, Some(y)),
         (MathFn::Imul, _) => return None,
+        // `hypot` takes all arguments too.
+        (MathFn::Call(FloatCall::Hypot), &[x, y]) => (x, Some(y)),
+        (MathFn::Call(FloatCall::Hypot), _) => return None,
+        (MathFn::Call(f), &[x, y, ..]) if f.two() => (x, Some(y)),
+        (MathFn::Call(f), _) if f.two() => return None,
         (_, &[x, ..]) => (x, None),
         _ => return None,
     };
@@ -584,6 +613,14 @@ fn math(
         MathFn::Sign => one(FloatFn::Sign),
         MathFn::Fround => one(FloatFn::Fround),
         MathFn::Sqrt => one(FloatFn::Sqrt),
+        MathFn::Call(f) => {
+            let x = b.number(x, guard)?;
+            let Some(y) = y else {
+                return Ok(b.op(Op::Float64Call(f), &[x]));
+            };
+            let y = b.number(y, guard)?;
+            return Ok(num::function(b, f, x, y));
+        }
     };
     if let Some(x) = b.known_int32(x) {
         match f {

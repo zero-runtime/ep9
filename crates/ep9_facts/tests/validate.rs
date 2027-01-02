@@ -110,31 +110,6 @@ fn load_x(unit: &CompiledUnit) -> SlotFacts {
     })
 }
 
-/// The code for the length of an array checks the kind of the object only, so the name must be right here.
-#[test]
-fn a_length_is_dropped_at_a_load_of_another_name() {
-    let mut receiver = point();
-    receiver.kind = ObjectKind::Array;
-    let facts = SlotFacts::LoadNamed(PropertyFacts {
-        state: IcState::Monomorphic,
-        cases: vec![PropertyCase {
-            receiver: receiver.into(),
-            access: Access::ArrayLength,
-        }],
-        values: TypeSet::INT32,
-    });
-    let dropped = |name: &str| {
-        let u = unit_with(name);
-        let mut s = FactSnapshot::new(header_for(&u));
-        s.insert(1, 0, facts.clone()).unwrap();
-        let (kept, dropped) = s.validate(&u).unwrap();
-        assert_eq!(kept.len() + dropped.len(), 1);
-        dropped.first().map(|d| d.reason)
-    };
-    assert_eq!(dropped("length"), None);
-    assert_eq!(dropped("push"), Some(DropReason::NotLength));
-}
-
 #[test]
 fn matching_records_are_kept() {
     let u = unit();
@@ -315,4 +290,42 @@ fn a_stale_snapshot_is_refused_whole() {
             .unwrap_err(),
         Stale::UnitHash
     );
+}
+
+/// Code takes the length of an array or a string with no look at the name of the site, so a fact that says it at
+/// another name is no fact.
+#[test]
+fn a_length_at_a_site_with_another_name_is_dropped() {
+    for (access, kind) in [
+        (Access::ArrayLength, ObjectKind::Array),
+        (Access::StringLength, ObjectKind::String),
+    ] {
+        for name in ["length", "x", "push", "lengths"] {
+            let u = unit_with(name);
+            let mut receiver = point();
+            receiver.kind = kind;
+            receiver.elements = (kind == ObjectKind::Array).then_some(ElementsKind::PackedInt32);
+            let mut s = FactSnapshot::new(header_for(&u));
+            let load = SlotFacts::LoadNamed(PropertyFacts {
+                state: IcState::Monomorphic,
+                cases: vec![PropertyCase {
+                    receiver: receiver.into(),
+                    access: access.clone(),
+                }],
+                values: TypeSet::INT32,
+            });
+            s.insert(1, 0, load).unwrap();
+            let (kept, dropped) = s.validate(&u).unwrap();
+            let reasons: Vec<_> = dropped
+                .iter()
+                .map(|d| (d.key.function, d.key.slot, d.reason))
+                .collect();
+            if name == "length" {
+                assert_eq!((kept.len(), reasons), (1, vec![]));
+            } else {
+                assert_eq!(kept.len(), 0);
+                assert_eq!(reasons, [(1, 0, DropReason::NotLength)]);
+            }
+        }
+    }
 }

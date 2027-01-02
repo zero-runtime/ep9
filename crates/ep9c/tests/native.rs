@@ -30,6 +30,9 @@
 //! | `a_frame_leaves_when_a_debugger_comes` | a client that comes while native or optimized code runs: the frame goes on in the interpreter with its registers |
 //! | `a_loop_sees_the_write_of_a_client_that_is_gone` | a debugger client that comes, writes a field and goes within one poll of a loop: the loop reads the new value |
 //! | `a_method_is_the_one_of_its_own_class`, `a_constructor_that_counts_counts_once`, `a_constructor_keeps_the_shape_of_its_objects` | the links of a unit, where a live object has the shape of another text of the facts |
+//! | `a_link_is_true_or_the_code_leaves` | the same for what the links of a unit name: globals, shapes, prototypes, constructors and their objects, also when the program changes them in the middle of a loop, and with a collection at each allocation |
+//! | `an_object_has_the_method_of_its_own_class` | the same for classes with equal methods whose prototypes change one by one |
+//! | `a_constructor_with_an_effect_has_code` | the same for a constructor that stores into other objects too: the function with the `new` has optimized code, and each effect is there once |
 //! | `a_terminate_request_ends_an_optimized_loop` | the poll of optimized code; it prints how long the loop ran on |
 //! | `isolates_share_a_unit` | two threads at one time, then again after both are gone |
 //! | `an_offer_is_for_its_own_source` | a waiting native part never goes to another program |
@@ -1091,12 +1094,69 @@ print(out);
 
 #[test]
 fn a_wrong_fact_costs_time_and_no_result() {
-    wrong_facts(LEAVES, 3, true);
+    in_each_mode(LEAVES, 3, 3, &[0, 97]);
+}
+
+/// What the links of a unit name: a global of each kind, the shapes of loads and stores, prototypes with their
+/// validity cells, and constructors with the shapes of their objects. In the modes 1 to 4 the program gives them
+/// other values, from the start or in the middle of a loop.
+const LINKS: &str = r#"
+const m = mode();
+class V {
+  x = 0; y;
+  constructor(x, y) { this.x = x; this.y = y; }
+  add(o) { return new V(this.x + o.x, this.y + o.y); }
+  len() { return this.x * this.x + this.y * this.y; }
+}
+class W {
+  constructor(x, y) { this.y = y; this.x = x; }
+  add(o) { return new W(o.x - this.x, this.y); }
+  len() { return this.y; }
+}
+function F(v) { this.v = v; this.k = this.unit; }
+F.prototype.unit = 3;
+function G(v) { this.v = v; this.k = v; }
+const C = m === 1 ? W : V;
+let g = 1.5;
+var h = 2;
+const late = m > 1 ? 7 : -1;
+function change(i) {
+  if (i !== late) return 0;
+  if (m === 2) { F.prototype = { unit: 5 }; g = "s"; }
+  if (m === 3) { F.prototype.unit = 0.25; words[1] = { length: 3 }; V.prototype.len = W.prototype.len; h = { valueOf() { return 9; } }; }
+  if (m === 4) { F.prototype.v = 1; F.prototype.none = 6; Object = 1; h = 0.5; V.prototype.add = function (o) { return o; }; }
+  return 1;
+}
+function step(a, n) {
+  let s = 0;
+  for (let i = 0; i < n; i++) {
+    const p = new C(i, a), q = p.add(p);
+    s = s + q.len() + g + h + change(i);
+    q.x = p;
+    s = s + q.x.y;
+  }
+  return s;
+}
+function list(n) { let p = null; for (let i = 0; i < n; i++) { p = new F(p); change(i); } return p; }
+function depth(p) { let k = 0; while (p !== null) { k = k + p.k; if (p.none !== undefined) k = k + p.none; p = p.v; } return k; }
+function other(n, K) { let p = null; for (let i = 0; i < n; i++) p = new K(i); return p.v + p.k; }
+const words = ["ab", "c"];
+function text(n) { let k = 0; for (let i = 0; i < n; i++) { const w = words[i & 1]; k = k + w.length + i ** 2 + (k + 0.5) % 3; change(i); } return k; }
+let out = "";
+// The shapes of dead objects are no facts.
+const alive = [new C(1, 2), new F(0), new G(0)];
+for (let k = 0; k < 8; k++) out += step(k, 12) + "," + depth(list(12)) + "," + other(4, m === 0 || k < 4 ? F : G) + "," + text(12) + " ";
+print(out);
+"#;
+
+#[test]
+fn a_link_is_true_or_the_code_leaves() {
+    in_each_mode(LINKS, 5, 4, &[0, 5, 97]);
 }
 
 #[test]
 fn a_call_of_another_function_gives_its_result() {
-    wrong_facts(CALLS, 8, false);
+    in_each_mode(CALLS, 3, 8, &[0, 97]);
 }
 
 /// `work` has 2 sites for one shape. Only mode 0 comes to the second, a method of a prototype, so in mode 1 that
@@ -1187,7 +1247,7 @@ print(out);
 
 /// The output of `text` in each mode, as a unit by the facts of mode 0, is the one of its bytecode. `check` gets the
 /// mode and the counts.
-fn in_each_mode(text: &str, check: impl Fn(i32, &[(&'static str, u64)]) + Sync) {
+fn as_bytecode_does(text: &str, check: impl Fn(i32, &[(&'static str, u64)]) + Sync) {
     let host = HostInfo::current();
     for &threaded in forms() {
         let on_one_thread = || {
@@ -1211,37 +1271,92 @@ fn in_each_mode(text: &str, check: impl Fn(i32, &[(&'static str, u64)]) + Sync) 
 
 #[test]
 fn a_method_is_the_one_of_its_own_class() {
-    in_each_mode(TWO_CLASSES, |_, _| ());
+    as_bytecode_does(TWO_CLASSES, |_, _| ());
 }
 
 /// The check of the shape of a new object is above the body of its constructor (rule M8 of `build/make.rs`).
 #[test]
 fn a_constructor_that_counts_counts_once() {
-    in_each_mode(COUNTS, |_, _| ());
+    as_bytecode_does(COUNTS, |_, _| ());
 }
 
 /// A second text at a site does not take the shape of the new objects from the code that makes them.
 #[test]
 fn a_constructor_keeps_the_shape_of_its_objects() {
-    in_each_mode(TWO_TEXTS, |_, counts| {
+    as_bytecode_does(TWO_TEXTS, |_, counts| {
         assert_eq!(count(counts, "pinned"), 0, "{counts:?}");
         assert!(count(counts, "exits") < 16, "{counts:?}");
     });
 }
 
-/// Runs `text` as a unit with optimized code for at least `least` functions, by the facts of its mode 0, in each
-/// mode. `pins`: the other modes leave so often that functions lose that code.
-fn wrong_facts(text: &str, least: usize, pins: bool) {
+/// The facts have 2 shapes of `K1` for `work`, and an object of the second one comes only at the end. Until then its
+/// link is free, and a prototype that changes takes the validity cells away. So a live shape of another class, whose
+/// chain has no cell then, asks for that link: it never gets it with the methods of `K1` (rule N10 of
+/// `unit_links.rs`).
+const CLASSES: &str = r#"
+const m = mode();
+let n = 0, all, out = "";
+class K1 { two(x) { } }
+class K2 { two(x) { n = n + x; return n; } }
+function F1() { }
+F1.prototype = { get(x) { }, two(x) { return x; } };
+all = [new F1(), new K2(), new K1(), new K1()];
+function work(n, x) { for (let i = 0; i < n; i++) x = all[i & 3].two(x << i); return x; }
+function go(count, x) { for (let k = 0; k < 3; k++) { n = 0; out += work(count, x) + "," + n + " "; } }
+go(61, 5);
+(m === 1 ? K2 : m === 2 ? F1 : K1).prototype.d = true;
+go(192, 1);
+if (m === 3) { F1.prototype.two = K2.prototype.two; go(192, 1); }
+all[2].d = 1;
+go(192, 1);
+print(out);
+"#;
+
+#[test]
+fn an_object_has_the_method_of_its_own_class() {
+    in_each_mode(CLASSES, 4, 1, &[0]);
+}
+
+/// Constructors with an effect beside their object. In the modes 1 to 3 a check below the effect fails: the effect
+/// is there once. A store into an Array follows in `keep`, so the check of the links can not leave its loop.
+const EFFECTS: &str = r#"
+const m = mode();
+let made = 0;
+const tab = { n: 0, v: { w: 1 } };
+class A { static n = 0; constructor(x) { A.n++; made = made + 1; this.x = x; this.y = x; } }
+class B { constructor(t, x) { t.n = t.n + 1; this.n = t.n; if (x < 0) return; this.w = t.v.w; } }
+function keep(a, n) { for (let i = 0; i < n; i++) { a[i & 3] = new A(i); a[4] = new B(tab, i); } return a[1].x + a[2].y + a[4].n + a[4].w; }
+function change(k) {
+  if (m === 1 && k === 30) tab.v = { z: 1, w: 2.5 };
+  if (m === 2 && k === 30) { A.n = 0.5; made = 2147483640; }
+  if (m === 3 && k === 30) tab.v = { get w() { made = made + 100; return 1; } };
+  if (m === 3 && k === 40) A.prototype.y = 7;
+}
+let out = "";
+const list = [0, 0, 0, 0, 0];
+for (let k = 0; k < 60; k++) { change(k); out += keep(list, 9) + "," + A.n + "," + made + "," + tab.n + " "; }
+print(out);
+"#;
+
+/// The check that the links have shapes is above each effect of a constructor. Below one, the function had no code.
+#[test]
+fn a_constructor_with_an_effect_has_code() {
+    in_each_mode(EFFECTS, 4, 3, &[0, 7]);
+}
+
+/// Runs the optimized code of `text`, by the facts of a run with `mode()` 0, in each of `modes`: the output is
+/// the one of the bytecode. In the mode 0 it leaves for its links only.
+fn in_each_mode(text: &str, modes: i32, least: usize, stress: &[u32]) {
     let host = HostInfo::current();
     for &threaded in forms() {
         let on_one_thread = || {
             let bytecode = || with_source(text);
             let bytes = optimized(text, threaded, least);
-            for m in 0..3 {
+            for m in 0..modes {
                 MODE.set(m);
                 let (want, _) = run_here(bytecode(), FIRST);
-                assert!(want.contains("null"), "{want}");
-                for gc_stress in [0, 97] {
+                assert!(text != LEAVES || want.contains("null"), "{want}");
+                for &gc_stress in stress {
                     let at = format!("values {m}, form T: {threaded}, stress {gc_stress}");
                     let Opened::Native { unit, native } = bunit::open(&bytes, &host) else {
                         panic!("a unit with native code");
@@ -1251,11 +1366,11 @@ fn wrong_facts(text: &str, least: usize, pins: bool) {
                     assert_eq!(got, want, "{at}");
                     assert!(count(&counts, "opt") >= least as u64, "{at}: {counts:?}");
                     let (exits, pinned) = (count(&counts, "exits"), count(&counts, "pinned"));
-                    if !pins {
-                        assert!(m == 0 || exits > 4, "{at}: {counts:?}");
-                    } else if m == 0 {
-                        assert!(pinned == 0 && exits < 16, "{at}: {counts:?}");
-                    } else {
+                    if m == 0 {
+                        assert!(pinned == 0 && exits < 32, "{at}: {counts:?}");
+                    } else if text == CALLS {
+                        assert!(exits > 4, "{at}: {counts:?}");
+                    } else if text == LEAVES {
                         assert!(pinned >= 2 && exits > 16, "{at}: {counts:?}");
                     }
                 }

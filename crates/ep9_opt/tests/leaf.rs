@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use common::LAYOUT;
 use common::check::{A, A::*, Trained, trained, trained_live};
-use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH, METHODS, NEWS, Row};
+use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH, METHODS, NEWS, Row, SUNK, TEXTS};
 use common::t0::Out;
 use ep9_opt::build::leaf::{MOST, MOST_IN_ALL, TRIES};
 use ep9_opt::ir::{Graph, Op};
@@ -70,6 +70,31 @@ fn new_objects() {
     all(NEWS);
 }
 
+/// The pass `sink`: the object is in no node, and the states of the exits have it.
+#[test]
+fn objects_that_only_an_exit_needs() {
+    all(SUNK);
+    let (mut exits, mut named) = (0, 0);
+    for (src, train, more, _) in SUNK {
+        trained_live(src, 1, train, |t| {
+            let (g, _) = t.graph();
+            let new = |n| matches!(g.node(n).op, Op::NewObject { .. } | Op::InitField { .. });
+            assert!(!g.order().any(new), "{src}\n{g}");
+            let states = || g.order().filter_map(|n| g.frame_of(n));
+            named += usize::from(states().any(|s| !s.objects.is_empty()));
+            exits += more.iter().map(|args| t.exits(args)).sum::<u32>();
+        });
+    }
+    // In the loop each check is above the objects.
+    assert_eq!(named, SUNK.len() - 1);
+    assert!(exits as usize >= SUNK.len(), "{exits} exits");
+}
+
+#[test]
+fn strings() {
+    all(TEXTS);
+}
+
 #[test]
 fn methods() {
     all(METHODS);
@@ -103,7 +128,10 @@ fn bodies_of_a_unit() {
 #[test]
 fn no_exit_in_the_runs_of_the_training() {
     let mut wrong = Vec::new();
-    for (src, train, ..) in [MATH, LEAVES, METHODS, ACCESSORS].into_iter().flatten() {
+    for (src, train, ..) in [MATH, LEAVES, METHODS, ACCESSORS, TEXTS]
+        .into_iter()
+        .flatten()
+    {
         trained_live(src, 1, train, |t| {
             for args in *train {
                 if let Out::Throw(_) = t.right(args).end.0 {
@@ -134,15 +162,18 @@ fn loops_with_calls() {
 /// Rule T10: a function with many calls takes in the first ones.
 #[test]
 fn many_calls() {
-    let calls = "s = g(s, x); ".repeat(200);
+    let calls = "s = g(s, x); ".repeat(400);
     let src = format!(
         "function f(x) {{ var s = 0; {calls}return s; }} function g(a, b) {{ return (a ^ b) + 1; }}"
     );
     trained_live(&src, 1, &[&[N(5.0)]], |t| {
         let (g, _) = t.graph();
         let taken = g.asked.calls as usize;
-        assert_eq!(left(&g), 200 - taken);
-        assert!((50..200).contains(&taken), "{taken} calls are in the graph");
+        assert_eq!(left(&g), 400 - taken);
+        assert!(
+            (100..400).contains(&taken),
+            "{taken} calls are in the graph"
+        );
         t.sample(&[&[N(5.0)], &[N(-1.0)], &[S("a")]], 97);
     });
 }
@@ -189,8 +220,8 @@ fn many_calls_of_no_leaf() {
 /// Rule T10: the bodies in a body that is no leaf count as lost too.
 #[test]
 fn many_calls_of_no_leaf_with_a_leaf_in_it() {
-    let steps = "s = s ^ 1; ".repeat(6);
-    for (count, want) in [(5, true), (20, false)] {
+    let steps = "s = s ^ 1; ".repeat(4);
+    for (count, want) in [(5, true), (60, false)] {
         let calls: String = (0..count).map(|k| format!("s = h{k}(s); ")).collect();
         let bodies: String = (0..count)
             .map(|k| format!(" function h{k}(a) {{ return id(w(a) ^ 1); }}"))
@@ -225,8 +256,8 @@ fn many_calls_of_no_leaf_with_a_leaf_in_it() {
 fn a_function_in_itself_is_tried_once() {
     let steps = "s = s ^ 1; ".repeat(6);
     // The call in the callee runs in the training: a call that never ran would end the body before it.
-    let calls: String = (0..12).map(|k| format!("s = s ^ h{k}(x); ")).collect();
-    let bodies: String = (0..12)
+    let calls: String = (0..24).map(|k| format!("s = s ^ h{k}(x); ")).collect();
+    let bodies: String = (0..24)
         .map(|k| {
             format!(" function h{k}(a) {{ var s = a; {steps}return a < 1 ? s : h{k}(a - 1); }}")
         })
@@ -241,10 +272,37 @@ fn a_function_in_itself_is_tried_once() {
             |_| (),
             |req| req.inlinees.iter().map(|l| length(req, l)).max(),
         );
-        let once = 12 * long.expect("a callee");
+        let once = 24 * long.expect("a callee");
         assert!(once < MOST_IN_ALL - 10 && 3 * once > MOST_IN_ALL, "{once}");
         assert_eq!(g.bodies.len(), 1, "{g}");
         t.sample(&[&[N(5.0)]], 61);
+    });
+}
+
+/// Rules T8 and T10: a body that has no room for the calls in it is no lost one: at the last call, which is not as
+/// deep, `h3` is a leaf.
+#[test]
+fn too_deep_at_one_call_is_no_loss_at_another() {
+    let src = "function f(x) { var s = 0; s = h1(x); s = s ^ h1(s); s = s ^ h1(s); return s ^ h3(s); } \
+         function h1(a) { return h2(a) ^ 1; } function h2(a) { return h3(a) ^ 2; } \
+         function h3(a) { return h4(a) ^ 3; } function h4(a) { return (a ^ 4) + 5; }";
+    trained_live(src, 1, &[&[N(5.0)]], |t| {
+        let (g, _) = t.graph();
+        assert_eq!((left(&g), g.asked.calls), (3, 2), "{g}");
+        t.sample(&[&[N(5.0)], &[N(-1.0)], &[S("a")]], 11);
+    });
+}
+
+/// Rule T8: the field initializer of a class is as deep as its constructor.
+#[test]
+fn the_fields_of_a_class_are_not_deeper() {
+    let src = "function f(x) { return h1(x) ^ 1; } function h1(a) { return h2(a) ^ 2; } \
+         function h2(a) { var p = new P(a); return (p.x ^ p.y) | 0; } \
+         class P { x = 7; constructor(a) { this.y = a; } }";
+    trained_live(src, 1, &[&[N(5.0)]], |t| {
+        let (g, _) = t.graph();
+        assert_eq!(left(&g), 0, "{g}");
+        t.sample(&[&[N(5.0)], &[N(-1.0)], &[S("a")]], 11);
     });
 }
 

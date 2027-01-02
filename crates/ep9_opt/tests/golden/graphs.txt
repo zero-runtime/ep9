@@ -96,8 +96,11 @@ function 1: 2 parameters, 0 registers
 b0 @0
   v1 = Param(a0) : tagged any unknown
   v2 = Param(a1) : tagged any unknown
-  v3 = Step(number) v2 : tagged top unknown ; f0 @2
-  Return v3
+  v3 = CheckNumber v1 : float64 number runtime ; f0 slot 0
+  v4 = CheckNumber v2 : float64 number runtime ; f0 slot 0
+  v5 = CallMod v3 v4 : float64 number proven
+  v6 = BoxFloat64 v5 : tagged number proven
+  Return v6
 f0 @2 acc v2, a0 v1
 
 // function f(a) { return (a | 0) + (a >>> 5) + ~a; }

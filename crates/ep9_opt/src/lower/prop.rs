@@ -40,6 +40,8 @@ use super::{Lower, near};
 pub(super) struct Links {
     first: u32,
     each: u32,
+    /// The slots of the function, in front of the links.
+    slots: u32,
 }
 
 impl Links {
@@ -50,7 +52,13 @@ impl Links {
         (req.target != Target::Jit).then(|| Links {
             first: (slots * f.slot_size + f.value) / 8,
             each: f.slot_size / 8,
+            slots,
         })
+    }
+
+    /// The slot of link 0.
+    pub(super) fn slots(self) -> u32 {
+        self.slots
     }
 
     /// The feedback word of the link `k`.
@@ -477,6 +485,51 @@ impl<M: Mach> Lower<'_, M> {
         self.m.load64(acc, from)?;
         let shape = near(acc, self.l.object.shape_id)?;
         self.none_of(shape, &[to], label)
+    }
+
+    // ---- strings ----
+
+    /// Q8. The units of a string are in its cell, or in the first one of its parts if the index is below the length of
+    /// that one. Each other string goes to the VM, which makes a rope flat.
+    pub(super) fn code_unit(&mut self, n: NodeId) -> Result<(), Refusal> {
+        let (dst, a, i) = (self.out(n)?, self.gp(n, 0)?, self.gp(n, 1)?);
+        let (exit, (t, u), o) = (self.exit(n)?, self.temps(n)?, self.l.object);
+        let (back, flat, wide) = (self.m.new_label(), self.m.new_label(), self.m.new_label());
+        let slow = self.arm(Arm::Unit { n, back });
+        self.m.load32(t, near(a, o.string_length)?)?;
+        self.m.br_index(i, t, exit)?;
+        self.m.mov(u, a)?;
+        let kind = near(u, o.kind)?;
+        self.m.br_byte_above(kind, o.string_wide, false, flat)?;
+        self.m.br_byte_above(kind, o.string_linked, true, slow)?;
+        self.m.br_byte(kind, o.string_slice, true, slow)?;
+        self.m.load64(u, near(u, o.string_first)?)?;
+        self.m.load32(t, near(u, o.string_length)?)?;
+        self.m.br_index(i, t, slow)?;
+        self.m.br_byte_above(kind, o.string_wide, true, slow)?;
+        self.m.bind(flat)?;
+        self.m.br_byte(kind, o.string_wide, true, wide)?;
+        self.m.load_unit(dst, near(u, o.string_data)?, i, false)?;
+        self.m.jmp(back)?;
+        self.m.bind(wide)?;
+        self.m.load_unit(dst, near(u, o.string_data)?, i, true)?;
+        Ok(self.m.bind(back)?)
+    }
+
+    /// The cold part, with the frame of before the instruction. It runs no JS, but it may be a GC.
+    pub(super) fn unit_slow(&mut self, n: NodeId) -> Result<(), Refusal> {
+        let (dst, acc) = (self.out(n)?, self.machine.acc);
+        let args = RtArg::Pair(self.gp(n, 0)?, self.gp(n, 1)?);
+        self.moves(&self.alloc(n).saves)?;
+        self.sync(n)?;
+        self.m
+            .call_rt(self.l.rt.code_unit, self.g.node(n).bc, args)?;
+        self.poison_registers(n)?;
+        self.m.mov(dst, acc)?;
+        for m in &self.alloc(n).saves {
+            self.move_value(m.value, m.to, m.from)?;
+        }
+        Ok(())
     }
 
     // ---- new objects ----

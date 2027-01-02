@@ -111,7 +111,7 @@ fn needs(op: &Op) -> Needs {
             ..Needs::NONE
         },
         // New objects.
-        Op::NewObject { .. } | Op::CheckPrototype { .. } => Needs {
+        Op::NewObject { .. } | Op::CheckPrototype { .. } | Op::CodeUnit => Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
@@ -826,6 +826,23 @@ impl Mach for X64 {
         Ok(())
     }
 
+    fn load_unit(&mut self, dst: Gp, p: Place, index: Gp, wide: bool) -> MachResult {
+        let Place::At(base, offset) = p else {
+            return Err(MachError::Range);
+        };
+        self.put(e::mov_r32(R11, x(index)?));
+        let m = MemX {
+            base: x(base)?,
+            index: R11,
+            shift: u8::from(wide),
+            disp: offset,
+        };
+        if wide {
+            return self.put_r(e::movzx_load16_x(x(dst)?, m));
+        }
+        self.put_r(e::movzx_load8_x(x(dst)?, m))
+    }
+
     fn fload(&mut self, dst: Fp, p: Place) -> MachResult {
         let m = self.place(p)?;
         self.op(n::movsd_load(dst, m))
@@ -1520,6 +1537,18 @@ impl Mach for X64 {
             RtArg::None => {}
             RtArg::Reg(r) => self.mov(RCX, r)?,
             RtArg::Imm(v) => self.imm(RCX, v)?,
+            RtArg::Pair(a, b) => {
+                // The second one may be in the register of the first.
+                self.put(e::mov_rr(R11, x(b)?));
+                self.mov(RCX, a)?;
+                self.put(e::mov_rr(R8, R11));
+            }
+            RtArg::Doubles(a, b) => {
+                self.put(e::movq_rx(ARG3, d(a)?));
+                if let Some(b) = b {
+                    self.put(e::movq_rx(R8, d(b)?));
+                }
+            }
         }
         self.put(e::mov_rr(RDI, R15));
         self.put(e::mov_rr(RSI, R13));

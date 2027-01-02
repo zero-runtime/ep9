@@ -16,7 +16,7 @@
 //! |---|---|
 //! | M1 | The body is a leaf (`leaf.rs`), so an exit in it runs the whole construct again. Nobody has seen the object until then, so there is nothing to undo |
 //! | M2 | No node reads the object before it is there. The body may store into it, read a field that it has, and read a property of its prototypes. Any other use, as an argument or as a value, makes the construct a call |
-//! | M3 | A store into it counts only where each way through the body comes along (`Builder::always`). Else the object could have more than one shape |
+//! | M3 | A store into it counts only where each way through the body comes along (`Builder::always`). Else the object could have more than one shape. The bodies of a call with 2 functions or more are not on each way |
 //! | M4 | The shapes go along the rows of the stores: the row for the shape that the object has now. The check of the value is that of the row, as for an object that is there |
 //! | M5 | A constructor whose `prototype` can change gets a check of the value of that field. The one of a class never changes |
 //! | M6 | The result is the object if the body gives no object for certain. A body that can give one makes the construct a call |
@@ -179,7 +179,7 @@ pub(super) fn initializer(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         return Ok(Done::Generic);
     };
     let slot = body.slot;
-    let Some(plan) = leaf::plan(b, index, false) else {
+    let Some(plan) = leaf::plan_fields(b, index) else {
         return Ok(Done::Generic);
     };
     let named = cell.map(|c| (Named::Cell(c), None));

@@ -657,6 +657,19 @@ pub fn sample_records() -> Vec<(u32, u32, SlotFacts)> {
                 elements: Some(ElementsKind::HoleyInt32),
             }),
         ),
+        // FACT_SCHEMA 3: the last object kinds.
+        (
+            4,
+            8,
+            F::LoadNamed(PropertyFacts {
+                state: IcState::Polymorphic,
+                cases: vec![
+                    case(of_kind(ObjectKind::String), Access::StringLength),
+                    case(of_kind(ObjectKind::Other), Access::Generic),
+                ],
+                values: TypeSet::EMPTY,
+            }),
+        ),
     ]
 }
 

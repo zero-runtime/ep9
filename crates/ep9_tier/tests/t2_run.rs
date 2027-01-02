@@ -117,7 +117,7 @@ fn a_loop_of_numbers_goes_up_and_comes_back() {
 }
 
 /// Programs with one shape each of what T2 has typed code for. `run(n)` is hot; the text is its results.
-const PROGRAMS: [(&str, &str); 22] = [
+const PROGRAMS: [(&str, &str); 25] = [
     (
         "numbers and arrays",
         "function run(n) { const a = [], b = [0.5]; let s = 0, d = 1.25;
@@ -182,6 +182,12 @@ const PROGRAMS: [(&str, &str); 22] = [
            return s; }",
     ),
     (
+        "accessors of strings",
+        "Object.defineProperty(String.prototype, 'twice', { get() { return this + this; }, configurable: true }); Object.defineProperty(Number.prototype, 'half', { get() { return this / 2; }, configurable: true });
+         function of(s) { return s.twice; } function mixed(x) { return x.twice ?? x.half; }
+         function run(n) { let s = ''; for (let i = 0; i < n; i++) s = (s + of('a' + i) + mixed(i & 1 ? 'b' : i)).slice(-60); return s; }",
+    ),
+    (
         "strings and undefined",
         "function run(n) { let s = 0, t = 'abc', u; for (let i = 0; i < n; i++) { s += t.length; if (u === undefined) u = i; else if (typeof u === 'number' && i > 5) u = undefined;
              if (s > 40) { t = t + 'd'; s = 0; } if (t.length > 20) t = ''; } return s + t + String(u); }",
@@ -226,6 +232,30 @@ const PROGRAMS: [(&str, &str); 22] = [
         "constructors that count before they store",
         "let made = 0; class Counted { constructor() { made++; this.id = made; } } class Two { constructor(o) { o.n = o.n + 1; this.a = o.n; this.b = o; } } function one(o) { const c = new Counted(); o.n = o.n + c.id; return c; }
          function run(n) { let s = 0; const o = { n: 0 }; for (let i = 0; i < n; i++) { const a = new Counted(), b = one(o), c = new Two(o); s = s + a.id + b.id + c.a + c.b.n; if (i % 9 === 8) o.n = 0.5; } return s + made; }",
+    ),
+    // Each of the functions stores into the object that is not there yet, and no store is on each way.
+    (
+        "constructors that give their object to one of 2 functions",
+        "class First { init(o, a, b) { o.x = a; } } class Last { init(o, a, b) { o.x = b; } } class None { init() {} } const all = [new First(), new Last(), new None()];
+         class One { constructor(h, a, b) { this.x = 0; h.init(this, a, b); this.y = this.x; } } function left(o, a, b) { o.x = a; } function right(o, a, b) { o.x = b; }
+         class Two { constructor(f, a, b) { this.x = 1; f(this, a, b); this.y = b; } } class Base { constructor(a) { this.x = 1; this.y = 2; this.set(a); } set(a) { this.x = a; } } class Other extends Base { set(a) { this.y = a; } }
+         function run(n) { let s = 0; for (let i = 0; i < n; i++) { const p = new One(all[i & 1], i, -i), q = new One(all[i % 3], i, 0.5), r = new Two(i % 3 ? left : right, i, 7), t = i & 1 ? new Base(i) : new Other(i);
+             s = (s * 3 + p.x + p.y * 2 + q.x - q.y * 3 + r.x * 5 + r.y + t.x - t.y * 7) % 100003; } return s; }",
+    ),
+    // No phi, no call and no store needs the objects `p`, `q`, `t`, `u` and those in the chain: the exit makes them.
+    (
+        "objects that only an exit needs",
+        "class V { x; y; constructor(x, y) { this.x = x; this.y = y; } sub(o) { return new V(this.x - o.x, this.y - o.y); } scale(k) { return new V(this.x * k, this.y * k); } dot(o) { return this.x * o.x + this.y * o.y; } }
+         function Pair(a, b) { this.a = a; this.b = b; }
+         function hit(from, to, r) { const d = from.sub(to), k = d.dot(from), c = d.dot(d) - r.r, t = k * k - c; if (t < 0) return d.x; return d.y + k; }
+         function near(from, to, k) { const a = from.sub(to), b = a.scale(0.5), c = b.sub(from); return a.x * k.k + b.y * c.x - c.y; }
+         function odd(a, b) { const p = new V(a, b), s = p.x * 2; return s + p.y; }
+         function text(a, b, i) { const p = new Pair(a, b), q = new Pair(i, p.b); const s = q.a * 2 + 1; return p.a.length + s + q.b.length; }
+         function run(n) { let s = 0; const all = [new V(1, 2), new V(0.5, 3), new V(-1, 1e9)], r = { r: 2 }, k = { k: 1 };
+           for (let i = 0; i < n; i++) { const a = all[i % 3], b = all[(i + 1) % 3]; s = (s + hit(a, b, r) + near(a, b, k) + odd(i, 0.5) + text('abc', [i], i)) % 1000;
+             if (i % 23 === 22) { r.r = '3'; k.k = { valueOf() { return 2; } }; s += hit(a, b, r) + near(a, b, k) + odd('7', 1) + odd(2, 'z').length + text('x', 'yz', '4').length; r.r = 2; k.k = 1.5; }
+             if (i === 140) { all[0].y = '5'; all[1].x = undefined; } }
+           return s; }",
     ),
     // Calls with a frame in place, calls with more than one function, steps of iterators, stores into contexts.
     (

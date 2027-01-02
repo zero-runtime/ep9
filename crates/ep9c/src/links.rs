@@ -93,6 +93,7 @@ mod word {
     pub const CALL: u32 = 6;
     pub const NEW: u32 = 7;
     pub const PROTOTYPE: u32 = 8;
+    pub const STRING: u32 = 9;
 
     pub const NONE: u32 = u32::MAX;
     /// The shape of the result objects of iterators, if no text reads it (rule L7).
@@ -286,14 +287,20 @@ fn renumber(live: &mut LiveIds, to: &impl Fn(u32) -> u32) {
     };
     live.methods.retain_mut(|m| good(&mut m.holder));
     live.cases.retain_mut(|c| {
-        good(&mut c.shape_id)
+        let string = matches!(
+            c.access,
+            LiveAccess::StringLength | LiveAccess::OfString { .. }
+        );
+        (string || good(&mut c.shape_id))
             && match &mut c.access {
-                LiveAccess::Proto { holder, valid } => good(holder) && good(valid),
+                LiveAccess::Proto { holder, valid } | LiveAccess::OfString { holder, valid } => {
+                    good(holder) && good(valid)
+                }
                 LiveAccess::Missing { valid } => good(valid),
                 LiveAccess::Add { to, valid } => good(to) && valid.as_mut().is_none_or(good),
                 LiveAccess::Global { lexical } => good(lexical),
-                LiveAccess::Own | LiveAccess::Lexical => true,
-                LiveAccess::Accessor { .. } | LiveAccess::StringLength => false,
+                LiveAccess::Own | LiveAccess::Lexical | LiveAccess::StringLength => true,
+                LiveAccess::Accessor { .. } => false,
             }
     });
     live.calls.retain_mut(|c| good(&mut c.callee));
@@ -432,7 +439,11 @@ impl Maker<'_> {
         }
         for (i, case) in facts.cases.iter().enumerate() {
             let (access, place, tag, links) = self.case(at, case)?;
-            let shape_id = links[0]?;
+            // A string has no shape.
+            let shape_id = match case.receiver.kind {
+                ObjectKind::String => 0,
+                _ => links[0]?,
+            };
             let handler = self.source.layout.values.int32(place);
             if is_result(&case.receiver) {
                 out.iter_result = Some(shape_id);
@@ -447,14 +458,17 @@ impl Maker<'_> {
                 handler,
                 access,
             });
-            self.rows.push(Row {
-                function: at.function,
-                slot: at.slot,
-                tag,
-                links,
-                what: None,
-                place: place as u32,
-            });
+            // The length of a string needs no link.
+            if access != LiveAccess::StringLength {
+                self.rows.push(Row {
+                    function: at.function,
+                    slot: at.slot,
+                    tag,
+                    links,
+                    what: None,
+                    place: place as u32,
+                });
+            }
         }
         Some(())
     }
@@ -513,6 +527,21 @@ impl Maker<'_> {
                 let shape = self.link(Link::Shape(s.clone()));
                 (LiveAccess::Own, place, word::OWN, [Some(shape), None, None])
             }
+            Access::StringLength if load && s.kind == ObjectKind::String => {
+                (LiveAccess::StringLength, 0, word::STRING, [None; 3])
+            }
+            Access::ProtoField { depth, place, .. } if load && s.kind == ObjectKind::String => {
+                let place = self.handler(place)?;
+                let holder = self.link(Link::Holder(Chain::of(s), depth));
+                let valid = self.link(Link::Valid(Chain::of(s)));
+                (
+                    LiveAccess::OfString { holder, valid },
+                    place,
+                    word::STRING,
+                    [None, Some(holder), Some(valid)],
+                )
+            }
+            _ if s.kind == ObjectKind::String => return None,
             Access::ProtoField { depth, place, .. } if load => {
                 let place = self.handler(place)?;
                 let shape = self.link(Link::Shape(s.clone()));
@@ -603,11 +632,9 @@ impl Maker<'_> {
             }
         };
         let is = match layout::OPERATIONS.iter().find(|o| o.0 == id) {
-            Some(&(_, "math", name)) => MathFn::ALL
-                .iter()
-                .find(|f| f.0 == name)
-                .map(|f| Callee::Math(f.1)),
+            Some(&(_, "math", name)) => MathFn::named(name).map(Callee::Math),
             Some(&(_, "number", "parseInt")) => Some(Callee::ParseInt),
+            Some(&(_, "string", "charCodeAt")) => Some(Callee::CharCodeAt),
             _ if id == layout::ARRAY_ITERATOR_NEXT => Some(Callee::ArrayNext),
             _ => None,
         };
@@ -655,7 +682,8 @@ impl Maker<'_> {
         };
         let initializer = match init {
             None => None,
-            Some(i) => match self.body(i, deep + 1) {
+            // (It is as deep as its constructor: rule T8 of `leaf.rs`.)
+            Some(i) => match self.body(i, deep) {
                 Some(i) => Some((None, i)),
                 None => return,
             },

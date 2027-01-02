@@ -626,6 +626,8 @@ const VM_FACTS: &[(&str, &str)] = &[
     ("links.rs", "Cx::unit_function_flags"),
     ("opt.rs", "use ep9_vm::Cx;"),
     ("opt.rs", "Cx::unit_function_flags"),
+    ("links.rs", "use ep9_vm::{Cx, layout};"),
+    ("links.rs", "Cx::unit_function_flags"),
 ];
 
 /// Row I9 (07:141; 13:246): `ep9c` never compiles an eval or `Function()` string. (1) In the

@@ -135,6 +135,35 @@ pub fn methods(seed: u64) -> String {
     )
 }
 
+/// The program of `seed` with `new` of classes and functions in loops, objects that come back out of methods,
+/// functions of numbers by a call, and strings in each form. Its arguments are those of a program with objects. Only a
+/// whole engine runs it.
+pub fn news(seed: u64) -> String {
+    let mut random = Random::new(seed ^ 0x2E25);
+    (random.objects, random.leaves, random.news) = (true, true, true);
+    let depth = 1 + random.below(3);
+    let body = random.body(depth, 0);
+    let mut text = format!(
+        "function g() {{ var c = 1; let d = 2; function f(a, b, p, q, o, h, u) {{ var x = 0, y = 1, s = false, t = true, i = 0, j = 0, k = 0, w0 = 'word', v = new V(a, 2), w = new F(1); {body}return x + y * 3 + o.x - b + (s ? 1 : 0) + (t ? 2 : 0) + v.sum(w) + w0 + w0.length + w.x; }} return f; }}"
+    );
+    let base = random.construct(6);
+    let more = random.construct(3);
+    let result = random.part("this", 2);
+    let (x, y) = (random.part("p", 1), random.part("this", 1));
+    text += &format!(
+        " class V {{ constructor(q, r) {{ {base}}} sum(p) {{ return this.x + p.y; }} plus(p, q) {{ return new V({x}, {y}); }} set z(q) {{ id(q); }} }} "
+    );
+    let field = random.pick(&["y = 2.5; ", "x = 1; ", "k = this; ", "z = 'z'; ", ""]);
+    text +=
+        &format!("class Sub extends V {{ {field}constructor(q, r) {{ super(r, q); {more}}} }} ");
+    let plain = random.construct(5);
+    let strict = random.pick(&["", "'use strict'; "]);
+    text += &format!(
+        "function F(q, r) {{ {strict}{plain}}} F.prototype = {{ __proto__: V.prototype, n: 3 }}; var prototype = F.prototype; function h1(p, q) {{ return {result}; }}"
+    );
+    text
+}
+
 /// The program of `seed`. `c` and `d` are in the contexts of the small T0.
 pub fn source(seed: u64) -> String {
     let mut random = Random::new(seed);
@@ -154,6 +183,8 @@ struct Random {
     leaves: bool,
     /// Calls of methods.
     methods: bool,
+    /// New objects, strings, and each function of numbers.
+    news: bool,
 }
 
 impl Random {
@@ -163,6 +194,7 @@ impl Random {
             objects: false,
             leaves: false,
             methods: false,
+            news: false,
         };
         random.below(1);
         random
@@ -254,6 +286,9 @@ impl Random {
             return self.leaf();
         }
         let (l, r) = (self.value(depth - 1), self.value(depth - 1));
+        if self.news && self.below(3) == 0 {
+            return self.new_value(&l, &r);
+        }
         if self.leaves && self.below(3) == 0 {
             return self.call(&l, &r);
         }
@@ -277,10 +312,97 @@ impl Random {
         }
     }
 
+    /// A value with a new object, a string, or a function of numbers.
+    fn new_value(&mut self, l: &str, r: &str) -> String {
+        const ONE: [&str; 24] = [
+            "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "cos", "cosh", "exp",
+            "expm1", "f16round", "hypot", "log", "log10", "log1p", "log2", "sin", "sinh", "tan",
+            "tanh", "floor", "sqrt", "abs",
+        ];
+        let v = self.pick(&["v", "w", "v"]);
+        match self.below(20) {
+            0 | 1 => format!("({v}.x + {l})"),
+            2 => format!("({v}.y - {r})"),
+            3 => format!("{v}.sum(new V({l}, {r}))"),
+            4 => format!("new V({l}, {r}).x"),
+            5 => format!("{v}.plus({v}, {l}).y"),
+            6 => format!("(({l}) ** {r})"),
+            7 => format!("(({l}) ** 2)"),
+            8 => format!("({l} % {r})"),
+            9..=11 => format!("Math.{}({l})", self.pick(&ONE)),
+            12 => format!("Math.{}({l}, {r})", self.pick(&["atan2", "hypot", "pow"])),
+            13..=15 => format!("w0.charCodeAt({l})"),
+            16 => format!("'a\\u20ac'.charCodeAt({l} & 1)"),
+            17 => "w0.length".to_string(),
+            18 => format!("({v}.k + {v}.n)"),
+            _ => format!("(w0 = w0 + {l}).length"),
+        }
+    }
+
+    /// The body of a constructor with up to `most` statements.
+    fn construct(&mut self, most: u32) -> String {
+        let mut out = "this.x = q; this.y = r; ".to_string();
+        if self.below(4) == 0 {
+            out = "this.y = r; this.x = q; ".to_string();
+        }
+        for _ in 0..self.below(most) {
+            let l = self.pick(&[
+                "q", "r", "0", "0.5", "q * 2", "r | 0", "this.x", "null", "gx", "'s'", "q + r",
+            ]);
+            out += &match self.below(16) {
+                0..=6 => format!(
+                    "this.{} = {l}; ",
+                    self.pick(&["k", "m", "n", "x", "e0", "e1", "e2"])
+                ),
+                7 | 8 => format!("if (q < 2) this.k = {l}; "),
+                9 => format!("if (q > 6) return {{ x: {l}, y: 1 }}; "),
+                10 => format!("for (var i = 0; i < 2; i++) this.x = {l}; "),
+                11 => "id(this); ".to_string(),
+                12 => format!("this.z = {l}; "),
+                13 => "if (q > 1e9) throw r; ".to_string(),
+                14 => "if (q === 5) return 7; ".to_string(),
+                _ => format!("this['y'] = {l}; "),
+            };
+        }
+        out
+    }
+
+    /// A statement with a new object or a string, or a change of what new objects are made from.
+    fn new_statement(&mut self) -> String {
+        let (l, v) = (self.value(1), self.pick(&["v", "w", "v"]));
+        match self.below(24) {
+            0..=4 => format!("{v} = new V({l}, {}); ", self.value(1)),
+            5 | 6 => format!("{v} = new F({l}, {}); ", self.leaf()),
+            7 => format!("{v} = new Sub({l}, {}); ", self.leaf()),
+            8 | 9 => format!("{v} = {v}.plus({}, {l}); ", self.pick(&["v", "w"])),
+            10 => format!("{}.next = {v}; ", self.pick(&["o", "u"])),
+            11 | 12 => format!("{v}.{} = {l}; ", self.pick(&["x", "y", "k", "q"])),
+            13 => format!("w0 = w0 + {l}; "),
+            14 => format!("w0 = (w0 + {l} + 'and more text').slice({}, 15); ", self.pick(&["0", "1", "2"])),
+            15 => "w0 += '\\u20ac'; ".to_string(),
+            16..=18 => "for (var n0 = 0; n0 < w0.length && n0 < 20; n0++) x = (x * 31 + w0.charCodeAt(n0)) | 0; ".to_string(),
+            19 => "if (w0.length > 200) w0 = 'short'; ".to_string(),
+            _ => {
+                let change = self.pick(&[
+                    "F.prototype = { __proto__: V.prototype, n: 4 }",
+                    "F.prototype = null",
+                    "String.prototype.charCodeAt = (n) => n",
+                    "Math.cos = Math.sin",
+                    "Object.defineProperty(V.prototype, 'k', { configurable: true, set(n) { id(n); } })",
+                    "V.prototype.n = 9",
+                    "delete v.x",
+                    "Object.freeze(w)",
+                ]);
+                format!("if ({}) {{ {change}; }} ", self.test(1))
+            }
+        }
+    }
+
     /// A call of `Math`, of a function of the script, or a getter.
     fn call(&mut self, l: &str, r: &str) -> String {
-        const ONE: [&str; 9] = [
-            "abs", "ceil", "clz32", "floor", "fround", "round", "sign", "sqrt", "trunc",
+        const ONE: [&str; 11] = [
+            "abs", "ceil", "clz32", "floor", "fround", "round", "sign", "sqrt", "trunc", "sin",
+            "exp",
         ];
         let o = self.pick(&["o", "o", "u", "o", "p"]);
         if self.methods && self.below(3) > 0 {
@@ -295,7 +417,10 @@ impl Random {
         }
         match self.below(16) {
             0..=4 => format!("Math.{}({l})", self.pick(&ONE)),
-            5..=7 => format!("Math.{}({l}, {r})", self.pick(&["min", "max", "imul"])),
+            5..=7 => format!(
+                "Math.{}({l}, {r})",
+                self.pick(&["min", "max", "imul", "pow"])
+            ),
             8 if self.methods => format!("parseInt({l})"),
             8..=10 => format!("h0({o}, {l}, {r})"),
             11 => format!("h1({o}, {l})"),
@@ -405,7 +530,7 @@ impl Random {
             0..=5 => format!("({l} {} {r})", self.pick(&["+", "-", "*", "/", "|", "&"])),
             6 | 7 => format!(
                 "Math.{}({l})",
-                self.pick(&["floor", "sqrt", "abs", "round"])
+                self.pick(&["floor", "sqrt", "abs", "round", "cos"])
             ),
             8 => format!("Math.{}({l}, {r})", self.pick(&["min", "max"])),
             9 => format!("({l} < {r} ? {l} : {r})"),
@@ -439,6 +564,9 @@ impl Random {
 
     /// One statement. `depth`: how many can be around the ones in it. `loops`: the loops around it.
     fn statement(&mut self, depth: u32, loops: u32) -> String {
+        if self.news && self.below(3) == 0 {
+            return self.new_statement();
+        }
         if self.objects && self.below(3) == 0 {
             return self.field_statement();
         }

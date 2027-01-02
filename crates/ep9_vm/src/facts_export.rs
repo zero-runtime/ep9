@@ -52,9 +52,7 @@
 //!   the current shape of the lexical record or of the global object, and not of both; else
 //!   the case gives no binding.
 //! - A case that has no description is left out (the `ep9_facts` rule: a state may have
-//!   fewer cases than the IC had): the string key ([`ic::KEY_STRING`]), a dead key, an object
-//!   kind with no [`ObjectKind`] (generators, arguments, objects with internal slots, module
-//!   namespaces; an arguments object has `ObjectKind::Arguments` since FACT_SCHEMA 2), a
+//!   fewer cases than the IC had): a dead key, a
 //!   prototype handler whose validity cell is invalid (`validity.rs`: it
 //!   misses from now on, and its chain may have changed) or whose holder or target shape is
 //!   dead, and
@@ -735,11 +733,8 @@ impl<'a> Exporter<'a> {
             None => (int_value(v, i)?, None),
         };
         let key = feedback::key(v, i);
-        let shape = if is_cell_bits(key) && shape::is_shape(key) {
-            self.shape_desc(key)
-        } else {
-            None
-        };
+        let known = is_cell_bits(key) && shape::is_shape(key);
+        let shape = known.then(|| self.shape_desc(key));
         Some(LiteralFacts {
             count,
             shape,
@@ -748,8 +743,7 @@ impl<'a> Exporter<'a> {
     }
 
     /// A CloneObject slot (`literal_site.rs`, an IC entry keyed by the source shape): the state
-    /// and one case per live source shape whose `CLONE` handler's result shape is alive and
-    /// both have a description. Two sources with one description but different results are
+    /// and one case per live source shape whose `CLONE` handler's result shape is alive. Two sources with one description but different results are
     /// left out, as at a property site.
     fn clone_site(&mut self, v: u64, i: u32) -> CloneFacts {
         let (state, keys) = self.entry(v, i);
@@ -767,9 +761,8 @@ impl<'a> Exporter<'a> {
             if rd_i32(c, hc::KIND) != hk::CLONE || !is_cell_bits(r) {
                 continue;
             }
-            if let (Some(source), Some(result)) = (self.shape_desc(k), self.shape_desc(r)) {
-                cases.push(CloneCase { source, result });
-            }
+            let (source, result) = (self.shape_desc(k), self.shape_desc(r));
+            cases.push(CloneCase { source, result });
         }
         cases.sort();
         cases.dedup();
@@ -871,10 +864,25 @@ impl<'a> Exporter<'a> {
         h: u64,
         check_chain: bool,
     ) -> Option<PropertyCase> {
-        if k == ic::KEY_STRING || !is_cell_bits(k) || !shape::is_shape(k) {
+        let string = k == ic::KEY_STRING;
+        if !string && (!is_cell_bits(k) || !shape::is_shape(k)) {
             return None;
         }
-        let receiver = self.shape_desc(k)?;
+        let proto = ic::key_proto(self.rt, k);
+        let receiver = if string {
+            let proto = self.proto_ref(proto);
+            self.one_copy(ShapeDesc {
+                proto,
+                kind: ObjectKind::String,
+                elements: None,
+                flags: ShapeFlags::EMPTY,
+                capacity: 0,
+                keys: Vec::new(),
+                fields: Vec::new(),
+            })
+        } else {
+            self.shape_desc(k)
+        };
         let access = if val(h).is_int32() {
             let x = int32_of(h);
             match x & smi::KIND_MASK {
@@ -882,8 +890,9 @@ impl<'a> Exporter<'a> {
                     field: key_index(k, x)?,
                 },
                 smi::ARRAY_LENGTH => Access::ArrayLength,
+                smi::STRING_LENGTH if string => Access::StringLength,
                 smi::SLOW => Access::Generic,
-                // STRING_LENGTH comes only with KEY_STRING; MEGA is not a case handler.
+                // MEGA is not a case handler.
                 _ => return None,
             }
         } else {
@@ -894,25 +903,29 @@ impl<'a> Exporter<'a> {
             let location = rd_i32(c, hc::LOCATION);
             match rd_i32(c, hc::KIND) {
                 hk::PROTO_LOAD if current && r != UNDEFINED => Access::ProtoField {
-                    depth: chain_depth(shape::proto(k), Some(r))?,
+                    depth: chain_depth(proto, Some(r))?,
                     field: key_index(shape::shape_of(r), location)?,
                     place: field_place(location),
                     holds: ic::read_field(r, location).and_then(|f| self.function_ref(units, f)),
                 },
                 hk::MISSING if current => Access::Missing {
-                    depth: chain_depth(shape::proto(k), None)?,
+                    depth: chain_depth(proto, None)?,
                 },
                 hk::ADD if (current || !check_chain) && r != UNDEFINED => Access::AddField {
-                    to: self.shape_desc(r)?,
+                    to: self.shape_desc(r),
                     field: key_index(r, location)?,
                 },
                 // M6-P1 ACCIC: accessor and dictionary-holder cases read as the SLOW case they
                 // replaced (the generic path) until the Getter and Setter facts get a writer.
+                // The key of a string is no shape, and code for a string has no accessor.
+                hk::GETTER | hk::SETTER | hk::PROTO_DICT_LOAD if string => Access::Generic,
                 hk::GETTER | hk::SETTER | hk::PROTO_DICT_LOAD => self.accessor(k, c),
                 _ => return None,
             }
         };
-        Some(PropertyCase { receiver, access })
+        // A slow case of an object that no kind names says nothing (a proxy).
+        let known = receiver.kind != ObjectKind::Other || access != Access::Generic;
+        known.then_some(PropertyCase { receiver, access })
     }
 
     /// The facts of a global slot: the bindings its cases found. `name` is the site's name
@@ -988,20 +1001,24 @@ impl<'a> Exporter<'a> {
         }
     }
 
-    /// The description of the live shape `s`, or `None` if its object kind has no
-    /// [`ObjectKind`]. An equal description made before is given again (interned by content,
+    /// The description of the live shape `s`. An equal description made before is given again (interned by content,
     /// Codex C2-FX1): many sites that name one shape keep one copy of its keys.
-    fn shape_desc(&mut self, s: u64) -> Option<Arc<ShapeDesc>> {
-        let d = self.describe(s)?;
+    fn shape_desc(&mut self, s: u64) -> Arc<ShapeDesc> {
+        let d = self.describe(s);
+        self.one_copy(d)
+    }
+
+    /// The one copy of `d`.
+    fn one_copy(&mut self, d: ShapeDesc) -> Arc<ShapeDesc> {
         if let Some(a) = self.descs.get(&d) {
-            return Some(Arc::clone(a));
+            return Arc::clone(a);
         }
         let a = Arc::new(d);
         self.descs.insert(Arc::clone(&a));
-        Some(a)
+        a
     }
 
-    fn describe(&mut self, s: u64) -> Option<ShapeDesc> {
+    fn describe(&mut self, s: u64) -> ShapeDesc {
         let k = shape::object_kind(s);
         let kind = [
             (kind::OBJECT, ObjectKind::Ordinary),
@@ -1015,7 +1032,8 @@ impl<'a> Exporter<'a> {
         ]
         .into_iter()
         .find_map(|(id, o)| (id.get() == k).then_some(o))
-        .or(kind::is_view_kind(k).then_some(ObjectKind::TypedArray))?;
+        .or(kind::is_view_kind(k).then_some(ObjectKind::TypedArray))
+        .unwrap_or(ObjectKind::Other);
         let fl = shape::flags(s);
         let mut flags = ShapeFlags::EMPTY;
         if fl & shape::flag::EXTENSIBLE != 0 {
@@ -1044,7 +1062,7 @@ impl<'a> Exporter<'a> {
                 })
                 .unzip()
         };
-        Some(ShapeDesc {
+        ShapeDesc {
             proto: self.proto_ref(shape::proto(s)),
             kind,
             // FACT_SCHEMA 2 (M6-PLAN-D8): a hint; a compiled reader guards the shape.
@@ -1053,7 +1071,7 @@ impl<'a> Exporter<'a> {
             capacity: u16::from(shape::capacity(s)),
             keys,
             fields,
-        })
+        }
     }
 
     /// A shape key (an atom or a symbol) by content.

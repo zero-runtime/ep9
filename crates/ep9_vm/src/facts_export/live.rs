@@ -59,7 +59,7 @@ pub const ARRAY_NEXT: TargetIs<'static> = TargetIs::Builtin("vm", "%ArrayIterato
 pub struct LiveRow<'t> {
     /// The feedback slot.
     pub slot: u32,
-    /// The index of the case in the fact; 0 for a global and for the length of a string.
+    /// The index of the case in the fact; 0 for a global.
     pub case: u32,
     /// The ShapeId of the receiver; 0 for a string.
     pub shape_id: u32,
@@ -91,6 +91,8 @@ pub enum LiveAccess<'t> {
     },
     /// The length of a string.
     StringLength,
+    /// A field of `holder`, a prototype of a string, while the cell `valid` says so.
+    OfString { holder: u32, valid: u32 },
     /// A binding of the lexical record.
     Lexical,
     /// A property of the global object, while the lexical record has the shape `lexical`.
@@ -387,32 +389,21 @@ impl<'t> Look<'_, 't> {
         let mut last = None;
         for &k in &keys {
             let raw = ic::find_raw(self.v, i, k)?;
-            let row = if k == ic::KEY_STRING {
-                let length =
-                    val(raw).is_int32() && int32_of(raw) & smi::KIND_MASK == smi::STRING_LENGTH;
-                (length && keys.len() == 1).then_some(LiveRow {
-                    slot: i,
-                    case: 0,
-                    shape_id: 0,
-                    handler: 0,
-                    access: LiveAccess::StringLength,
-                })?
-            } else {
-                // The function of the field is read below, from the field itself.
-                let case = self.ex.case(&[], k, ic::find(self.v, i, k)?, check_chain)?;
-                let access = case.access.with_no_function();
-                let same = |c: &PropertyCase| {
-                    c.receiver == case.receiver && c.access.with_no_function() == access
-                };
-                let case = facts.cases.iter().position(same)? as u32;
-                let (handler, access) = self.access(k, raw, cells)?;
-                LiveRow {
-                    slot: i,
-                    case,
-                    shape_id: cells.shape(self.rt, k),
-                    handler,
-                    access,
-                }
+            // The function of the field is read below, from the field itself.
+            let case = self.ex.case(&[], k, ic::find(self.v, i, k)?, check_chain)?;
+            let access = case.access.with_no_function();
+            let same = |c: &PropertyCase| {
+                c.receiver == case.receiver && c.access.with_no_function() == access
+            };
+            let case = facts.cases.iter().position(same)? as u32;
+            let (handler, access) = self.access(k, raw, cells)?;
+            let string = k == ic::KEY_STRING;
+            let row = LiveRow {
+                slot: i,
+                case,
+                shape_id: if string { 0 } else { cells.shape(self.rt, k) },
+                handler,
+                access,
             };
             out.push(row);
             last = Some(row);
@@ -425,6 +416,9 @@ impl<'t> Look<'_, 't> {
     fn access(&mut self, k: u64, raw: u64, cells: &mut LiveCells) -> Option<(u64, LiveAccess<'t>)> {
         if val(raw).is_int32() {
             let kind = int32_of(raw) & smi::KIND_MASK;
+            if kind == smi::STRING_LENGTH {
+                return Some((0, LiveAccess::StringLength));
+            }
             let field = matches!(kind, smi::FIELD_IN_OBJECT | smi::FIELD_OUT_OF_LINE)
                 || smi::is_checked(kind);
             return field.then_some((raw, LiveAccess::Own));
@@ -433,6 +427,14 @@ impl<'t> Look<'_, 't> {
         let (valid, r, location) = (rd(c, hc::CELL), rd(c, hc::REF), rd_i32(c, hc::LOCATION));
         let place = int32_bits(location);
         Some(match rd_i32(c, hc::KIND) {
+            hk::PROTO_LOAD if k == ic::KEY_STRING => (
+                place,
+                LiveAccess::OfString {
+                    holder: cells.add(r),
+                    valid: cells.add(valid),
+                },
+            ),
+            _ if k == ic::KEY_STRING => return None,
             hk::PROTO_LOAD => (
                 place,
                 LiveAccess::Proto {

@@ -126,7 +126,6 @@ fn visit(g: &Graph, memo: &mut Memo, n: NodeId) -> Option<NodeId> {
                 .into_iter()
                 .flat_map(|s| s.regs.iter().map(|&(_, v)| g.js(v)))
                 .collect();
-            // The result of a guard of a constant is no constant node, so it needs a home too.
             memo.call(|v| g.const_node(v) || homes.contains(&g.js(v)));
             return None;
         }

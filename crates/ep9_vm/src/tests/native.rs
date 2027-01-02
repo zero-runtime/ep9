@@ -4371,7 +4371,9 @@ mod placement_b {
                 counter: 0,
                 feedback: None,
                 reason: crate::deopt::ExitReason::Unknown,
+                inline: vec![],
                 values,
+                objects: vec![],
             }],
         };
         for &d in Dispatch::ALL {
@@ -4537,6 +4539,8 @@ mod placement_b {
                 counter: 0,
                 feedback: None,
                 reason: crate::deopt::ExitReason::Unknown,
+                inline: vec![],
+                objects: vec![],
                 values: vec![
                     ExitValue {
                         target: Target::Reg(Register::local(4)),

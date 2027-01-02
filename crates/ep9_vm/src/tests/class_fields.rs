@@ -14,7 +14,7 @@ use crate::frame::UNDEFINED;
 use crate::isolate::Isolate;
 use crate::object::{self, attr};
 use crate::runtime::{Atom, val};
-use crate::{Dispatch, Value, atoms, property, props, symbol};
+use crate::{Dispatch, IsolateConfig, Value, atoms, property, props, symbol};
 
 /// The test functions, in function id order (id 0 is the script that makes them globals,
 /// except the inner functions `anonFn` and `namedFn`, which follow their parents: function ids
@@ -494,20 +494,29 @@ fn class_fields_initializer_is_stored_hidden_and_run_own_only() {
     });
 }
 
-/// FIRST-FIELDS (`construct_ic.rs`): after the first run of the initializer the object of a base class
-/// comes with its constant fields, and the initializer runs no more, until a GC empties the table.
+/// FIRST-FIELDS (`construct_ic.rs`): after the first run of the initializer with inline caches the object of a
+/// base class comes with its constant fields, and the initializer runs no more, until a GC empties the table.
 #[test]
 fn constant_fields_come_with_the_object() {
-    for &d in Dispatch::ALL {
+    let all = Dispatch::ALL.iter().flat_map(|&d| [(d, 0), (d, 3)]);
+    for (d, threshold) in all {
         on_big_stack(move || {
-            let mut iso = isolate(config(d, false));
+            let mut iso = isolate(IsolateConfig {
+                feedback_threshold: threshold,
+                ..config(d, false)
+            });
             iso.with_cx_checkpoint(|cx| cx.run_script(make(), "class_fields.js").map(|_| ()))
                 .unwrap();
             let iso = &mut iso;
             let global = |iso: &Isolate, name: &str| iso.global_raw(name).unwrap();
             let (a, b, init) = (global(iso, "A"), global(iso, "B"), global(iso, "init"));
             ok(iso, "setInit", &[a, init]);
-            let runs = || object::function_info(init.to_bits()).invocations.get();
+            // The next object of `new.target` has the fields of A at once.
+            let kept = |iso: &Isolate, new_target: Value| {
+                let t = &iso.rt.first_shapes;
+                let e = t.get(&iso.rt, new_target.to_bits());
+                e.is_some_and(|e| e.has_fields())
+            };
             let construct = |iso: &mut Isolate, callee: Value, new_target: Value| {
                 let mut cx = crate::abi::Cx::new(&mut iso.cx);
                 let local =
@@ -516,15 +525,17 @@ fn constant_fields_come_with_the_object() {
                 let o = o.unwrap().bits();
                 (own_keys(iso, val(o)).join(","), crate::shape::shape_of(o))
             };
-            let before = runs();
             let first = construct(iso, a, a);
-            assert_eq!((first.0.as_str(), runs()), ("x", before + 1));
+            assert_eq!(first.0.as_str(), "x");
             // The capacity of the object is the count of the fields (`slack::fields_capacity`).
             assert_eq!(crate::shape::field_layout(first.1).0, 1);
-            for _ in 0..3 {
+            for run in 2..6 {
+                let warm = object::function_info(init.to_bits());
+                let warm = crate::feedback::vector(warm).is_some();
+                assert_eq!(warm, run > threshold, "{d:?}, {threshold}: run {run}");
+                assert_eq!(kept(iso, a), warm, "{d:?}, {threshold}: run {run}");
                 assert_eq!(construct(iso, a, a), first);
             }
-            assert_eq!(runs(), before + 1, "{d:?}: the initializer ran again");
             // The fields are those of A: an object of B has none of them, but `A` with the
             // new.target B gives them.
             let empty = construct(iso, b, b);
@@ -535,11 +546,11 @@ fn constant_fields_come_with_the_object() {
                 assert_eq!(construct(iso, a, b).0, "x");
                 assert_eq!(construct(iso, b, b).0, "");
             }
-            assert_eq!(runs(), before + 2);
+            assert!(kept(iso, a) && kept(iso, b));
             iso.collect_garbage();
             assert!(iso.rt.first_shapes.get(&iso.rt, a.to_bits()).is_none());
             assert_eq!(construct(iso, a, a).0, "x");
-            assert_eq!(runs(), before + 3);
+            assert!(kept(iso, a));
             iso.verify_heap().unwrap();
         });
     }

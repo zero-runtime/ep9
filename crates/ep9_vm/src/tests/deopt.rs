@@ -10,8 +10,8 @@ use ep9_value::Value;
 
 use crate::deopt::{
     CodeMeta, DUMP_REGS, ExitClass, ExitReason, ExitState, ExitValue, FrameRecord, FrameShape,
-    InlineFrame, Loc, Record, RecordTag, Repr, Resume, SideTable, Table, Target, form, rebuild,
-    swap_returns, walk_records,
+    InlineFrame, Loc, MOST_FIELDS, NewObject, Pending, Record, RecordTag, Repr, Resume, ShapeAt,
+    SideTable, Table, Target, form, rebuild, swap_returns, walk_records,
 };
 use crate::frame::{HEADER, int32_bits, slot};
 
@@ -30,6 +30,7 @@ fn exit(pc: u32, bytecode: u32, counter: u32, values: Vec<ExitValue>) -> Record 
         reason: ExitReason::Unknown,
         inline: Vec::new(),
         values,
+        objects: Vec::new(),
     }
 }
 
@@ -221,6 +222,7 @@ fn an_exit_makes_the_inline_frames() {
         bytecode: 33,
         acc: int32_bits(8),
         frames: vec![(first, one), (second, two)],
+        objects: vec![],
     };
     assert_eq!(r, Ok(want));
     for (i, &got) in mem.iter().enumerate() {
@@ -285,6 +287,117 @@ fn an_exit_makes_the_inline_frames() {
     }
 }
 
+/// A record with new objects: its form, what the rebuild gives for each of them, and what the reader refuses.
+#[test]
+fn the_new_objects_of_a_record() {
+    let at = |s: u32| Target::Reg(Register::local(s));
+    let object = |shape, fields: Vec<(u32, Repr, Loc)>| NewObject { shape, fields };
+    let fields = [
+        crate::layout::OBJECT_FIELDS,
+        crate::layout::OBJECT_FIELDS + 8,
+    ];
+    let record = Record {
+        objects: vec![
+            object(
+                ShapeAt::Id(0x30080),
+                vec![
+                    (fields[0], Repr::Int32, Loc::Reg(5)),
+                    (fields[1], Repr::Float64, Loc::Stack(8)),
+                ],
+            ),
+            object(
+                ShapeAt::Link(9),
+                vec![(fields[0], Repr::Tagged, Loc::Frame(0))],
+            ),
+        ],
+        ..exit(
+            8,
+            33,
+            0,
+            vec![
+                value(at(0), Repr::Int32, Loc::Reg(6)),
+                value(at(1), Repr::Tagged, Loc::Object(0)),
+                value(at(2), Repr::Tagged, Loc::Object(1)),
+                value(Target::Acc, Repr::Tagged, Loc::Object(0)),
+            ],
+        )
+    };
+    let table = |record: &Record| Table {
+        consts: vec![],
+        records: vec![record.clone()],
+    };
+    let good = table(&record);
+    assert_eq!(good.encode()[2], form::RECORD_OBJECTS);
+    assert_eq!(Table::decode(&good.encode()), Ok(good.clone()));
+
+    let regs: [u64; 31] = core::array::from_fn(|i| i as u64);
+    let stack = [0u64, 2.5f64.to_bits()];
+    let state = ExitState {
+        regs: &regs,
+        native_fp: stack.as_ptr().cast(),
+    };
+    let shape = FrameShape {
+        registers: 3,
+        params: 0,
+    };
+    let old = |i: usize| int32_bits(1000 + i as i32);
+    let mut mem: Vec<u64> = (0..32).map(old).collect();
+    let fp = mem.as_mut_ptr().wrapping_add(16);
+    // SAFETY: `fp` is the fp of a frame of 3 registers in `mem`, and the record reads word 1 of `stack`.
+    let r = unsafe { rebuild(&good, &good.records[0], &state, fp, shape) };
+    let want = Resume {
+        bytecode: 33,
+        acc: Value::UNDEFINED.to_bits(),
+        frames: vec![],
+        objects: vec![
+            Pending {
+                shape: ShapeAt::Id(0x30080),
+                fields: vec![
+                    (fields[0], int32_bits(5)),
+                    (fields[1], Value::number(2.5).to_bits()),
+                ],
+                to: vec![Some(1), None],
+            },
+            // The value of the slot before the exit, not the one that it gets.
+            Pending {
+                shape: ShapeAt::Link(9),
+                fields: vec![(fields[0], old(16))],
+                to: vec![Some(2)],
+            },
+        ],
+    };
+    assert_eq!(r, Ok(want));
+    let undefined = Value::UNDEFINED.to_bits();
+    assert_eq!(mem[16..19], [int32_bits(6), undefined, undefined]);
+
+    let refused = |change: &dyn Fn(&mut Record), why: &str| {
+        let mut bad = record.clone();
+        change(&mut bad);
+        let e = Table::decode(&table(&bad).encode()).unwrap_err();
+        assert!(e.contains(why), "{why}: {e}");
+    };
+    refused(&|r| r.values[1].loc = Loc::Object(2), "new object 2 of 2");
+    refused(&|r| r.values[1].repr = Repr::Int32, "new object 0 of 2");
+    refused(&|r| r.values.truncate(2), "nothing has the new object 1");
+    refused(&|r| r.objects[0].fields[1].0 = fields[0], "a field at");
+    refused(&|r| r.objects[0].fields[1].0 += 4, "a field at");
+    refused(&|r| r.objects[0].fields[1].0 = 8, "a field at");
+    refused(&|r| r.objects[0].fields[1].2 = Loc::Object(1), "a field at");
+    let many = (0..=MOST_FIELDS).map(|i| (fields[0] + 8 * i, Repr::Int32, Loc::Reg(1)));
+    let many: Vec<_> = many.collect();
+    refused(
+        &|r| r.objects[0].fields.clone_from(&many),
+        "fields of new objects",
+    );
+    let one = object(ShapeAt::Id(1), vec![]);
+    refused(&|r| r.objects = vec![one.clone(); 17], "17 new objects");
+    // An exit with no object has the tag 0.
+    let mut none = table(&exit(8, 33, 0, vec![])).encode();
+    none[2] = form::RECORD_OBJECTS;
+    none.push(0);
+    assert!(Table::decode(&none).unwrap_err().contains("0 new objects"));
+}
+
 /// The H29 lists, filled to their last legal value: each built value decodes to its own name
 /// (a swap or a reuse fails), and the top of each field is refused: record tag 15, exit class
 /// 15, location tag 15, repr 7, reason `u32::MAX` (the reader's width). The next free value
@@ -292,9 +405,10 @@ fn an_exit_makes_the_inline_frames() {
 #[test]
 fn the_lists_refuse_the_top_value_of_each_field() {
     let decode = |b: &[u8]| Table::decode(b).map(|t| t.records[0].clone());
-    // Record tags (bits 0-3): 0 exit, 1 poll, 2 call.
+    // Record tags (bits 0-3): 0 exit, 1 poll, 2 call, 3 exit with new objects (`the_new_objects_of_a_record`).
     let tags = [RecordTag::Exit, RecordTag::Poll, RecordTag::Call];
-    assert_eq!(usize::from(form::RECORD_TAGS), tags.len());
+    assert_eq!(form::RECORD_OBJECTS, 3);
+    assert_eq!(usize::from(form::RECORD_TAGS), tags.len() + 1);
     for (tag, want) in (0u8..).zip(tags) {
         let r = decode(&one_record(tag, &[0], 0, &[]))
             .unwrap_or_else(|e| panic!("record tag {tag}: {e}"));
@@ -349,14 +463,25 @@ fn the_lists_refuse_the_top_value_of_each_field() {
     assert!(e.contains("9 inline frames"), "{e}");
     // Location tags (bits 0-3): 0 reg, 1 stack, 2 const-index, 3 VM frame slot (payload 0 is
     // legal for each but const-index, which needs a const: the table below has none, so it is
-    // refused for its index, not its tag).
-    let locs = [Loc::Reg(0), Loc::Stack(0), Loc::Const(0), Loc::Frame(0)];
+    // refused for its index, not its tag), 4 new object (this record has none: refused for the same reason).
+    let locs = [
+        Loc::Reg(0),
+        Loc::Stack(0),
+        Loc::Const(0),
+        Loc::Frame(0),
+        Loc::Object(0),
+    ];
     assert_eq!(usize::from(form::LOC_TAGS), locs.len());
     for (loc, want) in (0u8..).zip(locs) {
         let r = decode(&one_record(0, &[0], 0, &[&acc_value(loc, 0)]));
         if loc == form::LOC_CONST {
             let e = r.unwrap_err();
             assert!(e.contains("const 0 of 0"), "{e}");
+            continue;
+        }
+        if loc == form::LOC_OBJECT {
+            let e = r.unwrap_err();
+            assert!(e.contains("new object 0 of 0"), "{e}");
             continue;
         }
         let r = r.unwrap_or_else(|e| panic!("location tag {loc}: {e}"));
@@ -517,6 +642,7 @@ fn the_rebuild_writes_the_frame_and_the_accumulator() {
             bytecode: 33,
             acc: Value::TRUE.to_bits(),
             frames: Vec::new(),
+            objects: Vec::new(),
         })
     );
     let got: Vec<u64> = (0..6).map(|i| word(&mem, fp, i)).collect();
@@ -760,6 +886,7 @@ fn a_call_record_resumes_after_the_call_with_its_result() {
             bytecode: 27,
             acc: Value::int32(77).to_bits(),
             frames: Vec::new(),
+            objects: Vec::new(),
         }
     );
     assert_eq!(word(&mem, fp, 0), int32_bits(5));

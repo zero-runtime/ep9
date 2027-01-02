@@ -56,11 +56,11 @@ use ep9_facts::{FactSource, FunctionRef, ShapeDesc};
 
 use range::Range;
 
-pub use frame::{FrameState, JsValue};
+pub use frame::{FrameState, JsValue, Sunk};
 pub use keep::{Checked, Known};
 pub use op::{
-    Cond, FieldAt, FloatFn, FloatOp, FrameWord, Int32Op, Mem, Op, OpText, RealmCell, RegRange,
-    Safepoint, StepEntry, Stores, Takes,
+    Cond, FieldAt, FloatCall, FloatFn, FloatOp, FrameWord, Int32Op, Mem, Op, OpText, RealmCell,
+    RegRange, Safepoint, StepEntry, Stores, Takes,
 };
 pub use ty::{Repr, Trust, Ty};
 pub use verify::Rule;

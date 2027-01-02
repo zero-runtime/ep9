@@ -1280,7 +1280,7 @@ const _: () = {
 /// in the same VM frame; the code stays installed (SCP:128). If the side table refuses (no
 /// metadata, no record at `pc`, a value the frame cannot take), the process ends: [`fatal_deopt`]
 /// (M5-P1-ORCH-12, H23: an engine invariant broke, so no JS code may catch it, in any mode
-/// that runs native code: jitless unit code deopts too; MC-w20-1). No GC point (H29-Q7).
+/// that runs native code: jitless unit code deopts too; MC-w20-1). GC point if the record has new objects (H29-Q7).
 ///
 /// # Safety
 /// As [`rt_deopt`].
@@ -1387,17 +1387,80 @@ unsafe fn deopt_from(
             // frame.
             let at = fi.code.wrapping_add(resume.bytecode as usize);
             rt.enter(fp, at);
+            let acc = match resume.objects.is_empty() {
+                true => resume.acc,
+                // SAFETY: the frames are whole, and `f` is the one of the code.
+                false => match unsafe { make_objects(cx, f, &resume) } {
+                    Ok(acc) => acc,
+                    Err(e) => fatal_deopt(pc, &e),
+                },
+            };
             cx.out_fp = fp;
             cx.out_pc = at;
-            resume.acc
+            acc
         }
         Err(e) => fatal_deopt(pc, &e),
     }
 }
 
+/// Makes the objects of `resume` and writes them to their slots, which are in words from the frame `f` of the
+/// code. It gives the accumulator. GC point: the values of the fields and the accumulator are in no frame yet, so
+/// they stay in an array of this native frame, which the collector scans.
+///
+/// # Safety
+/// `f` is a live frame, `deopt::rebuild` gave `resume` for it, and all frames up to the top one are whole.
+unsafe fn make_objects(
+    cx: &mut Cx,
+    f: FrameRef,
+    resume: &crate::deopt::Resume,
+) -> Result<u64, String> {
+    use crate::deopt::{MOST_FIELDS, ShapeAt};
+    let rt = cx.rt();
+    let mut held = [Value::UNDEFINED.to_bits(); MOST_FIELDS as usize + 1];
+    held[0] = resume.acc;
+    let fields = resume.objects.iter().flat_map(|o| &o.fields);
+    for (slot, &(_, bits)) in held[1..].iter_mut().zip(fields) {
+        *slot = bits;
+    }
+    let mut next = 1;
+    for o in &resume.objects {
+        let shape = match o.shape {
+            // SAFETY: the code keeps the shape of this id alive.
+            ShapeAt::Id(id) => unsafe { rt.heap.shape_cell(ep9_value::ShapeId::new(id)) }
+                .to_value()
+                .to_bits(),
+            ShapeAt::Link(at) => crate::feedback::value_at(f.info(), at)
+                .filter(|&v| crate::deopt::is_cell_bits(v) && crate::shape::is_shape(v))
+                .ok_or("a new object has no shape")?,
+        };
+        let size = crate::shape::field_layout(shape).0 as u32 * 8 + layout::OBJECT_FIELDS;
+        if o.fields.iter().any(|&(at, _)| at >= size) {
+            return Err("a field of a new object is outside of it".into());
+        }
+        let new = crate::construct_ic::new_of(rt, shape);
+        for &(at, _) in &o.fields {
+            // The first value of a field of a new object needs no barrier: no GC point since it is there.
+            crate::object::init(
+                object::cell(new),
+                at as usize,
+                core::hint::black_box(&held)[next],
+            );
+            next += 1;
+        }
+        for &to in &o.to {
+            match to {
+                // SAFETY: a slot of the live frames (`deopt::rebuild`).
+                Some(s) => unsafe { *f.0.offset(s) = new },
+                None => held[0] = new,
+            }
+        }
+    }
+    Ok(held[0])
+}
+
 native_fns! {
-    /// [`RuntimeTableTail::deopt_code`](crate::layout::RuntimeTableTail::deopt_code): the exit of T2 code. No
-    /// GC point, and no JS runs.
+    /// [`RuntimeTableTail::deopt_code`](crate::layout::RuntimeTableTail::deopt_code): the exit of T2 code. A GC
+    /// point if the record has new objects; no JS runs.
     ///
     /// # Safety
     /// As [`rt_deopt`]; `dump` has 32 words, and word 31 is the address of the first byte of the code that
@@ -1436,6 +1499,68 @@ native_fns! {
         // SAFETY: caller contract: a live shape has this id.
         let shape = unsafe { rt.heap.shape_cell(ep9_value::ShapeId::new(shape as u32)) };
         crate::construct_ic::new_of(rt, shape.to_value().to_bits())
+    }
+}
+
+native_fns! {
+    /// [`RuntimeTableTail::code_unit`](crate::layout::RuntimeTableTail::code_unit). GC point.
+    ///
+    /// # Safety
+    /// As [`rt_poll`]; `text` is a string and the low half of `index` an int32 that is not negative and below its
+    /// length.
+    unsafe fn rt_code_unit(cx: *mut NativeCx, fp: *mut u64, off: u32, text: u64, index: u64) -> u64 {
+        // SAFETY: caller contract.
+        let (cx, _) = unsafe { enter(cx, fp, off) };
+        let flat = crate::string::flatten(cx, text);
+        let index = index as u32 as usize;
+        crate::string::with_text(flat, |t| match t {
+            crate::string::JsStr::Latin1(b) => u64::from(b[index]),
+            crate::string::JsStr::Utf16(u) => u64::from(u[index]),
+        })
+    }
+}
+
+/// The function `f` of the numbers `x` and `y`: what the builtin of the module `math` with this number computes for
+/// two numbers, or `%`.
+fn math_of(f: u32, x: f64, y: f64) -> f64 {
+    let one: fn(f64) -> f64 = match f {
+        6 => return ep9_math::pow_js(x, y),
+        22 => return ep9_math::atan2(x, y),
+        27 => return ep9_math::hypot2_js(x, y),
+        layout::MATH_MOD => return ep9_math::fmod(x, y),
+        12 => ep9_math::exp,
+        14 => ep9_math::log,
+        16 => ep9_math::acos,
+        17 => ep9_math::acosh,
+        18 => ep9_math::asin,
+        19 => ep9_math::asinh,
+        20 => ep9_math::atan,
+        21 => ep9_math::atanh,
+        23 => ep9_math::cbrt,
+        24 => ep9_math::cos,
+        25 => ep9_math::cosh,
+        26 => ep9_math::expm1,
+        28 => ep9_math::log1p,
+        29 => ep9_math::log10,
+        30 => ep9_math::log2,
+        31 => ep9_math::sin,
+        32 => ep9_math::sinh,
+        33 => ep9_math::tan,
+        34 => ep9_math::tanh,
+        35 => ep9_math::f16round,
+        _ => unreachable!("no function of numbers"),
+    };
+    one(x)
+}
+
+native_fns! {
+    /// [`RuntimeTableTail::math`](crate::layout::RuntimeTableTail::math).
+    ///
+    /// # Safety
+    /// None: it reads neither the isolate nor the frame.
+    unsafe fn rt_math(_cx: *mut NativeCx, _fp: *mut u64, f: u32, x: u64, y: u64) -> u64 {
+        let v = math_of(f, f64::from_bits(x), f64::from_bits(y));
+        (if v.is_nan() { f64::NAN } else { v }).to_bits()
     }
 }
 
@@ -2179,11 +2304,13 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     access_site: crate::t1_call::access_site,
     deopt_code: rt_deopt_code,
     new_object: rt_new_object,
+    math: rt_math,
+    code_unit: rt_code_unit,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
 #[cfg(feature = "spike-native")]
-const TAIL_ENTRIES: [(&str, usize, &str); 21] = [
+const TAIL_ENTRIES: [(&str, usize, &str); 23] = [
     ("step1", layout::RT_STEP1, "RtFn1"),
     ("run_t0", layout::RT_RUN_T0, "RtFn1"),
     ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
@@ -2205,6 +2332,8 @@ const TAIL_ENTRIES: [(&str, usize, &str); 21] = [
     ("access_site", layout::RT_ACCESS_SITE, "RtSite"),
     ("deopt_code", layout::RT_DEOPT_CODE, "RtFn2"),
     ("new_object", layout::RT_NEW_OBJECT, "RtFn1"),
+    ("math", layout::RT_MATH, "RtFn2"),
+    ("code_unit", layout::RT_CODE_UNIT, "RtFn2"),
 ];
 
 /// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].

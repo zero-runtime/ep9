@@ -91,6 +91,8 @@ pub const LAYOUT: OptLayout = OptLayout {
         call_site: 0,
         construct_site: 0,
         new_object: 34,
+        math: 35,
+        code_unit: 36,
     },
     values: ValueBits {
         undefined: 0x0a,
@@ -127,6 +129,11 @@ pub const LAYOUT: OptLayout = OptLayout {
         iterator_next: 32,
         iterator_gives: 40,
         string_length: 8,
+        string_wide: 2,
+        string_slice: 4,
+        string_linked: 4,
+        string_first: 16,
+        string_data: 16,
         bigint: 6,
         // Not the offset of a string here, so that the code of one can not pass for that of the other.
         bigint_length: 12,

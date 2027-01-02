@@ -2,7 +2,7 @@
 //! value".
 //!
 //! ```text
-//!  FrameState { bc, acc, regs, inline }
+//!  FrameState { bc, acc, regs, inline, objects }
 //!     guard fails     -> T0 goes on at `bc` with these registers and this accumulator
 //!     safepoint       -> the sync writes these registers to their slots before the table call
 //! ```
@@ -14,6 +14,7 @@
 //! | F3 | A value of a state has a form that boxes with no allocation ([`Repr::is_js`]) and is no [`Op::DoubleElements`] |
 //! | F4 | The state of a hot safepoint is also what a throw needs: the handler of this frame runs in T0 with the slots |
 //! | F6 | In a body with a frame ([`Inline`](super::Inline)) `bc` and `acc` are those of the innermost function. `regs` has the registers of every frame, each under the name that it has as a local of the outermost one ([`Inline::name`](super::Inline::name)), and the function of each inline frame |
+//! | F7 | `objects` are the new objects that exist only in T0 after an exit: nothing in the graph reads one, so the code does not make it ([`crate::pass::sink`]). A register that holds one is in `to` of the object and not in `regs`. Only the state of a guard has one, and of a cold safepoint at which no one reads the frame |
 //! | F5 | A state may name a node or any node with the same [`JsValue`]. A pass may change one for the other |
 
 use ep9_bytecode::Register;
@@ -31,6 +32,21 @@ pub struct FrameState {
     pub regs: Vec<(Register, NodeId)>,
     /// The innermost inline frame, an index of [`Graph::inlines`]; `None`: the frame of the function itself.
     pub inline: Option<u32>,
+    /// The new objects that an exit makes (rule F7).
+    pub objects: Vec<Sunk>,
+}
+
+/// A new object that only states name (rule F7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sunk {
+    /// Its shape, as in [`Op::NewObject`].
+    pub shape: u32,
+    /// The fields that it has room for.
+    pub capacity: u16,
+    /// The registers that hold it; `None` is the accumulator.
+    pub to: Vec<Option<Register>>,
+    /// The byte offset and the value of each field.
+    pub fields: Vec<(u32, NodeId)>,
 }
 
 /// The place of a register in a state: the receiver, the parameters, the locals.
@@ -51,6 +67,7 @@ impl FrameState {
             acc,
             regs,
             inline: None,
+            objects: Vec::new(),
         }
     }
 
@@ -62,9 +79,16 @@ impl FrameState {
             .map(|i| self.regs[i].1)
     }
 
-    /// Every value of the state.
+    /// Every value of the state: the registers, the accumulator, the fields of the objects.
     pub fn values(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.regs.iter().map(|&(_, v)| v).chain(self.acc)
+        let fields = self.objects.iter().flat_map(|o| &o.fields);
+        let regs = self.regs.iter().map(|&(_, v)| v);
+        regs.chain(self.acc).chain(fields.map(|&(_, v)| v))
+    }
+
+    /// The place of the accumulator in [`FrameState::values`].
+    pub fn acc_place(&self) -> Option<usize> {
+        self.acc.map(|_| self.regs.len())
     }
 }
 
