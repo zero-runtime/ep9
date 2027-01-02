@@ -138,13 +138,15 @@ fn a_start_that_used_credit_of_the_refits_gives_no_image() {
     assert!(e.contains("credit"), "{e}");
 }
 
-/// The state that an image does not hold: each word of the Rust memory of an isolate that changes between
-/// `Isolate::runtime_of` and the end of the start holds the same in an isolate from an image and in one from
-/// the bootstrap, or it is another one in each isolate (a seed, an address of the system). So this fails when
-/// the start writes a new state into a type that `check_state` (write.rs) already lists, and the loader does
-/// not make it. (Only the changed words: a value that was moved can hold old bytes of the stack in its padding.)
-#[test]
-fn the_state_outside_of_the_cells_is_that_of_the_bootstrap() {
+const CACHES: &[&str] = &[
+    "stub_cache",
+    "shape_cache",
+    "for_in_cache",
+    "lookup_cache",
+    "first_shapes",
+];
+
+fn runtime_fields() -> Vec<Field> {
     // For the names in the message; a field that is not here is a place in `Runtime`.
     macro_rules! fields {
         ($($f:ident)*) => {
@@ -157,21 +159,25 @@ fn the_state_outside_of_the_cells_is_that_of_the_bootstrap() {
             }),*]
         };
     }
-    let fields: Vec<Field> = fields!(
+    fields!(
         heap shared units infos construct_stub registry terminating templates shapes atoms symbols builtins jobs
         host_classes host_tables host_functions stub_cache shape_cache for_in_cache lookup_cache kept_objects regexp_programs
         exec deopt fuses call_window_jitter look_soon buffers tier_state first_shapes site_texts look stack_api host_roots handles debug
     )
-    .into();
+    .into()
+}
+
+/// The state that an image does not hold: each word of the Rust memory of an isolate that changes between
+/// `Isolate::runtime_of` and the end of the start holds the same in an isolate from an image and in one from
+/// the bootstrap, or it is another one in each isolate (a seed, an address of the system). So this fails when
+/// the start writes a new state into a type that `check_state` (write.rs) already lists, and the loader does
+/// not make it. (Only the changed words: a value that was moved can hold old bytes of the stack in its padding.)
+#[test]
+fn the_state_outside_of_the_cells_is_that_of_the_bootstrap() {
+    let fields = runtime_fields();
     // `words_of` leaves out the heap: it has its own tests (ep9_heap `tests/image.rs`), and `alloc_state`
     // refuses all but a simple one. (`ShapeCache::is_new` names the parts of that cache.)
-    let caches = [
-        "stub_cache",
-        "shape_cache",
-        "for_in_cache",
-        "lookup_cache",
-        "first_shapes",
-    ];
+    let caches = CACHES;
 
     // `far` changes the dispatch table on aarch64 (`t1_call::way_in`): for both ways to start.
     // SAFETY: no machine code runs in these isolates, so nothing jumps there.
@@ -187,14 +193,14 @@ fn the_state_outside_of_the_cells_is_that_of_the_bootstrap() {
         let config = IsolateConfig::default();
         let mut live = Live::new();
         let rt = record(&mut live, || Isolate::runtime_of(&config, exec).unwrap());
-        let before = words_of(&rt, None, &live, &fields, &caches);
+        let before = words_of(&rt, None, &live, &fields, caches);
         fill_stack(byte);
         let iso = record(&mut live, || {
             let iso = Isolate::start(rt, config, exec, snapshot).unwrap();
             atoms::place_by_address(&iso.rt);
             iso
         });
-        let after = words_of(&iso.rt, Some(&iso.cx), &live, &fields, &caches);
+        let after = words_of(&iso.rt, Some(&iso.cx), &live, &fields, caches);
         (iso, before, after)
     };
     type Words = BTreeMap<String, rust_memory::Word>;
@@ -250,4 +256,47 @@ fn the_state_outside_of_the_cells_is_that_of_the_bootstrap() {
             .collect();
         assert!(differ.is_empty(), "{:#?}", &differ[..differ.len().min(40)]);
     }
+}
+
+/// Passing `Some(&cx)` to `words_of` must not rename any allocation reachable from `Runtime`
+/// (such as `shared.roots`, which `Cx` also reaches directly at `CX_ROOTS`).
+#[test]
+fn cx_does_not_rename_runtime_allocations() {
+    let fields = runtime_fields();
+    let config = IsolateConfig::default();
+    let exec = crate::ExecOptions::default();
+    let mut live = Live::new();
+    let iso = record(&mut live, || {
+        let rt = Isolate::runtime_of(&config, exec).unwrap();
+        Isolate::start(rt, config, exec, None).unwrap()
+    });
+    let without_cx = words_of(&iso.rt, None, &live, &fields, CACHES);
+    let with_cx = words_of(&iso.rt, Some(&iso.cx), &live, &fields, CACHES);
+    for (place, word) in &without_cx {
+        assert_eq!(
+            with_cx.get(place),
+            Some(word),
+            "passing Cx changed or renamed Runtime-reachable word {place}"
+        );
+    }
+    let roots_place = format!("Cx>+{:#x}", crate::layout::CX_ROOTS);
+    let Some(rust_memory::Word::Rust(roots_name, _)) = with_cx.get(&roots_place) else {
+        panic!(
+            "expected {roots_place} to reference shared.roots, got {:?}",
+            with_cx.get(&roots_place)
+        );
+    };
+    assert!(
+        !roots_name.starts_with("Cx>"),
+        "shared.roots should keep its Runtime-rooted canonical name, got {roots_name}"
+    );
+    let roots_prefix = format!("{roots_name}>+");
+    assert!(without_cx.keys().any(|k| k.starts_with(&roots_prefix)));
+    assert!(with_cx.keys().any(|k| k.starts_with(&roots_prefix)));
+    assert!(
+        !with_cx
+            .keys()
+            .any(|k| k.starts_with(&format!("{roots_place}>+"))),
+        "Cx must not claim shared.roots children under {roots_place}"
+    );
 }

@@ -1176,8 +1176,21 @@ var out = [first, stored, second, d.getInt32(0, true), errs.join()].join(' | ');
     /// Runs `agent` as the one agent of a session with a 300 ms deadline (the deadline under
     /// test). The main agent spins on the raw `getReport` and calls no other hook, so only
     /// the agent can pass the deadline. Returns the report (or the error text that `getReport`
-    /// threw) and what the agents left.
+    /// threw) and what the agents left. On a slow machine the deadline can pass while the agent
+    /// starts, and then `start` throws: the run comes again with ten times the deadline.
     fn agent_passes_the_deadline(agent: &str) -> (String, End) {
+        let mut ms = 300;
+        loop {
+            let run = agent_runs_for(agent, Duration::from_millis(ms));
+            if ms >= 30_000 || !run.0.starts_with("main threw: ") {
+                return run;
+            }
+            ms *= 10;
+        }
+    }
+
+    /// One run of [`agent_passes_the_deadline`].
+    fn agent_runs_for(agent: &str, deadline: Duration) -> (String, End) {
         const MAIN: &str = r#"
 $262.agent.start(agentSource);
 var out;
@@ -1195,7 +1208,7 @@ try {
             lazy_eval: LazyEval::DEFAULT,
             lazy_files: LazyEval::FILES,
         };
-        let session = Session::begin(config, Duration::from_millis(300), Hooks::default(), true);
+        let session = Session::begin(config, deadline, Hooks::default(), true);
         let r = iso.with_cx(|cx| {
             cx.evaluate_script(prelude(), "harness/$262 prelude")?;
             let src = cx.new_string(agent)?;

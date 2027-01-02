@@ -359,9 +359,15 @@ impl KeptObjects {
         }
     }
 
-    /// ClearKeptObjects (§9.10.1): empties `[[KeptAlive]]`. Not a GC point.
+    /// ClearKeptObjects (§9.10.1): empties `[[KeptAlive]]` and scrubs its final table in place so
+    /// a stale conservative-stack word pointing at that Set or table cannot pin cleared targets.
+    /// Not a GC point.
     pub(crate) fn clear(&self) {
-        self.set(UNDEFINED);
+        let set = self.get();
+        if set != UNDEFINED {
+            table::clear_in_place(set);
+            self.set(UNDEFINED);
+        }
     }
 
     /// The number of distinct values in `[[KeptAlive]]` (tests).

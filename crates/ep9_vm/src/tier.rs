@@ -673,6 +673,12 @@ fn sample_slow(
         yes: used == Use::Yes,
         mark,
     };
+    // Clear stale code/registry pointers left below this frame (e.g. by earlier `enter_native`
+    // or `CodeRegistry::register` calls) before `on_hot` may run a conservative-stack code-end round.
+    if rt.native_limit != 0 {
+        // SAFETY: `rt.native_limit` lies above the low end of this thread's stack (`isolate.rs`).
+        unsafe { ep9_platform::clear_dead_stack(rt.native_limit) };
+    }
     (table.on_hot)(&mut cx, FunctionRef::of(fi), reason);
     rt.tier_state.set(state);
 }

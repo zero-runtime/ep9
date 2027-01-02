@@ -602,6 +602,7 @@ fn isolates_on_many_threads_share_the_code_memory() {
     let most = MOST.load(Ordering::Relaxed);
     let got: Vec<_> = seen.iter().map(|s| (s.most >> 10, s.got.len())).collect();
     let what = format!("most={most} (KiB, functions with code)={got:?}");
+    println!("{what}");
     assert!(seen.iter().all(|s| s.most <= share), "{what}");
     assert!(most as usize <= (96 << 20).max(threads * share), "{what}");
     if !NO_OPT {

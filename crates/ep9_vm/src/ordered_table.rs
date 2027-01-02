@@ -1110,6 +1110,34 @@ pub(crate) fn clear(rt: &Runtime, o: u64) {
     object::slot_set(rt, o, TABLE_SLOT, t);
 }
 
+/// Empties an internal cursor-less Set (`o`) in place without allocating: scrubs every used
+/// entry's key and chain slots to `UNDEFINED`, resets bucket heads to [`link::NONE`], and zeroes
+/// `LIVE` and `DELETED`. Not a GC point; all writes are non-cells (E1).
+pub(crate) fn clear_in_place(o: u64) {
+    let Some(t) = live_table(o, Class::SET) else {
+        return;
+    };
+    let c = t.c;
+    let n = used(c);
+    if n == 0 {
+        return;
+    }
+    let buckets = field(c, otf::BUCKETS);
+    let first = otf::DATA + 8 * buckets;
+    for i in 0..n {
+        let e = first + i * t.stride;
+        // E1: UNDEFINED is not a cell, so no write barrier is needed.
+        init(c, e, UNDEFINED);
+        init(c, e + 8, UNDEFINED);
+    }
+    for b in 0..buckets {
+        // E1: a link word is not a cell.
+        init(c, otf::DATA + 8 * b, link::NONE);
+    }
+    set_field(c, otf::LIVE, 0);
+    set_field(c, otf::DELETED, 0);
+}
+
 /// Replaces the table of the collection object `o` (full) by a new one with the live
 /// entries in order; deleted entries and dead weak keys are dropped. The new capacity is the
 /// old one if half of it or more was deleted, else twice it; then it halves while a quarter
