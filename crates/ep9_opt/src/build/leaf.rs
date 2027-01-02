@@ -277,8 +277,8 @@ fn can(b: &mut Builder<'_>, index: u32, framed: bool, deep: usize) -> Option<Loo
     let (all, index) = (b.req.inlinees, index as usize);
     let inside = b.body.as_ref().map_or(&[][..], |body| &body.inside);
     let leaf = all.get(index)?;
-    // A function in itself is no leaf by the rule of the depth too. This one keeps the time for it low.
-    if inside.contains(&index) {
+    let self_count = inside.iter().filter(|&&x| x == index).count();
+    if self_count >= 3 || (!framed && self_count >= 1) {
         return None;
     }
     let too_deep = inside.len() >= deep;
@@ -293,6 +293,10 @@ fn can(b: &mut Builder<'_>, index: u32, framed: bool, deep: usize) -> Option<Loo
         .look
         .get_or_insert_with(|| look(&b.req.layout.function, leaf));
     let length = look.length?;
+    // Allow bounded multi-level framed self-inlining only for very small recursive bodies.
+    if (self_count == 1 && length > 28) || (self_count == 2 && length > 20) {
+        return None;
+    }
     let (fits, lost) = match framed {
         true => (look.frame, known.no_frame),
         false => (length <= MOST, known.lost),

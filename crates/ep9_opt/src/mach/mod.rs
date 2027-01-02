@@ -183,6 +183,58 @@ impl From<MachError> for crate::Refusal {
     }
 }
 
+/// Vectorized elementwise `f64` loop shape for `dst[i] = ...`, `i = iv .. end`.
+#[derive(Clone, Copy, Debug)]
+pub enum SimdF64 {
+    /// `dst[i] = dst[i] * scale + src[i]` (or `-` when `sub`; reversed when `sub && !dst_first`).
+    MulDstAddSrc {
+        dst: Gp,
+        src: Gp,
+        scale: Fp,
+        sub: bool,
+        dst_first: bool,
+    },
+    /// `dst[i] = dst[i] + src[i] * scale` (or `-` when `sub`; reversed when `sub && !dst_first`).
+    AddDstMulSrc {
+        dst: Gp,
+        src: Gp,
+        scale: Fp,
+        sub: bool,
+        dst_first: bool,
+    },
+    /// `dst[i] = a[i] (op) b[i]` (`op` in `Add | Sub | Mul`).
+    Binary { dst: Gp, a: Gp, b: Gp, op: FloatOp },
+    /// `dst[i] = src[i] (op) scale` (`op` in `Add | Sub | Mul`, reversed when `Sub && !src_first`).
+    Scale {
+        dst: Gp,
+        src: Gp,
+        scale: Fp,
+        op: FloatOp,
+        src_first: bool,
+    },
+}
+
+/// Vectorized `Uint8Array` reduction kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum U8Reduce {
+    /// `acc ^= data[i]` (`acc` is `Bits::Gp`).
+    Xor,
+    /// `acc += data[i]` (`acc` is `Bits::Gp` Int32 or `Bits::Fp` Float64).
+    /// When `checked` is true on `Bits::Gp`, guard `acc <= i32::MAX - 4096 * 255` before vectorizing.
+    Sum { checked: bool },
+}
+
+/// Place of a value read by a cold chunk-budget exit stub (preserves all allocatable registers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitLoc {
+    /// A general register.
+    Reg(Gp),
+    /// Native spill slot `k`.
+    Spill(u32),
+    /// Frame slot byte offset from `vm_fp` (low 32 bits are the int32 payload of a Value).
+    Frame(i32),
+}
+
 /// The result of a method.
 pub type MachResult<T = ()> = Result<T, MachError>;
 
@@ -466,6 +518,12 @@ pub trait Mach {
     fn view_store(&mut self, ty: ViewType, from: Bits, data: Gp, index: Index) -> MachResult;
     /// That element = the one NaN of [`ViewType::bits_of`].
     fn view_store_nan(&mut self, ty: ViewType, data: Gp, index: Index) -> MachResult;
+    /// `dst = data + ((base as i64) << shift)` for a typed array slice (`shift` in 0..=3).
+    fn view_slice(&mut self, dst: Gp, data: Gp, base: Gp, shift: u8) -> MachResult;
+    /// `dst = ((1u64 << 62) + (u as u64) - 1) / (u as u64)` for proven `u >= 1`.
+    fn div_magic(&mut self, dst: Gp, u: Gp) -> MachResult;
+    /// `dst = j % u` for proven `j >= 0`, `u >= 1`, `m = div_magic(u)`.
+    fn mod_magic(&mut self, dst: Gp, j: Gp, u: Gp, m: Gp) -> MachResult;
 
     // ---- checks ----
 
@@ -568,6 +626,75 @@ pub trait Mach {
     fn budget_dec(&mut self, budget: u32, poll: Label) -> MachResult;
     /// `dst = src - 1` in 64 bits; to `poll` when it is 0 or less.
     fn count_down(&mut self, dst: Gp, src: Gp, poll: Label) -> MachResult;
+    /// `dst = i + min(limit - i, max(budget, 1), 4096)` (32-bit clean result). `temp` is a free GP on x64.
+    fn chunk_end(&mut self, dst: Gp, i: Gp, limit: Gp, budget: Gp, temp: Option<Gp>) -> MachResult;
+    /// `dst = budget - ((end as i64) - (i as i64))`. `temp` is a free GP on x64.
+    fn chunk_budget(&mut self, dst: Gp, i: Gp, end: Gp, budget: Gp, temp: Option<Gp>)
+    -> MachResult;
+    /// `dst = src`; to `poll` if `dst <= 0` (64 bits, signed).
+    fn chunk_poll(&mut self, dst: Gp, src: Gp, poll: Label) -> MachResult;
+    /// `dst = budget + (i as i64)`.
+    fn chunk_base(&mut self, dst: Gp, i: Gp, budget: Gp) -> MachResult;
+    /// `[Cx + budget] = base - (i as i64)`. `temp` is a free GP on x64.
+    fn chunk_store(&mut self, base: Gp, i: Gp, budget: u32, temp: Option<Gp>) -> MachResult;
+    /// `[Cx + budget] = base - (i as i64)` in a cold exit stub without clobbering any allocatable register.
+    fn exit_chunk_store(&mut self, base: ExitLoc, iv: ExitLoc, budget: u32) -> MachResult;
+    /// 4-wide (`2 x f64x2`) elementwise SIMD pre-loop before scalar tail `scalar`.
+    fn simd_f64(
+        &mut self,
+        plan: SimdF64,
+        iv: Gp,
+        end: Gp,
+        free_gp: &[Gp],
+        free_fp: &[Fp],
+        scalar: Label,
+    ) -> MachResult;
+    /// 16-wide (`u8x16`) byte reduction pre-loop before scalar tail `scalar`.
+    #[allow(clippy::too_many_arguments)]
+    fn simd_u8_reduce(
+        &mut self,
+        kind: U8Reduce,
+        data: Gp,
+        iv: Gp,
+        end: Gp,
+        acc: Bits,
+        free_gp: &[Gp],
+        free_fp: &[Fp],
+        scalar: Label,
+    ) -> MachResult;
+    /// Safe-Int53 4x-unrolled `acc += iv` (or `acc -= iv`) pre-loop before scalar tail `scalar`.
+    fn int53_iv_sum(
+        &mut self,
+        iv: Gp,
+        end: Gp,
+        acc: Fp,
+        sub: bool,
+        free_gp: &[Gp],
+        scalar: Label,
+    ) -> MachResult;
+    /// Safe-Int53 cyclic `acc += iv % u` pre-loop before scalar tail `scalar`.
+    fn int53_mod_sum(
+        &mut self,
+        iv: Gp,
+        end: Gp,
+        u: Gp,
+        acc: Fp,
+        free_gp: &[Gp],
+        scalar: Label,
+    ) -> MachResult;
+    /// Cyclic `cell[idx] = box_int32(unbox_int32(cell[idx]) + sum_{k=iv..end-1} (k % u))` pre-loop.
+    #[allow(clippy::too_many_arguments)]
+    fn int32_elem_mod_sum(
+        &mut self,
+        cell: Gp,
+        idx: Gp,
+        iv: Gp,
+        end: Gp,
+        u: Gp,
+        checked: bool,
+        free_gp: &[Gp],
+        scalar: Label,
+    ) -> MachResult;
     /// To `slow` if a store into the cell `host` needs the barrier: its state byte (at `state`) is not
     /// above the threshold byte of the heap (the word at `heap` in the isolate, then `threshold`).
     fn barrier(

@@ -393,3 +393,98 @@ pub fn movss_store(m: Place, src: Fp) -> Insn {
 pub fn cvtsd2si_r32(dst: Gp, src: Fp) -> Insn {
     reg_form(Some(0xf2), false, &[0x0f, 0x2d], dst.0, src.0, false)
 }
+
+/// `mul src64`: unsigned `rdx:rax = rax * src64`.
+pub fn mul_r64(src: Gp) -> Insn {
+    reg_form(None, true, &[0xf7], 4, src.0, false)
+}
+
+/// `div src64`: unsigned `rax = rdx:rax / src64`, `rdx` = remainder.
+pub fn div_r64(src: Gp) -> Insn {
+    reg_form(None, true, &[0xf7], 6, src.0, false)
+}
+
+/// `movupd dst, xmmword ptr [m]`.
+pub fn movupd_load(dst: Fp, m: Place) -> Insn {
+    mem_form(Some(0x66), false, &[0x0f, 0x10], dst.0, m)
+}
+
+/// `movupd xmmword ptr [m], src`.
+pub fn movupd_store(m: Place, src: Fp) -> Insn {
+    mem_form(Some(0x66), false, &[0x0f, 0x11], src.0, m)
+}
+
+/// `movapd dst, src`.
+pub fn movapd(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0x28], dst.0, src.0, false)
+}
+
+/// `mulpd dst, src`.
+pub fn mulpd(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0x59], dst.0, src.0, false)
+}
+
+/// `addpd dst, src`.
+pub fn addpd(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0x58], dst.0, src.0, false)
+}
+
+/// `subpd dst, src`.
+pub fn subpd(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0x5c], dst.0, src.0, false)
+}
+
+/// `unpcklpd dst, src`: broadcast low f64 when `dst == src`.
+pub fn unpcklpd(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0x14], dst.0, src.0, false)
+}
+
+/// `cmpunordpd dst, src`: all-1s in each f64 lane that is NaN.
+pub fn cmpunordpd(dst: Fp, src: Fp) -> Insn {
+    Ok(reg_form(Some(0x66), false, &[0x0f, 0xc2], dst.0, src.0, false)?.put(&[0x03]))
+}
+
+/// `movmskpd dst32, src`: sign bits of the 2 f64 lanes.
+pub fn movmskpd(dst: Gp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0x50], dst.0, src.0, false)
+}
+
+/// `movdqu dst, xmmword ptr [m]`.
+pub fn movdqu_load(dst: Fp, m: Place) -> Insn {
+    mem_form(Some(0xf3), false, &[0x0f, 0x6f], dst.0, m)
+}
+
+/// `pxor dst, src`.
+pub fn pxor(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0xef], dst.0, src.0, false)
+}
+
+/// `psadbw dst, src`: sum of absolute differences of 8-byte halves into 2 qwords.
+pub fn psadbw(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0xf6], dst.0, src.0, false)
+}
+
+/// `paddq dst, src`: packed 64-bit integer add.
+pub fn paddq(dst: Fp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0xd4], dst.0, src.0, false)
+}
+
+/// `pshufd dst, src, imm`.
+pub fn pshufd(dst: Fp, src: Fp, imm: u8) -> Insn {
+    Ok(reg_form(Some(0x66), false, &[0x0f, 0x70], dst.0, src.0, false)?.put(&[imm]))
+}
+
+/// `psrldq dst, imm`: shift right by `imm` bytes.
+pub fn psrldq(dst: Fp, imm: u8) -> Insn {
+    Ok(reg_form(Some(0x66), false, &[0x0f, 0x73], 3, dst.0, false)?.put(&[imm]))
+}
+
+/// `movd dst32, src`.
+pub fn movd_to_gp(dst: Gp, src: Fp) -> Insn {
+    reg_form(Some(0x66), false, &[0x0f, 0x7e], src.0, dst.0, false)
+}
+
+/// `movq dst64, src`.
+pub fn movq_to_gp(dst: Gp, src: Fp) -> Insn {
+    reg_form(Some(0x66), true, &[0x0f, 0x7e], src.0, dst.0, false)
+}

@@ -233,6 +233,16 @@ fn same(b: &mut Builder<'_>, left: NodeId, right: NodeId) -> Test {
         return Test::Is(false);
     }
     let (l, r) = (b.tagged(left), b.tagged(right));
+    let (lj, rj) = (b.g.js(l), b.g.js(r));
+    if lj == rj {
+        return Test::Is(true);
+    }
+    if let (crate::ir::JsValue::Node(a), crate::ir::JsValue::Node(c)) = (lj, rj)
+        && matches!(b.g.node(a).op, Op::NewObject { .. })
+        && matches!(b.g.node(c).op, Op::NewObject { .. })
+    {
+        return Test::Is(false);
+    }
     Test::Node(b.op(Op::RefEqual, &[l, r]))
 }
 

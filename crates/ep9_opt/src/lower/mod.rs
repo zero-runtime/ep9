@@ -36,6 +36,7 @@ pub mod moves;
 mod poison;
 mod prop;
 pub mod seams;
+mod simd;
 mod view;
 
 use std::collections::BTreeSet;
@@ -99,6 +100,13 @@ enum Cold {
     },
     /// The added field in a body with a frame whose step gave another shape: T0 goes on in that frame.
     Lost { label: Label, n: NodeId },
+    /// The check of a self-call target when `a != fp[callee]` (rare: second closure of same function).
+    SelfTarget {
+        label: Label,
+        back: Label,
+        n: NodeId,
+        cell: bool,
+    },
     /// An arm of a load or a store.
     Memory { label: Label, arm: Arm },
 }
@@ -135,6 +143,10 @@ struct Lower<'a, M> {
     links: Option<Links>,
     /// The links that the code reads.
     used: BTreeSet<u32>,
+    /// Whether the function has no `Step`/`StepBranch` (so `FP_CONTEXT` never changes).
+    fixed_ctx: bool,
+    /// Depth-0 context checks already emitted: `(block, ctx_node, index)`.
+    ctx_checked: Vec<(BlockId, NodeId, u32)>,
 }
 
 impl<'a, M: Mach> Lower<'a, M> {
@@ -190,6 +202,10 @@ impl<'a, M: Mach> Lower<'a, M> {
             data: false,
             links: Links::of(req),
             used: BTreeSet::new(),
+            fixed_ctx: !g
+                .order()
+                .any(|n| matches!(g.node(n).op, Op::Step { .. } | Op::StepBranch { .. })),
+            ctx_checked: Vec::new(),
         };
         this.m.bind(text)?;
         let shapes = |n| matches!(g.node(n).op, Op::CheckShape { .. } | Op::CheckGetter { .. });
@@ -497,6 +513,9 @@ impl<'a, M: Mach> Lower<'a, M> {
                 Op::Jump => {
                     self.moves(&self.alloc.at_end[b.index()])?;
                     let to = block.succs[0];
+                    if to > b {
+                        self.emit_fast_loop(b, to)?;
+                    }
                     match to <= b && self.is_short(to) {
                         true => self.nodes(to, next)?,
                         false => self.goto(to, next)?,
@@ -899,6 +918,39 @@ impl<'a, M: Mach> Lower<'a, M> {
                 self.m.load32(dst, near(a, self.l.view.length)?)?;
             }
             Op::ViewData => self.view_data(n)?,
+            Op::ViewSlice { ty } => {
+                let (dst, data, base) = (self.out(n)?, self.gp(n, 0)?, self.gp(n, 1)?);
+                self.m.view_slice(dst, data, base, ty.shift())?;
+            }
+            Op::CheckBound => {
+                let (limit, length, exit) = (self.gp(n, 0)?, self.gp(n, 1)?, self.exit(n)?);
+                self.m.br_int32(Cond::Gt, limit, Src::Reg(length), exit)?;
+            }
+            Op::CheckSlice => {
+                let (base, limit, length, exit) = (
+                    self.gp(n, 0)?,
+                    self.gp(n, 1)?,
+                    self.gp(n, 2)?,
+                    self.exit(n)?,
+                );
+                let t = self.temp(n)?;
+                let ok = self.m.new_label();
+                self.m.br_int32(Cond::Le, limit, Src::Imm(0), ok)?;
+                self.m.br_int32(Cond::Lt, base, Src::Imm(0), exit)?;
+                self.m.br_int32(Cond::Gt, base, Src::Reg(length), exit)?;
+                self.m
+                    .int32(Int32Op::SubIn, t, length, Src::Reg(base), None)?;
+                self.m.br_int32(Cond::Gt, limit, Src::Reg(t), exit)?;
+                self.m.bind(ok)?;
+            }
+            Op::DivMagic => {
+                let (dst, u) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.div_magic(dst, u)?;
+            }
+            Op::ModMagic => {
+                let (dst, j, u, m) = (self.out(n)?, self.gp(n, 0)?, self.gp(n, 1)?, self.gp(n, 2)?);
+                self.m.mod_magic(dst, j, u, m)?;
+            }
             Op::LoadView { ty, .. } => self.load_view(n, ty)?,
             Op::StoreView { ty, .. } => self.store_view(n, ty)?,
             Op::LoadCases(list) => self.load_cases(n, list)?,
@@ -985,6 +1037,35 @@ impl<'a, M: Mach> Lower<'a, M> {
                 let a = self.gp(n, 0)?;
                 self.m.store64(a, Place::Cx(self.l.cx.budget))?;
             }
+            Op::ChunkEnd => {
+                let (dst, i, lim, b) =
+                    (self.out(n)?, self.gp(n, 0)?, self.gp(n, 1)?, self.gp(n, 2)?);
+                let t = self.alloc(n).gp_temps.first().copied();
+                self.m.chunk_end(dst, i, lim, b, t)?;
+            }
+            Op::ChunkBudget => {
+                let (dst, i, end, b) =
+                    (self.out(n)?, self.gp(n, 0)?, self.gp(n, 1)?, self.gp(n, 2)?);
+                let t = self.alloc(n).gp_temps.first().copied();
+                self.m.chunk_budget(dst, i, end, b, t)?;
+            }
+            Op::ChunkPoll { .. } => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                let (label, back) = (self.m.new_label(), self.m.new_label());
+                self.m.chunk_poll(dst, a, label)?;
+                self.m.bind(back)?;
+                self.cold.push(Cold::Poll { label, n, back });
+            }
+            Op::ChunkBase => {
+                let (dst, i, b) = (self.out(n)?, self.gp(n, 0)?, self.gp(n, 1)?);
+                self.m.chunk_base(dst, i, b)?;
+            }
+            Op::ChunkStore => {
+                let (base, i) = (self.gp(n, 0)?, self.gp(n, 1)?);
+                let t = self.alloc(n).gp_temps.first().copied();
+                self.m.chunk_store(base, i, self.l.cx.budget, t)?;
+            }
+            Op::StorePackedDouble => self.store_packed_double(n)?,
 
             Op::Return => self.seams.out(&mut self.m, Way::Return)?,
             Op::Exit => {
@@ -1110,7 +1191,7 @@ impl<'a, M: Mach> Lower<'a, M> {
                 let node = self.g.node(n);
                 let (slot, held) = match node.op {
                     Op::Poll { slot } => (slot, None),
-                    Op::BudgetPoll { slot } => (slot, Some(self.out(n)?)),
+                    Op::BudgetPoll { slot } | Op::ChunkPoll { slot } => (slot, Some(self.out(n)?)),
                     _ => return Err(Refusal::Emit),
                 };
                 let budget = Place::Cx(self.l.cx.budget);
@@ -1162,6 +1243,25 @@ impl<'a, M: Mach> Lower<'a, M> {
                 self.m.add_signed(self.machine.vm_fp, up)?;
                 self.m.imm64(self.machine.acc, self.l.values.undefined)?;
                 self.seams.out(&mut self.m, Way::At(next))
+            }
+            Cold::SelfTarget {
+                label,
+                back,
+                n,
+                cell,
+            } => {
+                self.m.bind(label)?;
+                let (a, (t, u), exit) = (self.gp(n, 0)?, self.temps(n)?, self.exit(n)?);
+                let o = self.l.object;
+                if !cell {
+                    self.m.check_cell(a, exit)?;
+                }
+                self.m
+                    .br_byte(near(a, o.kind)?, o.function_kind, false, exit)?;
+                self.m.load64(t, Place::Frame(self.l.frame.function_info))?;
+                self.m.load64(u, near(a, o.function_info)?)?;
+                self.m.br_eq64(u, Src64::Reg(t), false, exit)?;
+                Ok(self.m.jmp(back)?)
             }
             Cold::Memory { label, arm } => {
                 self.m.bind(label)?;

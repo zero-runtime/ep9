@@ -188,6 +188,7 @@ impl<'a> Scan<'a> {
                 nodes: vec![Default::default(); g.nodes.len()],
                 at_start: vec![Vec::new(); blocks],
                 at_end: vec![Vec::new(); blocks],
+                entry_regs: vec![Vec::new(); blocks],
                 spills: 0,
             },
         }
@@ -486,10 +487,14 @@ impl<'a> Scan<'a> {
             }
         }
         for v in later {
-            let mut open = self.regs(self.class(v));
             // An empty register that no predecessor uses for another value is a free move; any empty
             // one is right.
-            if let Some(l) = open.find(|&l| file.get(l).is_none()) {
+            let used_in_pred = |l: Loc| known.iter().any(|(_, f)| f.get(l).is_some());
+            let mut open = self.regs(self.class(v));
+            let pick = open
+                .find(|&l| file.get(l).is_none() && !used_in_pred(l))
+                .or_else(|| self.regs(self.class(v)).find(|&l| file.get(l).is_none()));
+            if let Some(l) = pick {
                 file.set(l, Some(v));
             }
         }
@@ -507,6 +512,16 @@ impl<'a> Scan<'a> {
                 for &v in g.node(p).ins.iter() {
                     let hint = &mut self.hint[v.index()];
                     *hint = hint.or(Some(l));
+                    // 2-hop hint propagation for loop-carried arithmetic chains (e.g. x64 SSE2 2-addr).
+                    if header.is_some()
+                        && matches!(g.node(v).op, Op::Float64(_) | Op::Int32(_))
+                        && let Some(&a) = g.node(v).ins.first()
+                        && !g.const_node(a)
+                        && g.node(a).op != Op::Phi
+                    {
+                        let h2 = &mut self.hint[a.index()];
+                        *h2 = h2.or(Some(l));
+                    }
                 }
             }
         }
@@ -534,6 +549,10 @@ impl<'a> Scan<'a> {
             let node = g.node(x.value);
             let inside = of.blocks.contains(&node.block);
             if !inside || node.op == Op::Phi && node.block == of.header {
+                continue;
+            }
+            // Fused branch tests never write a GP register in `lower` (rule W3).
+            if self.is_fused_test(x.value) {
                 continue;
             }
             // The next value of a phi takes the register of the phi if nothing reads the old one any more.
@@ -611,7 +630,9 @@ impl<'a> Scan<'a> {
         for &p in phis {
             match (score(p), cut) {
                 (Some((_, near)), Some(cut)) if near > cut => {}
-                (Some((sum, near)), _) => out.push((sum, near, p)),
+                // A spilled loop phi pays both a load and a back-edge store each turn; prefer it
+                // over a 1-use read-only invariant.
+                (Some((sum, near)), _) => out.push((sum.saturating_add(1), near, p)),
                 // Only states read it: a register, if there is one, saves the store of each round.
                 (None, None) if self.home(p, &self.passed.sync.homes(b)).is_none() => {
                     out.push((0, u32::MAX, p));
@@ -837,6 +858,7 @@ impl<'a> Scan<'a> {
             later.after(g, n);
             self.home(n, &later).is_some()
         };
+        let protects_state = guard || matches!(op, Op::BudgetPoll { .. } | Op::ChunkPoll { .. });
         let out = match needs.out {
             _ if !used || lazy => None,
             Out::Fixed(r) => Some(Loc::Gp(r)),
@@ -854,14 +876,15 @@ impl<'a> Scan<'a> {
                         && match file.get(l) {
                             None => !fixed.is_some_and(|f| f.1 == l),
                             Some(v) => {
-                                let named = guard && state.contains(&v) && same != Some(l);
+                                let named = protects_state && state.contains(&v) && same != Some(l);
                                 !(self.wanted(v, at, b, after) || named)
                                     || (!ins.contains(&l) && self.find(file, v, &[l]).is_some())
                             }
                         }
                 };
                 let first = ins.first().copied();
-                let l = [self.wish(n, at), first]
+                let second = is_commutative(*op).then(|| ins.get(1).copied()).flatten();
+                let l = [self.wish(n, at), first, second]
                     .into_iter()
                     .flatten()
                     .filter(|&l| self.regs(class).any(|r| r == l))
@@ -882,7 +905,7 @@ impl<'a> Scan<'a> {
         let mut places = Vec::with_capacity(state.len());
         for &v in &state {
             let mut not = clobbers.clone();
-            if guard && !(op.in_place() && out == ins.first().copied()) {
+            if protects_state && !(op.in_place() && out == ins.first().copied()) {
                 not.extend(out);
             }
             let l = match self.find(file, v, &not) {
@@ -1075,7 +1098,76 @@ impl<'a> Scan<'a> {
             a.out.iter_mut().for_each(slot);
         }
         self.out.at_end.iter_mut().for_each(moves);
+        for (b, file) in self.entry.iter().enumerate() {
+            if let Some(f) = file {
+                let mut regs = Vec::new();
+                for &r in self.machine.gp {
+                    if let Some(v) = f.gp[usize::from(r.0)] {
+                        regs.push((v, Loc::Gp(r)));
+                    }
+                }
+                for &r in self.machine.fp {
+                    if let Some(v) = f.fp[usize::from(r.0)] {
+                        regs.push((v, Loc::Fp(r)));
+                    }
+                }
+                self.out.entry_regs[b] = regs;
+            }
+        }
         self.out.spills = ends.len() as u32;
         Ok(self.out)
     }
+
+    /// True if `n` is a boolean test that `lower` fuses directly into the block's `Branch`
+    /// without writing a GP result register (rule W3).
+    fn is_fused_test(&self, n: NodeId) -> bool {
+        let g = self.g;
+        let test = matches!(
+            g.node(n).op,
+            Op::CompareInt32(_)
+                | Op::CompareFloat64(_)
+                | Op::IsTrue
+                | Op::IsFalse
+                | Op::IsNullish
+                | Op::RefEqual
+                | Op::Is(_)
+                | Op::IsTarget(_)
+                | Op::BoolNot
+        );
+        if !test || self.uses[n.index()].len() != 1 {
+            return false;
+        }
+        let nodes = &g.block(g.node(n).block).nodes;
+        let Some(pos) = nodes.iter().position(|&m| m == n) else {
+            return false;
+        };
+        let Some(&below) = nodes[pos + 1..].iter().find(|&&m| !g.const_node(m)) else {
+            return false;
+        };
+        g.node(below).op == Op::Branch && g.node(below).ins.first() == Some(&n)
+    }
+}
+
+/// True for binary ops where `dst == ins[1]` avoids a 2-address copy on x86-64.
+fn is_commutative(op: Op) -> bool {
+    use crate::ir::{FloatOp, Int32Op};
+    matches!(
+        op,
+        Op::Int32(
+            Int32Op::Add
+                | Int32Op::AddIn
+                | Int32Op::AddLow
+                | Int32Op::Mul
+                | Int32Op::MulIn
+                | Int32Op::MulWide
+                | Int32Op::MulZero
+                | Int32Op::MulLow
+                | Int32Op::Imul
+                | Int32Op::And
+                | Int32Op::Or
+                | Int32Op::Xor
+                | Int32Op::Min
+                | Int32Op::Max
+        ) | Op::Float64(FloatOp::Add | FloatOp::Mul)
+    )
 }

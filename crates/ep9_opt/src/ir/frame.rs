@@ -37,6 +37,9 @@ pub struct FrameState {
     pub objects: Vec<Sunk>,
     /// The budget that a guard writes to the isolate when it leaves (rule F8).
     pub budget: Option<NodeId>,
+    /// For a guard inside a strip-mined chunk (`budget = Some(ChunkBase)`): the chunk IV `i`,
+    /// so the exit stub stores `base - i` into `Cx.budget`.
+    pub budget_iv: Option<NodeId>,
 }
 
 /// A new object that only states name (rule F7).
@@ -72,6 +75,7 @@ impl FrameState {
             inline: None,
             objects: Vec::new(),
             budget: None,
+            budget_iv: None,
         }
     }
 
@@ -95,9 +99,9 @@ impl FrameState {
         self.acc.map(|_| self.regs.len())
     }
 
-    /// The values, then the budget: each node that must have a place.
+    /// The values, then the budget (and optional chunk IV): each node that must have a place.
     pub fn words(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.values().chain(self.budget)
+        self.values().chain(self.budget).chain(self.budget_iv)
     }
 }
 
@@ -166,6 +170,19 @@ impl Graph {
     /// True if a frame state may name `v` (rule F3).
     pub fn may_be_in_state(&self, v: NodeId) -> bool {
         let n = self.node(v);
-        n.repr.is_js() && n.repr != Repr::None && !matches!(n.op, Op::Elements { .. })
+        n.repr.is_js()
+            && n.repr != Repr::None
+            && !matches!(
+                n.op,
+                Op::Elements { .. }
+                    | Op::ViewData
+                    | Op::ViewSlice { .. }
+                    | Op::DivMagic
+                    | Op::BudgetLoad
+                    | Op::BudgetPoll { .. }
+                    | Op::ChunkBudget
+                    | Op::ChunkPoll { .. }
+                    | Op::ChunkBase
+            )
     }
 }

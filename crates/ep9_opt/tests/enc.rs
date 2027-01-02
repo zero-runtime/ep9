@@ -116,6 +116,34 @@ fn a64() -> Vec<(&'static str, Vec<u8>)> {
         ("fcvtns w15, d23", fcvtns_w(g(15), d(23))),
         ("ucvtf d0, w1", ucvtf_dw(d(0), g(1))),
         ("ucvtf d23, w15", ucvtf_dw(d(23), g(15))),
+        ("udiv x0, x16, x17", udiv(g(0), g(16), g(17))),
+        ("umulh x16, x16, x9", umulh(g(16), g(16), g(9))),
+        ("add x0, x1, w2, sxtw #3", add_sxtw(g(0), g(1), g(2), 3)),
+        ("ldr q31, [x16, #16]", ldr_q(d(31), g(16), 16)),
+        ("fmul v30.2d, v30.2d, v0.2d", fmul_2d(d(30), d(30), d(0))),
+        ("fadd v30.2d, v30.2d, v31.2d", fadd_2d(d(30), d(30), d(31))),
+        ("fsub v30.2d, v30.2d, v31.2d", fsub_2d(d(30), d(30), d(31))),
+        ("dup v30.2d, v0.d[0]", dup_2d_v(d(30), d(0))),
+        ("fcmeq v30.2d, v2.2d, v2.2d", fcmeq_2d(d(30), d(2), d(2))),
+        (
+            "and v30.16b, v30.16b, v31.16b",
+            and_16b(d(30), d(30), d(31)),
+        ),
+        (
+            "eor v30.16b, v30.16b, v31.16b",
+            eor_16b(d(30), d(30), d(31)),
+        ),
+        (
+            "ext v31.16b, v30.16b, v30.16b, #8",
+            ext_16b(d(31), d(30), d(30), 8),
+        ),
+        ("uaddlp v31.8h, v31.16b", uaddlp_8h(d(31), d(31))),
+        ("uadalp v30.4s, v31.8h", uadalp_4s(d(30), d(31))),
+        ("uaddlv d30, v30.4s", uaddlv_4s(d(30), d(30))),
+        ("fmov x16, d30", fmov_xd(g(16), d(30))),
+        ("mov x17, v30.d[1]", umov_d1(g(17), d(30))),
+        ("umov w16, v30.b[0]", umov_b0(g(16), d(30))),
+        ("scvtf d30, x16", scvtf_dx(d(30), g(16))),
     ];
     cases
         .into_iter()
@@ -367,6 +395,38 @@ fn x64() -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("cvtsd2si eax, xmm15", cvtsd2si_r32(g(0), d(15))),
         ("cvtsd2si r9d, xmm1", cvtsd2si_r32(g(9), d(1))),
+        ("mul r10", mul_r64(g(10))),
+        ("div r11", div_r64(g(11))),
+        (
+            "movupd xmm0, xmmword ptr [rax + 8*rcx]",
+            movupd_load(d(0), Index(g(0), g(1), 0)),
+        ),
+        (
+            "movupd xmm8, xmmword ptr [r9 + 8*r11 + 16]",
+            movupd_load(d(8), Index(g(9), g(11), 16)),
+        ),
+        (
+            "movupd xmmword ptr [r9 + 8*r11 + 16], xmm8",
+            movupd_store(Index(g(9), g(11), 16), d(8)),
+        ),
+        ("movapd xmm14, xmm0", movapd(d(14), d(0))),
+        ("mulpd xmm14, xmm12", mulpd(d(14), d(12))),
+        ("addpd xmm14, xmm12", addpd(d(14), d(12))),
+        ("subpd xmm14, xmm12", subpd(d(14), d(12))),
+        ("unpcklpd xmm14, xmm14", unpcklpd(d(14), d(14))),
+        ("cmpunordpd xmm14, xmm0", cmpunordpd(d(14), d(0))),
+        ("movmskpd r11d, xmm14", movmskpd(g(11), d(14))),
+        (
+            "movdqu xmm14, xmmword ptr [rax]",
+            movdqu_load(d(14), Base(g(0), 0)),
+        ),
+        ("pxor xmm14, xmm15", pxor(d(14), d(15))),
+        ("psadbw xmm14, xmm15", psadbw(d(14), d(15))),
+        ("paddq xmm14, xmm15", paddq(d(14), d(15))),
+        ("pshufd xmm14, xmm15, 78", pshufd(d(14), d(15), 78)),
+        ("psrldq xmm14, 8", psrldq(d(14), 8)),
+        ("movd r11d, xmm14", movd_to_gp(g(11), d(14))),
+        ("movq r11, xmm14", movq_to_gp(g(11), d(14))),
     ];
     cases
         .into_iter()

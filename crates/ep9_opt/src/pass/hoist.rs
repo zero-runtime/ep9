@@ -24,7 +24,9 @@ use std::collections::BTreeSet;
 use ep9_facts::{ElementsKind, ElementsKindSet};
 
 use crate::ir::analysis::{Analysis, BitSet, Loop};
-use crate::ir::{BlockId, FrameId, FrameState, Graph, NodeId, Op, Repr, Stores};
+use crate::ir::{
+    BlockId, Cond, FrameId, FrameState, Graph, Int32Op, NodeId, Op, Repr, Stores, ViewType,
+};
 use crate::pass::forms::Subst;
 use crate::request::Refusal;
 
@@ -139,6 +141,20 @@ impl<'a> Hoist<'a> {
             self.elements(&nodes, &always, keeps, &entry);
         }
         self.subst.apply(self.g);
+        // Re-collect loop nodes after `subst.apply` so `hoist_bounds` sees canonical inputs.
+        let nodes: Vec<NodeId> = self
+            .l
+            .blocks
+            .iter()
+            .flat_map(|b| self.g.block(*b).nodes.iter().copied())
+            .collect();
+        let always: Vec<bool> = nodes
+            .iter()
+            .map(|&n| every_round(self.g.node(n).block))
+            .collect();
+        let writers = self.g.writers(nodes.iter().copied());
+        self.hoist_bounds(&nodes, &always, &writers, &entry, a);
+        self.g.settle();
     }
 
     /// The state of the checks in the pre-header (rule H3).
@@ -212,6 +228,7 @@ impl<'a> Hoist<'a> {
             | Op::ClampToUint8
             | Op::ViewLength
             | Op::ViewData
+            | Op::ViewSlice { .. }
             | Op::LoadView { .. }
             | Op::LoadContextSlot { .. } => {
                 let object = node.ins.first().copied();
@@ -330,6 +347,389 @@ impl<'a> Hoist<'a> {
                 self.g.set_ins(n, &ins);
             }
         }
+    }
+
+    /// Preheader hoisting of loop-wide bounds (`CheckBound`), affine typed-array slices (`CheckSlice`),
+    /// and positive loop-invariant modulo divisors (`CheckBound(1, u)`).
+    fn hoist_bounds(
+        &mut self,
+        nodes: &[NodeId],
+        always: &[bool],
+        writers: &[NodeId],
+        entry: &FrameState,
+        a: &Analysis,
+    ) {
+        let view_len_ok = writers
+            .iter()
+            .all(|&w| self.g.keeps(w, Op::ViewLength, None));
+        let arr_len_ok = writers
+            .iter()
+            .all(|&w| self.g.keeps(w, Op::ArrayLength, None));
+        // Find simple counted induction variables: header Phi starting >= 0, stepped by +1 on the single
+        // back edge, and bounded by `iv < limit` with loop-invariant `limit`.
+        let ivs = self.find_ivs();
+        for (&n, &runs_always) in nodes.iter().zip(always) {
+            if !runs_always || !self.is_inside(n) {
+                continue;
+            }
+            let node = self.g.node(n);
+            let (bc, guard, blk) = (node.bc, node.guard, node.block);
+            match node.op {
+                Op::CheckIndex => {
+                    let [idx, view_len] = node.ins[..] else {
+                        continue;
+                    };
+                    if !view_len_ok
+                        || self.is_inside(view_len)
+                        || self.g.node(view_len).op != Op::ViewLength
+                    {
+                        continue;
+                    }
+                    // Case 1: direct counted IV `iv < limit` on another view.
+                    if let Some(&(_, limit, _)) = ivs
+                        .iter()
+                        .find(|&&(iv, _, gb)| iv == idx && a.dominates(gb, blk))
+                    {
+                        if limit != view_len {
+                            self.emit_bound(limit, view_len, bc, guard, entry);
+                        }
+                        continue;
+                    }
+                    // Case 2: bounded uint8 index `[0, 255]` into a loop-invariant view.
+                    let is_u8 = matches!(
+                        self.g.node(idx).op,
+                        Op::LoadView {
+                            ty: ViewType::Uint8 | ViewType::Uint8Clamped,
+                            ..
+                        } | Op::ClampToUint8
+                    );
+                    if is_u8 {
+                        let k = self.pre_const_i32(256, bc);
+                        self.emit_bound(k, view_len, bc, guard, entry);
+                        continue;
+                    }
+                    // Case 3: affine `base + iv` where `base` is loop-invariant and `0 <= iv < limit`.
+                    if let Op::Int32(Int32Op::Add | Int32Op::AddIn) = self.g.node(idx).op
+                        && let [x, y] = self.g.node(idx).ins[..]
+                    {
+                        let pair = [(x, y), (y, x)].into_iter().find_map(|(base, iv)| {
+                            if self.is_inside(base) {
+                                return None;
+                            }
+                            let &(_, limit, _) = ivs
+                                .iter()
+                                .find(|&&(v, _, gb)| v == iv && a.dominates(gb, blk))?;
+                            Some((base, limit))
+                        });
+                        if let Some((base, limit)) = pair {
+                            self.emit_slice(base, limit, view_len, bc, guard, entry);
+                        }
+                    }
+                }
+                Op::LoadElement { inside: false, .. } | Op::StoreElement { inside: false, .. } => {
+                    if !arr_len_ok || node.ins.len() < 2 {
+                        continue;
+                    }
+                    let (array, idx) = (node.ins[0], node.ins[1]);
+                    if self.is_inside(array) {
+                        continue;
+                    }
+                    if !matches!(self.g.node(array).op, Op::CheckArray { .. }) {
+                        continue;
+                    }
+                    if let Some(&(_, limit, _)) = ivs
+                        .iter()
+                        .find(|&&(iv, _, gb)| iv == idx && a.dominates(gb, blk))
+                    {
+                        let already = self.g.node(limit).op == Op::ArrayLength
+                            && self
+                                .g
+                                .node(limit)
+                                .ins
+                                .first()
+                                .is_some_and(|&a0| self.g.js(a0) == self.g.js(array));
+                        if !already
+                            && let Some(checked) = self.pre_dense_array(array, bc, guard, entry)
+                        {
+                            let len = self.pre_array_len(checked, bc);
+                            self.emit_bound(limit, len, bc, guard, entry);
+                        }
+                    } else if !self.is_inside(idx)
+                        && self.g.node(idx).repr == Repr::Int32
+                        && self.g.node(idx).op != Op::CheckIndex
+                        && let Some(checked) = self.pre_dense_array(array, bc, guard, entry)
+                    {
+                        let len = self.pre_array_len(checked, bc);
+                        if let Some(chk) = self.emit_check_index(idx, len, bc, guard, entry) {
+                            self.g.node_mut(n).ins[1] = chk;
+                        }
+                    }
+                }
+                Op::Int32(Int32Op::Mod) => {
+                    let [lhs, rhs] = node.ins[..] else {
+                        continue;
+                    };
+                    if self.is_inside(rhs) {
+                        continue;
+                    }
+                    if matches!(self.g.node(rhs).op, Op::ConstInt32(_)) {
+                        continue;
+                    }
+                    let non_neg = ivs
+                        .iter()
+                        .any(|&(iv, _, gb)| iv == lhs && a.dominates(gb, blk));
+                    if non_neg {
+                        let one = self.pre_const_i32(1, bc);
+                        self.emit_bound(one, rhs, bc, guard, entry);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Finds simple counted induction variables `(iv, limit, true_succ)` of this loop.
+    fn find_ivs(&self) -> Vec<(NodeId, NodeId, BlockId)> {
+        let mut out = Vec::new();
+        let [latch] = self.l.back_edges[..] else {
+            return out;
+        };
+        let header = self.g.block(self.l.header);
+        let Some(pre_pos) = header.preds.iter().position(|&p| p == self.pre) else {
+            return out;
+        };
+        let Some(latch_pos) = header.preds.iter().position(|&p| p == latch) else {
+            return out;
+        };
+        // Header branch condition: `CompareInt32(Lt, iv, limit)` or `CompareInt32(Gt, limit, iv)`.
+        let Some(&last) = header.nodes.last() else {
+            return out;
+        };
+        if self.g.node(last).op != Op::Branch || header.succs.len() != 2 {
+            return out;
+        }
+        let Some(&cond_node) = self.g.node(last).ins.first() else {
+            return out;
+        };
+        let (mut test, mut same) = (cond_node, true);
+        while self.g.node(test).op == Op::BoolNot {
+            let Some(&inner) = self.g.node(test).ins.first() else {
+                return out;
+            };
+            (test, same) = (inner, !same);
+        }
+        let (Op::CompareInt32(c), &[x, y]) = (self.g.node(test).op, &self.g.node(test).ins[..])
+        else {
+            return out;
+        };
+        let c = if same { c } else { c.negate_int32() };
+        let (cand_iv, limit, guard_block) = match c {
+            Cond::Lt => (x, y, header.succs[0]),
+            Cond::Gt => (y, x, header.succs[0]),
+            Cond::Ge => (x, y, header.succs[1]),
+            Cond::Le => (y, x, header.succs[1]),
+            _ => return out,
+        };
+        if self.is_inside(limit) || !self.inside.contains(guard_block.index()) {
+            return out;
+        }
+        let phi = self.g.node(cand_iv);
+        if phi.op != Op::Phi || phi.block != self.l.header || phi.repr != Repr::Int32 {
+            return out;
+        }
+        let (init, step) = (phi.ins[pre_pos], phi.ins[latch_pos]);
+        let init_non_neg = match self.g.node(init).op {
+            Op::ConstInt32(v) => v >= 0,
+            Op::ArrayLength
+            | Op::ViewLength
+            | Op::StringLength
+            | Op::Clz32
+            | Op::CodeUnit
+            | Op::ClampToUint8
+            | Op::CheckIndex
+            | Op::CheckUint32 => true,
+            _ => false,
+        };
+        if !init_non_neg {
+            return out;
+        }
+        let is_one = |v: NodeId| matches!(self.g.node(v).op, Op::ConstInt32(1));
+        let steps_by_one = match (self.g.node(step).op, &self.g.node(step).ins[..]) {
+            (Op::Int32(Int32Op::Add | Int32Op::AddIn), &[a, b]) => {
+                (a == cand_iv && is_one(b)) || (b == cand_iv && is_one(a))
+            }
+            _ => false,
+        };
+        if steps_by_one {
+            out.push((cand_iv, limit, guard_block));
+        }
+        out
+    }
+
+    fn pre_const_i32(&mut self, v: i32, bc: u32) -> NodeId {
+        for &m in &self.g.block(self.pre).nodes {
+            if self.g.node(m).op == Op::ConstInt32(v) {
+                return m;
+            }
+        }
+        let k = self.g.push(self.pre, bc, Op::ConstInt32(v), &[]);
+        self.g.place_at_end(k, self.pre);
+        k
+    }
+
+    /// Ensures `array` is checked to be a non-dictionary Array (so `ArrayLength` is guaranteed to
+    /// be an Int32, rule M8 of `build/elem.rs`), emitting a preheader `CheckArray` when needed.
+    fn pre_dense_array(
+        &mut self,
+        array: NodeId,
+        bc: u32,
+        guard: Option<crate::ir::Guard>,
+        entry: &FrameState,
+    ) -> Option<NodeId> {
+        let is_dense = |op: Op| {
+            matches!(
+                op,
+                Op::CheckArray { kinds, .. }
+                    if !kinds.is_empty() && !kinds.contains(ElementsKind::Dictionary)
+            )
+        };
+        if is_dense(self.g.node(array).op) {
+            return Some(array);
+        }
+        if !matches!(self.g.node(array).op, Op::CheckArray { .. }) {
+            return None;
+        }
+        for &m in self.g.block(self.pre).nodes.iter().rev() {
+            let have = self.g.node(m);
+            if !self.g.keeps(m, Op::ArrayLength, Some(array)) || have.op.is_js_call() {
+                break;
+            }
+            if is_dense(have.op) && self.g.js(m) == self.g.js(array) {
+                return Some(m);
+            }
+        }
+        let guard = guard?;
+        if self.moved.len() >= MOST {
+            return None;
+        }
+        let state = self.state(entry);
+        let op = Op::CheckArray {
+            kinds: Stores::Both.kinds(),
+            writable: false,
+        };
+        let checked = self.g.push_guard(self.pre, bc, op, &[array], state, guard);
+        self.g.place_at_end(checked, self.pre);
+        self.moved.insert(checked);
+        Some(checked)
+    }
+
+    fn pre_array_len(&mut self, array: NodeId, bc: u32) -> NodeId {
+        for &m in self.g.block(self.pre).nodes.iter().rev() {
+            let have = self.g.node(m);
+            if !self.g.keeps(m, Op::ArrayLength, Some(array)) || have.op.is_js_call() {
+                break;
+            }
+            if have.op == Op::ArrayLength
+                && have
+                    .ins
+                    .first()
+                    .is_some_and(|&a0| self.g.js(a0) == self.g.js(array))
+            {
+                return m;
+            }
+        }
+        let len = self.g.push(self.pre, bc, Op::ArrayLength, &[array]);
+        self.g.place_at_end(len, self.pre);
+        len
+    }
+
+    fn emit_bound(
+        &mut self,
+        limit: NodeId,
+        len: NodeId,
+        bc: u32,
+        guard: Option<crate::ir::Guard>,
+        entry: &FrameState,
+    ) {
+        let Some(guard) = guard else {
+            return;
+        };
+        for &m in &self.g.block(self.pre).nodes {
+            let have = self.g.node(m);
+            if have.op == Op::CheckBound && have.ins[..] == [limit, len] {
+                return;
+            }
+        }
+        if self.moved.len() >= MOST {
+            return;
+        }
+        let state = self.state(entry);
+        let n = self
+            .g
+            .push_guard(self.pre, bc, Op::CheckBound, &[limit, len], state, guard);
+        self.g.place_at_end(n, self.pre);
+        self.moved.insert(n);
+    }
+
+    fn emit_check_index(
+        &mut self,
+        idx: NodeId,
+        len: NodeId,
+        bc: u32,
+        guard: Option<crate::ir::Guard>,
+        entry: &FrameState,
+    ) -> Option<NodeId> {
+        let guard = guard?;
+        for &m in &self.g.block(self.pre).nodes {
+            let have = self.g.node(m);
+            if have.op == Op::CheckIndex && have.ins[..] == [idx, len] {
+                return Some(m);
+            }
+        }
+        if self.moved.len() >= MOST {
+            return None;
+        }
+        let state = self.state(entry);
+        let n = self
+            .g
+            .push_guard(self.pre, bc, Op::CheckIndex, &[idx, len], state, guard);
+        self.g.place_at_end(n, self.pre);
+        self.moved.insert(n);
+        Some(n)
+    }
+
+    fn emit_slice(
+        &mut self,
+        base: NodeId,
+        limit: NodeId,
+        len: NodeId,
+        bc: u32,
+        guard: Option<crate::ir::Guard>,
+        entry: &FrameState,
+    ) {
+        let Some(guard) = guard else {
+            return;
+        };
+        for &m in &self.g.block(self.pre).nodes {
+            let have = self.g.node(m);
+            if have.op == Op::CheckSlice && have.ins[..] == [base, limit, len] {
+                return;
+            }
+        }
+        if self.moved.len() >= MOST {
+            return;
+        }
+        let state = self.state(entry);
+        let n = self.g.push_guard(
+            self.pre,
+            bc,
+            Op::CheckSlice,
+            &[base, limit, len],
+            state,
+            guard,
+        );
+        self.g.place_at_end(n, self.pre);
+        self.moved.insert(n);
     }
 }
 

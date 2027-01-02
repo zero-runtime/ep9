@@ -366,16 +366,38 @@ impl Verifier<'_> {
                         self.bad(Rule::Form, b, Some(n), format!("{v} needs the barrier"));
                     }
                     let elements = matches!(node.op, Op::LoadElement { .. }) && i == 2
-                        || matches!(node.op, Op::StoreElement { .. }) && i == 3;
+                        || matches!(node.op, Op::StoreElement { .. } | Op::StorePackedDouble)
+                            && i == 3;
                     let store = matches!(node.op, Op::StoreElement { .. });
                     if matches!(g.node(v).op, Op::Elements { .. }) != elements
                         || store && elements && !self.takes_cell(n)
                     {
                         self.bad(Rule::Form, b, Some(n), format!("input {i} ({v})"));
                     }
-                    let data =
-                        matches!(node.op, Op::LoadView { .. } | Op::StoreView { .. }) && i == 0;
-                    if (g.node(v).op == Op::ViewData) != data {
+                    if matches!(node.op, Op::StorePackedDouble)
+                        && i == 3
+                        && !matches!(
+                            g.node(v).op,
+                            Op::Elements { kinds }
+                                if kinds == ep9_facts::ElementsKindSet::of(ep9_facts::ElementsKind::PackedDouble)
+                        )
+                    {
+                        self.bad(Rule::Form, b, Some(n), format!("input {i} ({v})"));
+                    }
+                    let data = matches!(node.op, Op::LoadView { .. } | Op::StoreView { .. })
+                        && i == 0
+                        || matches!(node.op, Op::ViewSlice { .. }) && i == 0;
+                    let is_data = matches!(g.node(v).op, Op::ViewData)
+                        || (matches!(node.op, Op::LoadView { .. } | Op::StoreView { .. })
+                            && matches!(g.node(v).op, Op::ViewSlice { .. }));
+                    if is_data != data {
+                        self.bad(Rule::Form, b, Some(n), format!("input {i} ({v})"));
+                    }
+                    if matches!(node.op, Op::ModMagic) && i == 2 && g.node(v).op != Op::DivMagic {
+                        self.bad(Rule::Form, b, Some(n), format!("input {i} ({v})"));
+                    }
+                    if g.node(v).op == Op::DivMagic && !(matches!(node.op, Op::ModMagic) && i == 2)
+                    {
                         self.bad(Rule::Form, b, Some(n), format!("input {i} ({v})"));
                     }
                     if matches!(node.op, Op::GrowElement { .. })
@@ -739,6 +761,7 @@ impl Verifier<'_> {
                     | Op::AddField { .. }
                     | Op::LoadView { .. }
                     | Op::StoreView { .. }
+                    | Op::ViewSlice { .. }
             )
         };
         if !g.order().any(|n| uses(g.node(n).op)) {
@@ -779,6 +802,18 @@ impl Verifier<'_> {
                         _ => checks.next().is_some(),
                     };
                     match node.op {
+                        Op::ViewSlice { ty } => {
+                            let ok = object.is_some_and(|d| {
+                                g.node(d).op == Op::ViewData
+                                    && g.node(d)
+                                        .ins
+                                        .first()
+                                        .is_some_and(|&v| g.node(v).op == Op::CheckView(Some(ty)))
+                            });
+                            if !good || !ok {
+                                self.bad(Rule::View, b, Some(n), "bad view slice");
+                            }
+                        }
                         Op::LoadView { ty, inside } | Op::StoreView { ty, inside } => {
                             let holds = |n: NodeId| held.iter().any(|h| h.0 == n);
                             if !good || !is_view(g, n, ty, inside, holds) {
@@ -803,6 +838,7 @@ impl Verifier<'_> {
                         | Op::CheckValid { .. }
                         | Op::CheckIter
                         | Op::ViewData
+                        | Op::ViewSlice { .. }
                         | Op::ViewLength,
                         _,
                     ) => {
@@ -820,13 +856,24 @@ impl Verifier<'_> {
     /// V15.
     fn budgets(&mut self, a: &Analysis) {
         let g = self.g;
-        let held = |n: NodeId| {
+        let budget_val = |n: NodeId| {
             matches!(
                 g.node(n).op,
-                Op::BudgetLoad | Op::BudgetPoll { .. } | Op::BudgetStore
+                Op::BudgetLoad
+                    | Op::BudgetPoll { .. }
+                    | Op::ChunkBudget
+                    | Op::ChunkPoll { .. }
+                    | Op::ChunkBase
             )
         };
-        if !g.order().any(held) && !g.frames.iter().any(|f| f.budget.is_some()) {
+        let budget_op = |n: NodeId| {
+            budget_val(n)
+                || matches!(
+                    g.node(n).op,
+                    Op::BudgetStore | Op::ChunkEnd | Op::ChunkStore
+                )
+        };
+        if !g.order().any(budget_op) && !g.frames.iter().any(|f| f.budget.is_some()) {
             return;
         }
         // The budget nodes and the states that belong to a good loop.
@@ -836,11 +883,83 @@ impl Verifier<'_> {
             let polls = |n: NodeId| {
                 let mut ins = g.node(n).ins.iter();
                 g.node(n).op == Op::Phi
-                    && ins.any(|&v| matches!(g.node(v).op, Op::BudgetPoll { .. }))
+                    && ins.any(|&v| {
+                        matches!(g.node(v).op, Op::BudgetPoll { .. } | Op::ChunkPoll { .. })
+                    })
             };
             let Some(phi) = phis.clone().find(|&n| polls(n)) else {
                 continue;
             };
+            let is_chunk = g
+                .node(phi)
+                .ins
+                .iter()
+                .any(|&v| matches!(g.node(v).op, Op::ChunkPoll { .. }));
+            if is_chunk {
+                let from = |(&v, &p): (&NodeId, &BlockId)| match g.node(v).op {
+                    Op::BudgetLoad => !l.blocks.contains(&p) && g.node(v).block == p,
+                    Op::ChunkPoll { .. } => {
+                        l.back_edges == [p]
+                            && g.node(v).block == p
+                            && g.node(v)
+                                .ins
+                                .first()
+                                .is_some_and(|&cb| g.node(cb).op == Op::ChunkBudget)
+                    }
+                    _ => false,
+                };
+                let ins = g.node(phi).ins.iter();
+                let mut fine = ins.clone().zip(&g.block(l.header).preds).all(from);
+                for &v in ins.chain([&phi]) {
+                    good[v.index()] = true;
+                }
+                for &b in &l.blocks {
+                    for &n in &g.block(b).nodes {
+                        let op = g.node(n).op;
+                        if matches!(
+                            op,
+                            Op::ChunkEnd | Op::ChunkBudget | Op::ChunkPoll { .. } | Op::ChunkBase
+                        ) {
+                            good[n.index()] = true;
+                        }
+                        fine &= matches!(op, Op::ChunkPoll { .. } | Op::StoreElement { .. })
+                            || op.safepoint() == Safepoint::None;
+                        let guard_ok = !op.is_guard()
+                            || g.frame_of(n)
+                                .is_some_and(|f| match (f.budget, f.budget_iv) {
+                                    (Some(b), Some(iv)) => {
+                                        g.node(b).op == Op::ChunkBase
+                                            && g.node(b).ins.get(1) == Some(&phi)
+                                            && g.node(iv).repr == Repr::Int32
+                                    }
+                                    (Some(b), None) => b == phi,
+                                    _ => false,
+                                });
+                        fine &= guard_ok;
+                        good[n.index()] |= op.is_guard() && guard_ok;
+                    }
+                    for &to in g.block(b).succs.iter().filter(|t| !l.blocks.contains(t)) {
+                        let mut nodes = g.block(to).nodes.iter().copied();
+                        let store = nodes.find(|&n| g.node(n).op != Op::Phi);
+                        let ok = store.filter(|&n| match g.node(n).op {
+                            Op::BudgetStore => g.node(n).ins[..] == [phi],
+                            Op::ChunkStore => g.node(n).ins.first().is_some_and(|&base| {
+                                g.node(base).op == Op::ChunkBase
+                                    && g.node(base).ins.get(1) == Some(&phi)
+                            }),
+                            _ => false,
+                        });
+                        fine &= ok.is_some() && g.block(to).preds.len() == 1;
+                        if let Some(n) = ok {
+                            good[n.index()] = true;
+                        }
+                    }
+                }
+                if !fine {
+                    self.bad(Rule::Budget, l.header, Some(phi), "a way that loses units");
+                }
+                continue;
+            }
             let from = |(&v, &p): (&NodeId, &BlockId)| match g.node(v).op {
                 Op::BudgetLoad => !l.blocks.contains(&p) && g.node(v).block == p,
                 Op::BudgetPoll { .. } => {
@@ -881,9 +1000,10 @@ impl Verifier<'_> {
         for b in g.block_ids() {
             for &n in &g.block(b).nodes {
                 let of = |v: &NodeId| {
-                    held(*v) || g.node(*v).op == Op::Phi && g.node(*v).ins.iter().any(|&v| held(v))
+                    budget_val(*v)
+                        || g.node(*v).op == Op::Phi && g.node(*v).ins.iter().any(|&v| budget_val(v))
                 };
-                let reads = held(n) || g.uses(n).any(|v| of(&v));
+                let reads = budget_op(n) || g.uses(n).any(|v| of(&v));
                 if reads && !good[n.index()] {
                     self.bad(Rule::Budget, b, Some(n), "not in a loop with the budget");
                 }
@@ -896,7 +1016,9 @@ impl Verifier<'_> {
         let g = self.g;
         let asks = |op: Op| match op {
             Op::Int32(op) => op != op.checked(),
+            Op::DivMagic | Op::ModMagic => true,
             Op::LoadElement { inside, .. } | Op::StoreElement { inside, .. } => inside,
+            Op::StorePackedDouble => true,
             Op::LoadView { inside, .. } | Op::StoreView { inside, .. } => inside,
             _ => false,
         };
@@ -932,11 +1054,42 @@ impl Verifier<'_> {
         let mut sees = None;
         for n in work {
             let node = g.node(n);
-            let Op::Int32(op) = node.op else {
-                if !ranges.is_inside(g, n) {
-                    let text = "nothing says that the index is inside";
-                    self.bad(Rule::Bounds, node.block, Some(n), text);
+            match node.op {
+                Op::DivMagic => {
+                    let ok = node
+                        .ins
+                        .first()
+                        .is_some_and(|&u| ranges.input(g, u, n).lo >= 1);
+                    if !ok {
+                        self.bad(Rule::Inside, node.block, Some(n), "divisor may be <= 0");
+                    }
+                    continue;
                 }
+                Op::ModMagic => {
+                    let ok = match node.ins[..] {
+                        [j, u, m] => {
+                            ranges.input(g, j, n).lo >= 0
+                                && ranges.input(g, u, n).lo >= 1
+                                && g.node(m).op == Op::DivMagic
+                                && g.node(m).ins.first() == Some(&u)
+                        }
+                        _ => false,
+                    };
+                    if !ok {
+                        self.bad(Rule::Inside, node.block, Some(n), "bad mod magic inputs");
+                    }
+                    continue;
+                }
+                Op::Int32(_) => {}
+                _ => {
+                    if !ranges.is_inside(g, n) {
+                        let text = "nothing says that the index is inside";
+                        self.bad(Rule::Bounds, node.block, Some(n), text);
+                    }
+                    continue;
+                }
+            }
+            let Op::Int32(op) = node.op else {
                 continue;
             };
             let Some(l) = ranges.leaves(g, n).filter(|_| !op.is_low()) else {
@@ -998,7 +1151,23 @@ fn is_view(
 ) -> bool {
     let input = |n: NodeId, i: usize| g.node(n).ins.get(i).copied();
     let view = |of: NodeId| input(of, 0).filter(|&v| matches!(g.node(v).op, Op::CheckView(_)));
-    let Some((view_of_data, index)) = input(n, 0).and_then(view).zip(input(n, 1)) else {
+    let data = match input(n, 0) {
+        Some(d) if matches!(g.node(d).op, Op::ViewSlice { ty: t } if t == ty) => {
+            if !inside {
+                return false;
+            }
+            let Some(raw) = input(d, 0) else {
+                return false;
+            };
+            if g.node(raw).op != Op::ViewData {
+                return false;
+            }
+            raw
+        }
+        Some(d) => d,
+        None => return false,
+    };
+    let Some((view_of_data, index)) = view(data).zip(input(n, 1)) else {
         return false;
     };
     if g.node(view_of_data).op != Op::CheckView(Some(ty)) {

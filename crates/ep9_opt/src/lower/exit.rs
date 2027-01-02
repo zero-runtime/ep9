@@ -18,7 +18,7 @@
 use ep9_masm::Label;
 
 use crate::ir::{Graph, NodeId};
-use crate::mach::{Mach, Machine, Place};
+use crate::mach::{ExitLoc, Mach, Machine, Place};
 use crate::pass::Passed;
 use crate::regalloc::{Allocation, Loc};
 use crate::request::{CompileRequest, Refusal};
@@ -65,12 +65,25 @@ pub fn emit<M: Mach>(
     for s in sites {
         m.bind(s.label)?;
         // Rule B3 of `pass/poll.rs`.
-        if g.frame_of(s.guard).is_some_and(|f| f.budget.is_some()) {
+        if let Some(f) = g.frame_of(s.guard).filter(|f| f.budget.is_some()) {
+            let state = &alloc.nodes[s.guard.index()].state;
             let to = Place::Cx(req.layout.cx.budget);
-            match alloc.nodes[s.guard.index()].state.last() {
-                Some(&Loc::Gp(r)) => m.store64(r, to)?,
-                Some(&Loc::Spill(k)) => m.copy(to, Place::Spill(k))?,
-                _ => return Err(Refusal::Emit),
+            if f.budget_iv.is_some() && state.len() >= 2 {
+                let to_exit = |loc: Loc| match loc {
+                    Loc::Gp(r) => Ok(ExitLoc::Reg(r)),
+                    Loc::Spill(k) => Ok(ExitLoc::Spill(k)),
+                    Loc::Home(r) => Ok(ExitLoc::Frame(req.layout.frame.slot(r))),
+                    _ => Err(Refusal::Emit),
+                };
+                let base = to_exit(state[state.len() - 2])?;
+                let iv = to_exit(state[state.len() - 1])?;
+                m.exit_chunk_store(base, iv, req.layout.cx.budget)?;
+            } else {
+                match state.last() {
+                    Some(&Loc::Gp(r)) => m.store64(r, to)?,
+                    Some(&Loc::Spill(k)) => m.copy(to, Place::Spill(k))?,
+                    _ => return Err(Refusal::Emit),
+                }
             }
         }
         let pc = m.exit_stub(shared)?;

@@ -263,9 +263,11 @@ impl Walk<'_> {
         let same = a
             .out
             .filter(|&l| node.op.in_place() && a.ins.first() == Some(&l));
+        let protects_state =
+            node.op.is_guard() || matches!(node.op, Op::BudgetPoll { .. } | Op::ChunkPoll { .. });
         for l in own.iter().chain(a.out.iter().filter(|&&l| same != Some(l))) {
             // The exit stub and the cold block read the state after the op began.
-            if a.state.contains(l) && node.frame.is_some() && node.op.is_guard() {
+            if a.state.contains(l) && node.frame.is_some() && protects_state {
                 return Err(Wrong::Clash(n, *l));
             }
         }

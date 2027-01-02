@@ -308,6 +308,10 @@ pub struct Ranges<'a> {
     list: Vec<NodeId>,
     /// The index and the op of each element op and of each check of an index, sorted (rule R8).
     indexes: Vec<(NodeId, NodeId)>,
+    /// All `Op::CheckBound` nodes in the graph.
+    bounds: Vec<NodeId>,
+    /// All `Op::CheckSlice` nodes in the graph.
+    slices: Vec<NodeId>,
     /// By node: its place in its block, for a graph with one of them.
     place: Vec<u32>,
     /// `None` for a graph that reads no length of an array or of a typed array.
@@ -322,6 +326,8 @@ impl<'a> Ranges<'a> {
         let mut edge = vec![None; g.blocks.len()];
         let mut list = Vec::new();
         let mut indexes = Vec::new();
+        let mut bounds = Vec::new();
+        let mut slices = Vec::new();
         for b in g.block_ids() {
             let block = g.block(b);
             for &n in &block.nodes {
@@ -331,6 +337,14 @@ impl<'a> Ranges<'a> {
                     Op::LoadElement { .. } | Op::StoreElement { .. } | Op::GrowElement { .. } => {
                         ins.get(1)
                     }
+                    Op::CheckBound => {
+                        bounds.push(n);
+                        None
+                    }
+                    Op::CheckSlice => {
+                        slices.push(n);
+                        None
+                    }
                     _ => None,
                 };
                 indexes.extend(index.map(|&i| (i, n)));
@@ -339,6 +353,8 @@ impl<'a> Ranges<'a> {
                     g.node(n).op,
                     Op::Phi
                         | Op::Int32(_)
+                        | Op::ModMagic
+                        | Op::ChunkEnd
                         | Op::ConstInt32(_)
                         | Op::ArrayLength
                         | Op::StringLength
@@ -367,7 +383,7 @@ impl<'a> Ranges<'a> {
         let length = list.iter().any(is_length);
         indexes.sort_unstable();
         let mut place = Vec::new();
-        if !indexes.is_empty() {
+        if !indexes.is_empty() || !bounds.is_empty() || !slices.is_empty() {
             place = vec![0; g.nodes.len()];
             for b in g.block_ids() {
                 for (i, &n) in (0u32..).zip(&g.block(b).nodes) {
@@ -378,6 +394,8 @@ impl<'a> Ranges<'a> {
         Ranges {
             a,
             indexes,
+            bounds,
+            slices,
             place,
             changes: length.then(|| Changes::new(g)),
             of: vec![Range::FULL; g.nodes.len()],
@@ -436,6 +454,8 @@ impl<'a> Ranges<'a> {
                 Op::LoadView { ty, .. } => Range::element(ty),
                 Op::Clz32 => Range::new(0, 32),
                 Op::CodeUnit => Range::new(0, 0xffff),
+                Op::ModMagic => Range::of(Int32Op::ModIn, one(self, 0), one(self, 1)),
+                Op::ChunkEnd => one(self, 0).join(one(self, 1)),
                 Op::Int32(op) => Range::of(op, one(self, 0), one(self, 1)),
                 _ => Range::FULL,
             };
@@ -470,7 +490,18 @@ impl<'a> Ranges<'a> {
     /// The range of the input `v` where the node `n` reads it.
     pub fn input(&self, g: &Graph, v: NodeId, n: NodeId) -> Range {
         let b = g.node(n).block;
-        let r = self.at(g, v, b);
+        let mut r = self.at(g, v, b);
+        for &m in &self.bounds {
+            let bound = g.node(m);
+            if bound.block == b
+                && bound.ins.get(1) == Some(&v)
+                && self.place[m.index()] < self.place[n.index()]
+                && let Some(&lo_node) = bound.ins.first()
+                && let Op::ConstInt32(k) = g.node(lo_node).op
+            {
+                r = r.below(Cond::Ge, Range::one(k));
+            }
+        }
         self.below_index(g, v, b, Some(n)).map_or(r, |o| r.both(o))
     }
 
@@ -492,6 +523,17 @@ impl<'a> Ranges<'a> {
             r = r.below(c, self.of[o.index()]);
             false
         });
+        for &m in &self.bounds {
+            let bound = g.node(m);
+            if bound.ins.get(1) == Some(&v)
+                && bound.block != b
+                && self.a.dominates(bound.block, b)
+                && let Some(&lo_node) = bound.ins.first()
+                && let Op::ConstInt32(k) = g.node(lo_node).op
+            {
+                r = r.below(Cond::Ge, Range::one(k));
+            }
+        }
         r
     }
 
@@ -521,22 +563,174 @@ impl<'a> Ranges<'a> {
         false
     }
 
+    /// True if guard `m` strictly dominates node `n`.
+    fn dominates_node(&self, g: &Graph, m: NodeId, n: NodeId) -> bool {
+        let (mb, nb) = (g.node(m).block, g.node(n).block);
+        if mb == nb {
+            self.place[m.index()] < self.place[n.index()]
+        } else {
+            self.a.dominates(mb, nb)
+        }
+    }
+
+    /// True if a dominating `CheckBound(limit, len)` proves `limit <= array.length` at `n`.
+    fn has_bound(&self, g: &Graph, limit: NodeId, array: NodeId, length: Op, n: NodeId) -> bool {
+        self.bounds.iter().any(|&m| {
+            let bound = g.node(m);
+            bound.ins.first() == Some(&limit)
+                && self.dominates_node(g, m, n)
+                && bound.ins.get(1).is_some_and(|&len| {
+                    let l = g.node(len);
+                    l.op == length
+                        && l.ins.first().is_some_and(|&a| g.js(a) == g.js(array))
+                        && self.length_holds(g, len, n)
+                })
+        })
+    }
+
+    /// True if a dominating `CheckBound(ConstInt32(k), len)` proves `k <= array.length` with `k > hi`.
+    fn has_const_bound(&self, g: &Graph, hi: i32, array: NodeId, length: Op, n: NodeId) -> bool {
+        self.bounds.iter().any(|&m| {
+            let bound = g.node(m);
+            self.dominates_node(g, m, n)
+                && bound
+                    .ins
+                    .first()
+                    .is_some_and(|&c| matches!(g.node(c).op, Op::ConstInt32(k) if k > hi))
+                && bound.ins.get(1).is_some_and(|&len| {
+                    let l = g.node(len);
+                    l.op == length
+                        && l.ins.first().is_some_and(|&a| g.js(a) == g.js(array))
+                        && self.length_holds(g, len, n)
+                })
+        })
+    }
+
+    /// True if a dominating `CheckSlice(base, limit, len)` proves `0 <= base + idx < view.length` at `n`.
+    pub fn has_slice(
+        &self,
+        g: &Graph,
+        base: NodeId,
+        limit: NodeId,
+        array: NodeId,
+        n: NodeId,
+    ) -> bool {
+        self.slices.iter().any(|&m| {
+            let s = g.node(m);
+            s.ins.first() == Some(&base)
+                && s.ins.get(1) == Some(&limit)
+                && self.dominates_node(g, m, n)
+                && s.ins.get(2).is_some_and(|&len| {
+                    let l = g.node(len);
+                    l.op == Op::ViewLength
+                        && l.ins.first().is_some_and(|&a| g.js(a) == g.js(array))
+                        && self.length_holds(g, len, n)
+                })
+        })
+    }
+
+    /// The dominating `CheckSlice` `(base, limit, slice_node)` matching `(base, iv, view)` at `n`.
+    pub fn matching_slice(
+        &self,
+        g: &Graph,
+        base: NodeId,
+        iv: NodeId,
+        array: NodeId,
+        n: NodeId,
+    ) -> Option<NodeId> {
+        let block = g.node(n).block;
+        if self.at(g, iv, block).can_be_negative() {
+            return None;
+        }
+        let mut found = None;
+        self.conditions(g, iv, block, |c, limit| {
+            if c != Cond::Lt {
+                return false;
+            }
+            for &m in &self.slices {
+                let s = g.node(m);
+                if s.ins.first() == Some(&base)
+                    && s.ins.get(1) == Some(&limit)
+                    && self.dominates_node(g, m, n)
+                    && s.ins.get(2).is_some_and(|&len| {
+                        let l = g.node(len);
+                        l.op == Op::ViewLength
+                            && l.ins.first().is_some_and(|&a| g.js(a) == g.js(array))
+                            && self.length_holds(g, len, n)
+                    })
+                {
+                    found = Some(m);
+                    return true;
+                }
+            }
+            false
+        });
+        found
+    }
+
     /// True if the element op or the view op `n` reads inside its array: the index is not negative, a compare above it says
-    /// that the index is below the length of this array, and the length is still the same.
+    /// that the index is below the length of this array (or below a preheader-checked limit), and the length is still the same.
     pub fn is_inside(&self, g: &Graph, n: NodeId) -> bool {
         let node = g.node(n);
+        let unwrap_limit = |lim: NodeId| -> NodeId {
+            match g.node(lim).op {
+                Op::ChunkEnd => g.node(lim).ins.get(1).copied().unwrap_or(lim),
+                _ => lim,
+            }
+        };
+        if matches!(node.op, Op::LoadView { .. } | Op::StoreView { .. })
+            && let Some(&first) = node.ins.first()
+            && let Op::ViewSlice { .. } = g.node(first).op
+            && let Some(&index) = node.ins.get(1)
+            && let [data, base] = g.node(first).ins[..]
+            && g.node(data).op == Op::ViewData
+            && let Some(&view) = g.node(data).ins.first()
+        {
+            if self.at(g, index, node.block).can_be_negative() {
+                return false;
+            }
+            return self.conditions(g, index, node.block, |c, limit| {
+                let lim = unwrap_limit(limit);
+                c == Cond::Lt
+                    && (self.has_slice(g, base, limit, view, n)
+                        || (lim != limit && self.has_slice(g, base, lim, view, n)))
+            });
+        }
         let Some((array, index, length)) = place(g, n) else {
             return false;
         };
-        if self.at(g, index, node.block).can_be_negative() {
+        if length == Op::ArrayLength
+            && g.node(index).op == Op::CheckIndex
+            && let &[_, len] = &g.node(index).ins[..]
+            && g.node(len).op == Op::ArrayLength
+            && g.node(len)
+                .ins
+                .first()
+                .is_some_and(|&a| g.js(a) == g.js(array))
+            && self.length_holds(g, len, n)
+        {
+            return true;
+        }
+        let r = self.at(g, index, node.block);
+        if r.can_be_negative() {
             return false;
         }
+        if r.hi < i32::MAX && self.has_const_bound(g, r.hi, array, length, n) {
+            return true;
+        }
         self.conditions(g, index, node.block, |c, limit| {
-            let l = g.node(limit);
-            c == Cond::Lt
-                && l.op == length
-                && l.ins.first().is_some_and(|&a| g.js(a) == g.js(array))
-                && self.length_holds(g, limit, n)
+            if c != Cond::Lt {
+                return false;
+            }
+            let check = |lim: NodeId| {
+                let l = g.node(lim);
+                (l.op == length
+                    && l.ins.first().is_some_and(|&a| g.js(a) == g.js(array))
+                    && self.length_holds(g, lim, n))
+                    || self.has_bound(g, lim, array, length, n)
+            };
+            let lim = unwrap_limit(limit);
+            check(limit) || (lim != limit && check(lim))
         })
     }
 
@@ -590,7 +784,9 @@ fn place(g: &Graph, n: NodeId) -> Option<(NodeId, NodeId, Op)> {
     let node = g.node(n);
     let (&first, &index) = (node.ins.first()?, node.ins.get(1)?);
     match node.op {
-        Op::LoadElement { .. } | Op::StoreElement { .. } => Some((first, index, Op::ArrayLength)),
+        Op::LoadElement { .. } | Op::StoreElement { .. } | Op::StorePackedDouble => {
+            Some((first, index, Op::ArrayLength))
+        }
         Op::LoadView { .. } | Op::StoreView { .. } => {
             let data = g.node(first);
             let check = g.node(index);

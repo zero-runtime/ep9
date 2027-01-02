@@ -107,6 +107,8 @@ pub struct Allocation {
     pub at_start: Vec<Vec<Move>>,
     /// By block: the moves before its `Jump`. Empty for a block that ends in another way.
     pub at_end: Vec<Vec<Move>>,
+    /// By block: live register assignments `(value, Loc::Gp | Loc::Fp)` at block entry (for loop fast paths).
+    pub entry_regs: Vec<Vec<(NodeId, Loc)>>,
     /// The number of native slots.
     pub spills: u32,
 }

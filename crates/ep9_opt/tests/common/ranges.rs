@@ -155,7 +155,7 @@ pub const RANGES: &[Row] = &[
         "function f(x) { return (x & 255) % 8 + (x & 255) % 7; }",
         ONE,
         ANY1,
-        [3, 0],
+        [2, 0],
     ),
     (
         "function f(x, y) { return (x & 255) % y; }",
@@ -401,7 +401,7 @@ pub const RANGES: &[Row] = &[
         "function f(p, q, n) { var s = 0; for (var i = 0; i < p.length; i++) s += q[i]; return s; }",
         PAIR,
         PAIRS,
-        [1, 0],
+        [1, 1],
     ),
     (
         "function f(p, q, n) { var s = 0; for (var i = 0; i < p.length; i++) { s += p[i]; if (i === n) p = q; } return s; }",
