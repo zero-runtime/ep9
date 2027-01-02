@@ -1,0 +1,25 @@
+test:fail 1 hangs <- testAborted "ab-be1">
+test:fail 0 abort in beforeEach <ERR_TEST_FAILURE subtestsFailed "1 subtest failed" cause="1 subtest failed">
+test:fail 1 hangs <- testAborted "ab-be2">
+test:fail 0 abort in beforeEach with timeout <ERR_TEST_FAILURE subtestsFailed "1 subtest failed" cause="1 subtest failed">
+test:fail 1 child <- testAborted "ab-pbefore">
+test:fail 0 abort in parent before <ERR_TEST_FAILURE subtestsFailed "1 subtest failed" cause="1 subtest failed">
+test:fail 1 never <ERR_TEST_FAILURE cancelledByParent "test did not finish before its parent and was cancelled" cause="test did not finish before its parent and was cancelled">
+test:fail 0 abort in suite before <- testAborted "ab-suite">
+test:fail 0 abort beats timeout <- testAborted "ab-early">
+test:pass 1 fast -
+test:fail 1 slow <ERR_TEST_FAILURE hookFailed "failed running beforeEach hook" cause="test timed out after 80ms">
+test:fail 0 conc beforeEach timeout <ERR_TEST_FAILURE subtestsFailed "1 subtest failed" cause="1 subtest failed">
+test:fail 1 slow <ERR_TEST_FAILURE hookFailed "failed running beforeEach hook" cause="test timed out after 80ms">
+test:pass 1 fast -
+test:fail 0 conc beforeEach timeout reverse <ERR_TEST_FAILURE subtestsFailed "1 subtest failed" cause="1 subtest failed">
+test:pass 1 fast -
+test:fail 1 slow <ERR_TEST_FAILURE hookFailed "failed running afterEach hook" cause="test timed out after 80ms">
+test:fail 0 conc afterEach timeout <ERR_TEST_FAILURE subtestsFailed "1 subtest failed" cause="1 subtest failed">
+test:fail 1 a <ERR_TEST_FAILURE hookFailed "failed running beforeEach hook" cause=<- testAborted "ab-hook">>
+test:fail 1 b <ERR_TEST_FAILURE hookFailed "failed running beforeEach hook" cause=<- testAborted "ab-hook">>
+test:fail 0 conc beforeEach signal <ERR_TEST_FAILURE subtestsFailed "2 subtests failed" cause="2 subtests failed">
+log: be1,body1:true,ae1,be2,body2:true,ae2,pbefore,child:true,sbefore,c1-fast,c2-fast
+child test:pass stderr-at-exit -
+stderr: "err-line-1\nerr-line-2\nerr-line-3\n"
+exitCode: undefined

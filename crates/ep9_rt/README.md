@@ -700,10 +700,10 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
 A built-in module or a web class is a table (`fn(&mut HostTable)`) in its own Rust file, made at the first
 use. State that node shows is a property; state that node hides is a private field; Rust keeps ids. A
 member that node calls by its public name is read at each step. Async work is an answer (F1) or a flow of
-steps (F2, `src/flow.rs`). No `.js` or `.mjs` library files remain; the 8 files that stay are strict
+steps (F2, `src/flow.rs`). No `.js` or `.mjs` library files remain; the 9 files that stay are strict
 TypeScript with 0 `any` (`tsconfig.lib.json`, checked by `cargo xtask lib-types`, compiled with 0 bytecode
-overhead): the 5 lazy async generators (`src/node/lib/stream_iter.ts`, `stream_from.ts`,
-`timers_interval.ts`, `fs_lines.ts`, `fs_watch.ts`, R2) and the 3 start lines (`src/module/lib/boot.ts`, `entry.mts`,
+overhead): the 6 lazy files of async generators (`src/node/lib/stream_iter.ts`, `stream_from.ts`,
+`timers_interval.ts`, `fs_lines.ts`, `fs_watch.ts`, `test_reporters.ts`, R2) and the 3 start lines (`src/module/lib/boot.ts`, `entry.mts`,
 `entry_serve.mts`). A new JS/TS file needs the measured number of H40 row 6 at its head. Accepted
 host-function differences from node: `Function.prototype.toString` returns `[native code]`, library stack
 frames omit internal helpers and line/column positions, and `async` library members are host functions
@@ -997,6 +997,37 @@ requests and the queue of answers.
   - `v8.promiseHooks` is not there.
 - Tests: `tests/e2e/context/` and `tests/e2e/node/{diagnostics_channel,diagnostics_core,punycode}.js` against node;
   `crates/ep9_builtins/tests/async_context.rs` for the engine alone; `crates/ep9_cli/tests/addons.rs` for addons.
+
+## node:test, and `ep9 run --test`
+
+```text
+ test(name, options, fn) ─► harness.rs ─► tree.rs ─► run.rs: before hooks ─► fn ─► its subtests ─► its plan ─► after hooks
+                                                        │
+ events.rs: test:start, test:pass, test:fail, ..  ◄─────┘ in the order of the tests ─► report.rs: spec, tap, dot, junit, lcov
+      ▲
+ runner.rs: a process for each file (wire.rs: its events as bytes of the V8 format), or `import` in this one (isolation none)
+```
+
+| Module | Files | What is here |
+|---|---|---|
+| `node:test` | `test_runner/` (Rust only) | all but coverage and the watch mode: tests, suites, hooks, plans, snapshots, `run()`, mocks of functions, properties, timers, dates and modules |
+| `node:test/reporters` | `test_runner/report.rs`; the loops of `dot`, `tap` and `junit` in `lib/test_reporters.ts` | `spec`, `tap`, `dot`, `junit`, `lcov` |
+| `assert.CallTracker` | `assert/call_tracker.rs` | all |
+
+- `ep9 run --test [patterns]` takes node's flags: `--test-only`, `--test-name-pattern`, `--test-skip-pattern`,
+  `--test-reporter`, `--test-reporter-destination`, `--test-concurrency`, `--test-timeout`, `--test-isolation`, `--test-shard`,
+  `--test-force-exit`, `--test-update-snapshots`, `--test-global-setup`, `--test-rerun-failures`, `--test-randomize`,
+  `--test-random-seed`, `--experimental-test-tag-filter` and `--experimental-test-module-mocks`. With no pattern it takes the
+  files that have the names of tests.
+- The numbers, the flags and the lists of a test are in Rust (`tree::Node`); its values are in one record for each test.
+- Not as in node:
+  - Coverage: a run that asks for it gives the warning that a node with no inspector gives, and goes on. No `--watch`, and
+    `run({ watch: true })` throws.
+  - The stack of an error has no frames of node's own files.
+  - `mock.method` puts a method back whose name is a symbol. In node such a method is broken after `restore()`.
+  - An `AbortError` of a child keeps its name and its text. node shows an empty error.
+  - `process.execArgv` of a child has no flags.
+- Tests: `tests/e2e/node_test/`, `tests/e2e/assert/call_tracker.js` against node; the units in `src/node/test_runner/`.
 
 ## node:util (map M4 S4 RT-NODE-B, the util part)
 

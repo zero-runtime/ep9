@@ -462,7 +462,7 @@ fn is_prototype_of<'s>(cx: &mut Cx<'s>, proto_target: Local<'s>, v: Local<'s>) -
 
 #[cold]
 #[inline(never)]
-fn inner_ok<'s>(
+pub(super) fn inner_ok<'s>(
     cx: &mut Cx<'s>,
     data: Data<'s>,
     fn_val: Local<'s>,

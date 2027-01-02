@@ -26,7 +26,7 @@ mod emitter;
 mod hooks;
 mod resource;
 pub(crate) mod scope;
-mod storage;
+pub(super) mod storage;
 
 use ep9_vm::{
     Args, Cx, HostDataForm, HostTable, IntrinsicId, JsObject, JsResult, Local, PropertyDescriptor,

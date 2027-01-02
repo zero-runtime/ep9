@@ -338,6 +338,19 @@ pub(crate) fn new_error<'s>(
     Ok(e)
 }
 
+/// `new ERR_TEST_FAILURE(error, failureType)` of `node:test`; `message` is the text of `error`.
+pub(crate) fn test_failure<'s>(
+    cx: &mut Cx<'s>,
+    message: Local<'s, JsString>,
+    why: Local<'s>,
+    error: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let e = new_error(cx, Code::TestFailure, message)?;
+    define(cx, e, "failureType", why)?;
+    define(cx, e, "cause", error)?;
+    Ok(e.into())
+}
+
 /// The own `code`, and the mark for the head of the stack: `TypeError [ERR_X]: message`.
 fn set_code<'s>(cx: &mut Cx<'s>, e: Local<'s, JsObject>, code: Local<'s>) -> JsResult<()> {
     define(cx, e, "code", code)?;

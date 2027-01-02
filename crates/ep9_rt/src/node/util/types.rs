@@ -298,7 +298,10 @@ fn own<'s>(
     cx.get_own_property(o, key)
 }
 
-fn is_arguments_like<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bool> {
+pub(in crate::node) fn is_arguments_like<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+) -> JsResult<bool> {
     if cx.is_proxy(o) || o.is_callable() || cx.is_array(o) {
         return Ok(false);
     }
@@ -358,7 +361,10 @@ fn is_generator_like<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bo
     Ok(false)
 }
 
-fn is_namespace_like<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bool> {
+pub(in crate::node) fn is_namespace_like<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+) -> JsResult<bool> {
     if cx.is_proxy(o) || o.is_callable() {
         return Ok(false);
     }

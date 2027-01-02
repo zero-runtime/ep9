@@ -1,0 +1,223 @@
+===== plain
+test:enqueue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:enqueue { nesting: 0, name: "suite", type: "suite", line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "suite", type: "suite", line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:enqueue { nesting: 0, name: "value", type: "test", line: 13, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:enqueue { nesting: 0, name: "cause", type: "test", line: 14, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:enqueue { nesting: 0, name: "data", type: "test", line: 15, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:enqueue { nesting: 1, name: "a", type: "test", line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:dequeue { nesting: 1, name: "a", type: "test", line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:enqueue { nesting: 1, name: "b", type: "test", line: 11, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:complete { name: "a", nesting: 1, testNumber: 1, details: { type: "test", classname: "suite", passed: true }, line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:start { nesting: 0, name: "suite", line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:start { nesting: 1, name: "a", line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:pass { name: "a", nesting: 1, testNumber: 1, details: { type: "test", classname: "suite" }, classname: "suite", line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:diagnostic { nesting: 1, message: "a note", level: "info", line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:dequeue { nesting: 1, name: "b", type: "suite", line: 11, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:complete { name: "b", nesting: 1, testNumber: 2, details: { type: "test", classname: "suite", passed: true }, line: 11, column: 5, file: "DIR/files.js", skip: "no", entryFile: "DIR/files.js" }
+test:start { nesting: 1, name: "b", line: 11, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:pass { name: "b", nesting: 1, testNumber: 2, details: { type: "test", classname: "suite" }, classname: "suite", line: 11, column: 5, file: "DIR/files.js", skip: "no", entryFile: "DIR/files.js" }
+test:complete { name: "suite", nesting: 0, testNumber: 1, details: { type: "suite", passed: true }, line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:plan { nesting: 1, count: 2, line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:pass { name: "suite", nesting: 0, testNumber: 1, details: { type: "suite" }, line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "value", type: "test", line: 13, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:complete { name: "value", nesting: 0, testNumber: 2, details: { type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "with members" <TypeError X undefined "with members" - list=[1,{ a: 2 }]> >, passed: false }, line: 13, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:start { nesting: 0, name: "value", line: 13, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:fail { name: "value", nesting: 0, testNumber: 2, details: { type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "with members" <TypeError X undefined "with members" - list=[1,{ a: 2 }]> > }, line: 13, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "cause", type: "test", line: 14, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:complete { name: "cause", nesting: 0, testNumber: 3, details: { type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "outer" <Error undefined undefined "outer" <Error undefined undefined "inner" - > > >, passed: false }, line: 14, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:start { nesting: 0, name: "cause", line: 14, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:fail { name: "cause", nesting: 0, testNumber: 3, details: { type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "outer" <Error undefined undefined "outer" <Error undefined undefined "inner" - > > > }, line: 14, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "data", type: "test", line: 15, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:enqueue { nesting: 1, name: "below", type: "test", line: 15, column: 55, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:dequeue { nesting: 1, name: "below", type: "test", line: 15, column: 55, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:complete { name: "below", nesting: 1, testNumber: 1, details: { type: "test", classname: "data", passed: true }, line: 15, column: 55, file: "DIR/files.js", todo: true, entryFile: "DIR/files.js" }
+test:start { nesting: 0, name: "data", line: 15, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:start { nesting: 1, name: "below", line: 15, column: 55, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:pass { name: "below", nesting: 1, testNumber: 1, details: { type: "test", classname: "data" }, classname: "data", line: 15, column: 55, file: "DIR/files.js", todo: true, entryFile: "DIR/files.js" }
+test:complete { name: "data", nesting: 0, testNumber: 4, details: { type: "test", passed: true }, line: 15, column: 3, file: "DIR/files.js", todo: true, entryFile: "DIR/files.js" }
+test:plan { nesting: 1, count: 1, line: 15, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:pass { name: "data", nesting: 0, testNumber: 4, details: { type: "test" }, line: 15, column: 3, file: "DIR/files.js", todo: true, entryFile: "DIR/files.js" }
+test:summary { success: false, counts: { tests: 6, failed: 2, passed: 1, cancelled: 0, skipped: 1, todo: 2, topLevel: 4, suites: 1 }, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:complete { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <Error ERR_TEST_FAILURE subtestsFailed "test failed" "test failed" exitCode=1,signal=null>, passed: false }, line: 1, column: 1, file: "DIR/files.js" }
+test:plan { nesting: 0, count: 4 }
+test:diagnostic { nesting: 0, message: "tests 6", level: "info" }
+test:diagnostic { nesting: 0, message: "suites 1", level: "info" }
+test:diagnostic { nesting: 0, message: "pass 1", level: "info" }
+test:diagnostic { nesting: 0, message: "fail 2", level: "info" }
+test:diagnostic { nesting: 0, message: "cancelled 0", level: "info" }
+test:diagnostic { nesting: 0, message: "skipped 1", level: "info" }
+test:diagnostic { nesting: 0, message: "todo 2", level: "info" }
+test:diagnostic
+test:summary { success: false, counts: { tests: 6, failed: 2, passed: 1, cancelled: 0, skipped: 1, todo: 2, topLevel: 4, suites: 1 }, file: undefined }
+"out of plain\nin a\n"
+"err child-v8 1 own true\n"
+===== exit
+test:enqueue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:complete { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "test failed" "test failed" exitCode=4,signal=null>, passed: false }, line: 1, column: 1, file: "DIR/files.js" }
+test:start { nesting: 0, name: "DIR/files.js", line: 1, column: 1, file: "DIR/files.js" }
+test:fail { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "test failed" "test failed" exitCode=4,signal=null> }, line: 1, column: 1, file: "DIR/files.js" }
+test:plan { nesting: 0, count: 1 }
+test:diagnostic { nesting: 0, message: "tests 1", level: "info" }
+test:diagnostic { nesting: 0, message: "suites 0", level: "info" }
+test:diagnostic { nesting: 0, message: "pass 0", level: "info" }
+test:diagnostic { nesting: 0, message: "fail 1", level: "info" }
+test:diagnostic { nesting: 0, message: "cancelled 0", level: "info" }
+test:diagnostic { nesting: 0, message: "skipped 0", level: "info" }
+test:diagnostic { nesting: 0, message: "todo 0", level: "info" }
+test:diagnostic
+test:summary { success: false, counts: { tests: 1, failed: 1, passed: 0, cancelled: 0, skipped: 0, todo: 0, topLevel: 1, suites: 0 }, file: undefined }
+"out of exit\n"
+===== throw
+test:enqueue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:complete { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "test failed" "test failed" exitCode=1,signal=null>, passed: false }, line: 1, column: 1, file: "DIR/files.js" }
+test:start { nesting: 0, name: "DIR/files.js", line: 1, column: 1, file: "DIR/files.js" }
+test:fail { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "test failed" "test failed" exitCode=1,signal=null> }, line: 1, column: 1, file: "DIR/files.js" }
+test:plan { nesting: 0, count: 1 }
+test:diagnostic { nesting: 0, message: "tests 1", level: "info" }
+test:diagnostic { nesting: 0, message: "suites 0", level: "info" }
+test:diagnostic { nesting: 0, message: "pass 0", level: "info" }
+test:diagnostic { nesting: 0, message: "fail 1", level: "info" }
+test:diagnostic { nesting: 0, message: "cancelled 0", level: "info" }
+test:diagnostic { nesting: 0, message: "skipped 0", level: "info" }
+test:diagnostic { nesting: 0, message: "todo 0", level: "info" }
+test:diagnostic
+test:summary { success: false, counts: { tests: 1, failed: 1, passed: 0, cancelled: 0, skipped: 0, todo: 0, topLevel: 1, suites: 0 }, file: undefined }
+"out of throw\n"
+===== nothing
+test:enqueue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:complete { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", passed: true }, line: 1, column: 1, file: "DIR/files.js" }
+test:start { nesting: 0, name: "DIR/files.js", line: 1, column: 1, file: "DIR/files.js" }
+test:pass { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test" }, line: 1, column: 1, file: "DIR/files.js" }
+test:plan { nesting: 0, count: 1 }
+test:diagnostic { nesting: 0, message: "tests 1", level: "info" }
+test:diagnostic { nesting: 0, message: "suites 0", level: "info" }
+test:diagnostic { nesting: 0, message: "pass 1", level: "info" }
+test:diagnostic { nesting: 0, message: "fail 0", level: "info" }
+test:diagnostic { nesting: 0, message: "cancelled 0", level: "info" }
+test:diagnostic { nesting: 0, message: "skipped 0", level: "info" }
+test:diagnostic { nesting: 0, message: "todo 0", level: "info" }
+test:diagnostic
+test:summary { success: true, counts: { tests: 1, failed: 0, passed: 1, cancelled: 0, skipped: 0, todo: 0, topLevel: 1, suites: 0 }, file: undefined }
+"out of nothing\nno test\n"
+===== for ever
+test:enqueue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:enqueue { nesting: 0, name: "a", type: "test", line: 20, column: 27, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "a", type: "test", line: 20, column: 27, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:complete { name: "a", nesting: 0, testNumber: 1, details: { type: "test", passed: true }, line: 20, column: 27, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:start { nesting: 0, name: "a", line: 20, column: 27, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:pass { name: "a", nesting: 0, testNumber: 1, details: { type: "test" }, line: 20, column: 27, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:complete { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <AbortError 20 testAborted "This operation was aborted" - >, passed: false }, line: 1, column: 1, file: "DIR/files.js" }
+test:start { nesting: 0, name: "DIR/files.js", line: 1, column: 1, file: "DIR/files.js" }
+test:fail { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <AbortError 20 testAborted "This operation was aborted" - > }, line: 1, column: 1, file: "DIR/files.js" }
+test:plan { nesting: 0, count: 2 }
+test:diagnostic { nesting: 0, message: "tests 2", level: "info" }
+test:diagnostic { nesting: 0, message: "suites 0", level: "info" }
+test:diagnostic { nesting: 0, message: "pass 1", level: "info" }
+test:diagnostic { nesting: 0, message: "fail 0", level: "info" }
+test:diagnostic { nesting: 0, message: "cancelled 1", level: "info" }
+test:diagnostic { nesting: 0, message: "skipped 0", level: "info" }
+test:diagnostic { nesting: 0, message: "todo 0", level: "info" }
+test:diagnostic
+test:summary { success: false, counts: { tests: 2, failed: 0, passed: 1, cancelled: 1, skipped: 0, todo: 0, topLevel: 2, suites: 0 }, file: undefined }
+"out of for ever\n"
+===== signal
+test:enqueue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:complete { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "test failed" "test failed" exitCode=null,signal="SIGKILL">, passed: false }, line: 1, column: 1, file: "DIR/files.js" }
+test:start { nesting: 0, name: "DIR/files.js", line: 1, column: 1, file: "DIR/files.js" }
+test:fail { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <Error ERR_TEST_FAILURE testCodeFailure "test failed" "test failed" exitCode=null,signal="SIGKILL"> }, line: 1, column: 1, file: "DIR/files.js" }
+test:plan { nesting: 0, count: 1 }
+test:diagnostic { nesting: 0, message: "tests 1", level: "info" }
+test:diagnostic { nesting: 0, message: "suites 0", level: "info" }
+test:diagnostic { nesting: 0, message: "pass 0", level: "info" }
+test:diagnostic { nesting: 0, message: "fail 1", level: "info" }
+test:diagnostic { nesting: 0, message: "cancelled 0", level: "info" }
+test:diagnostic { nesting: 0, message: "skipped 0", level: "info" }
+test:diagnostic { nesting: 0, message: "todo 0", level: "info" }
+test:diagnostic
+test:summary { success: false, counts: { tests: 1, failed: 1, passed: 0, cancelled: 0, skipped: 0, todo: 0, topLevel: 1, suites: 0 }, file: undefined }
+"out of signal\n"
+===== bytes
+test:enqueue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:complete { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <Error ERR_TEST_FAILURE uncaughtException "Unable to deserialize cloned data due to invalid or unsupported version." <Error undefined undefined "Unable to deserialize cloned data due to invalid or unsupported version." - > >, passed: false }, line: 1, column: 1, file: "DIR/files.js" }
+test:start { nesting: 0, name: "DIR/files.js", line: 1, column: 1, file: "DIR/files.js" }
+test:fail { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <Error ERR_TEST_FAILURE uncaughtException "Unable to deserialize cloned data due to invalid or unsupported version." <Error undefined undefined "Unable to deserialize cloned data due to invalid or unsupported version." - > > }, line: 1, column: 1, file: "DIR/files.js" }
+test:plan { nesting: 0, count: 1 }
+test:diagnostic { nesting: 0, message: "tests 1", level: "info" }
+test:diagnostic { nesting: 0, message: "suites 0", level: "info" }
+test:diagnostic { nesting: 0, message: "pass 0", level: "info" }
+test:diagnostic { nesting: 0, message: "fail 1", level: "info" }
+test:diagnostic { nesting: 0, message: "cancelled 0", level: "info" }
+test:diagnostic { nesting: 0, message: "skipped 0", level: "info" }
+test:diagnostic { nesting: 0, message: "todo 0", level: "info" }
+test:diagnostic
+test:summary { success: false, counts: { tests: 1, failed: 1, passed: 0, cancelled: 0, skipped: 0, todo: 0, topLevel: 1, suites: 0 }, file: undefined }
+"out of bytes\n"
+===== plain
+test:enqueue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:enqueue { nesting: 0, name: "suite", type: "suite", line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "suite", type: "suite", line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:enqueue { nesting: 1, name: "a", type: "test", line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:dequeue { nesting: 1, name: "a", type: "test", line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:complete { name: "a", nesting: 1, testNumber: 1, details: { type: "test", classname: "suite", passed: true }, line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:start { nesting: 0, name: "suite", line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:start { nesting: 1, name: "a", line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:pass { name: "a", nesting: 1, testNumber: 1, details: { type: "test", classname: "suite" }, classname: "suite", line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:diagnostic { nesting: 1, message: "a note", level: "info", line: 10, column: 5, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:complete { name: "suite", nesting: 0, testNumber: 1, details: { type: "suite", passed: true }, line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:plan { nesting: 1, count: 1, line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:pass { name: "suite", nesting: 0, testNumber: 1, details: { type: "suite" }, line: 9, column: 3, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:summary { success: true, counts: { tests: 1, failed: 0, passed: 1, cancelled: 0, skipped: 0, todo: 0, topLevel: 1, suites: 1 }, file: "DIR/files.js", entryFile: "DIR/files.js" }
+test:complete { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", passed: true }, line: 1, column: 1, file: "DIR/files.js" }
+test:plan { nesting: 0, count: 1 }
+test:diagnostic { nesting: 0, message: "tests 1", level: "info" }
+test:diagnostic { nesting: 0, message: "suites 1", level: "info" }
+test:diagnostic { nesting: 0, message: "pass 1", level: "info" }
+test:diagnostic { nesting: 0, message: "fail 0", level: "info" }
+test:diagnostic { nesting: 0, message: "cancelled 0", level: "info" }
+test:diagnostic { nesting: 0, message: "skipped 0", level: "info" }
+test:diagnostic { nesting: 0, message: "todo 0", level: "info" }
+test:diagnostic
+test:summary { success: true, counts: { tests: 1, failed: 0, passed: 1, cancelled: 0, skipped: 0, todo: 0, topLevel: 1, suites: 1 }, file: undefined }
+"out of plain\nin a\n"
+"err child-v8 1 undefined false\n"
+===== plain
+test:plan { nesting: 0, count: 0 }
+test:diagnostic { nesting: 0, message: "tests 0", level: "info" }
+test:diagnostic { nesting: 0, message: "suites 0", level: "info" }
+test:diagnostic { nesting: 0, message: "pass 0", level: "info" }
+test:diagnostic { nesting: 0, message: "fail 0", level: "info" }
+test:diagnostic { nesting: 0, message: "cancelled 0", level: "info" }
+test:diagnostic { nesting: 0, message: "skipped 0", level: "info" }
+test:diagnostic { nesting: 0, message: "todo 0", level: "info" }
+test:diagnostic
+test:summary { success: true, counts: { tests: 0, failed: 0, passed: 0, cancelled: 0, skipped: 0, todo: 0, topLevel: 0, suites: 0 }, file: undefined }
+""
+""
+===== plain
+test:enqueue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:dequeue { nesting: 0, name: "DIR/files.js", type: "test", line: 1, column: 1, file: "DIR/files.js" }
+test:complete { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <Error undefined testAborted "the reason" - >, passed: false }, line: 1, column: 1, file: "DIR/files.js" }
+test:start { nesting: 0, name: "DIR/files.js", line: 1, column: 1, file: "DIR/files.js" }
+test:fail { name: "DIR/files.js", nesting: 0, testNumber: 1, details: { type: "test", error: <Error undefined testAborted "the reason" - > }, line: 1, column: 1, file: "DIR/files.js" }
+test:plan { nesting: 0, count: 1 }
+test:diagnostic { nesting: 0, message: "tests 1", level: "info" }
+test:diagnostic { nesting: 0, message: "suites 0", level: "info" }
+test:diagnostic { nesting: 0, message: "pass 0", level: "info" }
+test:diagnostic { nesting: 0, message: "fail 0", level: "info" }
+test:diagnostic { nesting: 0, message: "cancelled 1", level: "info" }
+test:diagnostic { nesting: 0, message: "skipped 0", level: "info" }
+test:diagnostic { nesting: 0, message: "todo 0", level: "info" }
+test:diagnostic
+test:summary { success: false, counts: { tests: 1, failed: 0, passed: 0, cancelled: 1, skipped: 0, todo: 0, topLevel: 1, suites: 0 }, file: undefined }
+""
+""
+undefined

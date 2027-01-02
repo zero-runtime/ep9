@@ -321,6 +321,11 @@ fn braces(pattern: &str) -> Made<Vec<String>> {
     Ok(out)
 }
 
+/// The texts that the braces of `pattern` give; itself if that is too much.
+pub(in crate::node) fn expand_braces(pattern: &str) -> Vec<String> {
+    braces(pattern).unwrap_or_else(|TooBig| vec![pattern.to_owned()])
+}
+
 // ---- the lists of parts --------------------------------------------------------------------------
 
 type PathParts = Vec<String>;
@@ -1199,7 +1204,7 @@ fn pieces(pattern: &str) -> Made<Vec<Vec<Piece>>> {
 // ---- in the VM -----------------------------------------------------------------------------------
 
 /// The compiled form of `pattern`: a record of lists; a text, null for `**`, or a RegExp is a part.
-pub(super) fn compile<'s>(cx: &mut Cx<'s>, pattern: &str) -> JsResult<Local<'s, JsArray>> {
+pub(in crate::node) fn compile<'s>(cx: &mut Cx<'s>, pattern: &str) -> JsResult<Local<'s, JsArray>> {
     if pattern.encode_utf16().count() > LONGEST {
         return Err(cx.throw_type_error("pattern is too long"));
     }
@@ -1276,7 +1281,7 @@ fn is_hidden(name: &str) -> bool {
 }
 
 /// `minimatch.match(name)`
-pub(super) fn matches<'s>(
+pub(in crate::node) fn matches<'s>(
     cx: &mut Cx<'s>,
     compiled: Local<'s, JsArray>,
     name: &str,

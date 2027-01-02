@@ -9,6 +9,7 @@ use ep9_vm::{Dispatch, ExecOptions, IsolateConfig};
 
 use crate::inspect::InspectOptions;
 use crate::load::UnitFolder;
+use crate::node::TestOptions;
 
 /// The settings of one [`Runtime`](crate::Runtime). [`Default`] gives the values of the ep9
 /// CLI: the build's default [`ExecOptions`], the default heap and dispatch, a 64 MiB isolate
@@ -70,6 +71,8 @@ pub struct RuntimeOptions {
     pub source_maps: bool,
     /// `--inspect`, `--inspect-brk`: listen for a debugger. `None`: no endpoint.
     pub inspect: Option<InspectOptions>,
+    /// The flags of `node:test` (`--test`, `--test-only`, ..).
+    pub tests: TestOptions,
 }
 
 impl Default for RuntimeOptions {
@@ -99,6 +102,7 @@ impl Default for RuntimeOptions {
             addon_errors: false,
             source_maps: false,
             inspect: None,
+            tests: TestOptions::default(),
         }
     }
 }
@@ -136,6 +140,8 @@ pub enum Entry {
     /// A file that runs as a classic script whatever its extension (`ep9rt --script <file>`;
     /// the stage 1 form of a file and the form of the ep9 CLI).
     Script(PathBuf),
+    /// `--test`: the files that the patterns in `RuntimeOptions::argv` name (none: those with the names of tests).
+    Tests,
     /// Source text, named `[eval]` in locations and stack traces.
     Eval { code: String, kind: EntryKind },
 }

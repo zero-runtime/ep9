@@ -1,0 +1,347 @@
+run files 1 TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received type number (1)
+run files -1 TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received type number (-1)
+run files 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received type number (1.5)
+run files NaN TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received type number (NaN)
+run files "a" TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received type string ('a')
+run files "" TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received type string ('')
+run files true TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received type boolean (true)
+run files {} TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received an instance of Object
+run files a function TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received function 
+run files Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received type symbol (Symbol(s))
+run files 1 TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received type bigint (1n)
+run files 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.files" property must be an instance of Array. Received type number (4294967296)
+run files [1] string
+run concurrency -1 RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 4294967295. Received -1
+run concurrency 1.5 RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be an integer. Received 1.5
+run concurrency NaN RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be an integer. Received NaN
+run concurrency "a" TypeError ERR_INVALID_ARG_TYPE The "options.concurrency" property must be one of type boolean or number. Received type string ('a')
+run concurrency "" TypeError ERR_INVALID_ARG_TYPE The "options.concurrency" property must be one of type boolean or number. Received type string ('')
+run concurrency {} TypeError ERR_INVALID_ARG_TYPE The "options.concurrency" property must be one of type boolean or number. Received an instance of Object
+run concurrency a function TypeError ERR_INVALID_ARG_TYPE The "options.concurrency" property must be one of type boolean or number. Received function 
+run concurrency Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.concurrency" property must be one of type boolean or number. Received type symbol (Symbol(s))
+run concurrency 1 TypeError ERR_INVALID_ARG_TYPE The "options.concurrency" property must be one of type boolean or number. Received type bigint (1n)
+run concurrency 4294967296 RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 4294967295. Received 4294967296
+run concurrency [1] TypeError ERR_INVALID_ARG_TYPE The "options.concurrency" property must be one of type boolean or number. Received an instance of Array
+run timeout -1 RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 0 && <= 2147483647. Received -1
+run timeout NaN RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 0 && <= 2147483647. Received NaN
+run timeout "a" TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type string ('a')
+run timeout "" TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type string ('')
+run timeout true TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type boolean (true)
+run timeout {} TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received an instance of Object
+run timeout a function TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received function 
+run timeout Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type symbol (Symbol(s))
+run timeout 1 TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type bigint (1n)
+run timeout 4294967296 RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 0 && <= 2147483647. Received 4294967296
+run timeout [1] TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received an instance of Array
+run signal 1 TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+run signal -1 TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (-1)
+run signal 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1.5)
+run signal NaN TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (NaN)
+run signal "a" TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type string ('a')
+run signal "" TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type string ('')
+run signal true TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type boolean (true)
+run signal {} TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received an instance of Object
+run signal a function TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received function 
+run signal Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type symbol (Symbol(s))
+run signal 1 TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type bigint (1n)
+run signal 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (4294967296)
+run signal [1] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received an instance of Array
+run forceExit 1 TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received type number (1)
+run forceExit -1 TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received type number (-1)
+run forceExit 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received type number (1.5)
+run forceExit NaN TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received type number (NaN)
+run forceExit "a" TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received type string ('a')
+run forceExit "" TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received type string ('')
+run forceExit {} TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received an instance of Object
+run forceExit a function TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received function 
+run forceExit Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received type symbol (Symbol(s))
+run forceExit 1 TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received type bigint (1n)
+run forceExit 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received type number (4294967296)
+run forceExit [1] TypeError ERR_INVALID_ARG_TYPE The "options.forceExit" property must be of type boolean. Received an instance of Array
+run only 1 TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received type number (1)
+run only -1 TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received type number (-1)
+run only 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received type number (1.5)
+run only NaN TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received type number (NaN)
+run only "a" TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received type string ('a')
+run only "" TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received type string ('')
+run only {} TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received an instance of Object
+run only a function TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received function 
+run only Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received type symbol (Symbol(s))
+run only 1 TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received type bigint (1n)
+run only 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received type number (4294967296)
+run only [1] TypeError ERR_INVALID_ARG_TYPE The "options.only" property must be of type boolean. Received an instance of Array
+run setup 1 TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received type number (1)
+run setup -1 TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received type number (-1)
+run setup 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received type number (1.5)
+run setup NaN TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received type number (NaN)
+run setup "a" TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received type string ('a')
+run setup "" TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received type string ('')
+run setup true TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received type boolean (true)
+run setup {} TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received an instance of Object
+run setup Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received type symbol (Symbol(s))
+run setup 1 TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received type bigint (1n)
+run setup 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received type number (4294967296)
+run setup [1] TypeError ERR_INVALID_ARG_TYPE The "options.setup" property must be of type function. Received an instance of Array
+run shard 1 TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received type number (1)
+run shard -1 TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received type number (-1)
+run shard 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received type number (1.5)
+run shard NaN TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received type number (NaN)
+run shard "a" TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received type string ('a')
+run shard "" TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received type string ('')
+run shard true TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received type boolean (true)
+run shard {} TypeError ERR_INVALID_ARG_TYPE The "options.shard.total" property must be of type number. Received undefined
+run shard a function TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received function 
+run shard Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received type symbol (Symbol(s))
+run shard 1 TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received type bigint (1n)
+run shard 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received type number (4294967296)
+run shard [1] TypeError ERR_INVALID_ARG_TYPE The "options.shard" property must be of type object. Received an instance of Array
+run testNamePatterns 1 TypeError ERR_INVALID_ARG_TYPE The "options.testNamePatterns[0]" property must be of type string or an instance of RegExp. Received type number (1)
+run testNamePatterns -1 TypeError ERR_INVALID_ARG_TYPE The "options.testNamePatterns[0]" property must be of type string or an instance of RegExp. Received type number (-1)
+run testNamePatterns 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.testNamePatterns[0]" property must be of type string or an instance of RegExp. Received type number (1.5)
+run testNamePatterns NaN TypeError ERR_INVALID_ARG_TYPE The "options.testNamePatterns[0]" property must be of type string or an instance of RegExp. Received type number (NaN)
+run testNamePatterns true TypeError ERR_INVALID_ARG_TYPE The "options.testNamePatterns[0]" property must be of type string or an instance of RegExp. Received type boolean (true)
+run testNamePatterns {} TypeError ERR_INVALID_ARG_TYPE The "options.testNamePatterns[0]" property must be of type string or an instance of RegExp. Received an instance of Object
+run testNamePatterns a function TypeError ERR_INVALID_ARG_TYPE The "options.testNamePatterns[0]" property must be of type string or an instance of RegExp. Received function 
+run testNamePatterns Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.testNamePatterns[0]" property must be of type string or an instance of RegExp. Received type symbol (Symbol(s))
+run testNamePatterns 1 TypeError ERR_INVALID_ARG_TYPE The "options.testNamePatterns[0]" property must be of type string or an instance of RegExp. Received type bigint (1n)
+run testNamePatterns 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.testNamePatterns[0]" property must be of type string or an instance of RegExp. Received type number (4294967296)
+run testNamePatterns [1] TypeError ERR_INVALID_ARG_TYPE The "options.testNamePatterns[0]" property must be of type string or an instance of RegExp. Received type number (1)
+run testSkipPatterns 1 TypeError ERR_INVALID_ARG_TYPE The "options.testSkipPatterns[0]" property must be of type string or an instance of RegExp. Received type number (1)
+run testSkipPatterns -1 TypeError ERR_INVALID_ARG_TYPE The "options.testSkipPatterns[0]" property must be of type string or an instance of RegExp. Received type number (-1)
+run testSkipPatterns 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.testSkipPatterns[0]" property must be of type string or an instance of RegExp. Received type number (1.5)
+run testSkipPatterns NaN TypeError ERR_INVALID_ARG_TYPE The "options.testSkipPatterns[0]" property must be of type string or an instance of RegExp. Received type number (NaN)
+run testSkipPatterns true TypeError ERR_INVALID_ARG_TYPE The "options.testSkipPatterns[0]" property must be of type string or an instance of RegExp. Received type boolean (true)
+run testSkipPatterns {} TypeError ERR_INVALID_ARG_TYPE The "options.testSkipPatterns[0]" property must be of type string or an instance of RegExp. Received an instance of Object
+run testSkipPatterns a function TypeError ERR_INVALID_ARG_TYPE The "options.testSkipPatterns[0]" property must be of type string or an instance of RegExp. Received function 
+run testSkipPatterns Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.testSkipPatterns[0]" property must be of type string or an instance of RegExp. Received type symbol (Symbol(s))
+run testSkipPatterns 1 TypeError ERR_INVALID_ARG_TYPE The "options.testSkipPatterns[0]" property must be of type string or an instance of RegExp. Received type bigint (1n)
+run testSkipPatterns 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.testSkipPatterns[0]" property must be of type string or an instance of RegExp. Received type number (4294967296)
+run testSkipPatterns [1] TypeError ERR_INVALID_ARG_TYPE The "options.testSkipPatterns[0]" property must be of type string or an instance of RegExp. Received type number (1)
+run testTagFilters 1 TypeError ERR_INVALID_ARG_TYPE The "options.testTagFilters[0]" property must be of type string. Received type number (1)
+run testTagFilters -1 TypeError ERR_INVALID_ARG_TYPE The "options.testTagFilters[0]" property must be of type string. Received type number (-1)
+run testTagFilters 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.testTagFilters[0]" property must be of type string. Received type number (1.5)
+run testTagFilters NaN TypeError ERR_INVALID_ARG_TYPE The "options.testTagFilters[0]" property must be of type string. Received type number (NaN)
+run testTagFilters "" TypeError ERR_INVALID_ARG_VALUE The property 'options.testTagFilters[0]' must not be empty. Received ''
+run testTagFilters true TypeError ERR_INVALID_ARG_TYPE The "options.testTagFilters[0]" property must be of type string. Received type boolean (true)
+run testTagFilters {} TypeError ERR_INVALID_ARG_TYPE The "options.testTagFilters[0]" property must be of type string. Received an instance of Object
+run testTagFilters a function TypeError ERR_INVALID_ARG_TYPE The "options.testTagFilters[0]" property must be of type string. Received function 
+run testTagFilters Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.testTagFilters[0]" property must be of type string. Received type symbol (Symbol(s))
+run testTagFilters 1 TypeError ERR_INVALID_ARG_TYPE The "options.testTagFilters[0]" property must be of type string. Received type bigint (1n)
+run testTagFilters 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.testTagFilters[0]" property must be of type string. Received type number (4294967296)
+run testTagFilters [1] TypeError ERR_INVALID_ARG_TYPE The "options.testTagFilters[0]" property must be of type string. Received type number (1)
+run cwd 1 TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string. Received type number (1)
+run cwd -1 TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string. Received type number (-1)
+run cwd 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string. Received type number (1.5)
+run cwd NaN TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string. Received type number (NaN)
+run cwd true TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string. Received type boolean (true)
+run cwd {} TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string. Received an instance of Object
+run cwd a function TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string. Received function 
+run cwd Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string. Received type symbol (Symbol(s))
+run cwd 1 TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string. Received type bigint (1n)
+run cwd 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string. Received type number (4294967296)
+run cwd [1] TypeError ERR_INVALID_ARG_TYPE The "options.cwd" property must be of type string. Received an instance of Array
+run isolation 1 TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received 1
+run isolation -1 TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received -1
+run isolation 1.5 TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received 1.5
+run isolation NaN TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received NaN
+run isolation "a" TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received 'a'
+run isolation true TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received true
+run isolation {} TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received {}
+run isolation a function TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received [Function (anonymous)]
+run isolation Symbol(s) TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received Symbol(s)
+run isolation 1 TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received 1n
+run isolation 4294967296 TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received 4294967296
+run isolation [1] TypeError ERR_INVALID_ARG_VALUE The property 'options.isolation' must be one of: 'process', 'none'. Received [ 1 ]
+run argv 1 TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type number (1)
+run argv -1 TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type number (-1)
+run argv 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type number (1.5)
+run argv NaN TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type number (NaN)
+run argv "a" TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type string ('a')
+run argv "" TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type string ('')
+run argv true TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type boolean (true)
+run argv {} TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received an instance of Object
+run argv a function TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received function 
+run argv Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type symbol (Symbol(s))
+run argv 1 TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type bigint (1n)
+run argv 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type number (4294967296)
+run argv [1] TypeError ERR_INVALID_ARG_TYPE The "options.argv[0]" property must be of type string. Received type number (1)
+run execArgv 1 TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type number (1)
+run execArgv -1 TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type number (-1)
+run execArgv 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type number (1.5)
+run execArgv NaN TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type number (NaN)
+run execArgv "a" TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type string ('a')
+run execArgv "" TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type string ('')
+run execArgv true TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type boolean (true)
+run execArgv {} TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received an instance of Object
+run execArgv a function TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received function 
+run execArgv Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type symbol (Symbol(s))
+run execArgv 1 TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type bigint (1n)
+run execArgv 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type number (4294967296)
+run execArgv [1] TypeError ERR_INVALID_ARG_TYPE The "options.execArgv[0]" property must be of type string. Received type number (1)
+run rerunFailuresFilePath 1 TypeError ERR_INVALID_ARG_TYPE The "options.rerunFailuresFilePath" property must be of type string or an instance of Buffer or URL. Received type number (1)
+run rerunFailuresFilePath -1 TypeError ERR_INVALID_ARG_TYPE The "options.rerunFailuresFilePath" property must be of type string or an instance of Buffer or URL. Received type number (-1)
+run rerunFailuresFilePath 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.rerunFailuresFilePath" property must be of type string or an instance of Buffer or URL. Received type number (1.5)
+run rerunFailuresFilePath NaN string
+run rerunFailuresFilePath true TypeError ERR_INVALID_ARG_TYPE The "options.rerunFailuresFilePath" property must be of type string or an instance of Buffer or URL. Received type boolean (true)
+run rerunFailuresFilePath {} TypeError ERR_INVALID_ARG_TYPE The "options.rerunFailuresFilePath" property must be of type string or an instance of Buffer or URL. Received an instance of Object
+run rerunFailuresFilePath a function TypeError ERR_INVALID_ARG_TYPE The "options.rerunFailuresFilePath" property must be of type string or an instance of Buffer or URL. Received function 
+run rerunFailuresFilePath Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.rerunFailuresFilePath" property must be of type string or an instance of Buffer or URL. Received type symbol (Symbol(s))
+run rerunFailuresFilePath 1 TypeError ERR_INVALID_ARG_TYPE The "options.rerunFailuresFilePath" property must be of type string or an instance of Buffer or URL. Received type bigint (1n)
+run rerunFailuresFilePath 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.rerunFailuresFilePath" property must be of type string or an instance of Buffer or URL. Received type number (4294967296)
+run rerunFailuresFilePath [1] TypeError ERR_INVALID_ARG_TYPE The "options.rerunFailuresFilePath" property must be of type string or an instance of Buffer or URL. Received an instance of Array
+run globalSetupPath 1 TypeError ERR_INVALID_ARG_TYPE The "options.globalSetupPath" property must be of type string or an instance of Buffer or URL. Received type number (1)
+run globalSetupPath -1 TypeError ERR_INVALID_ARG_TYPE The "options.globalSetupPath" property must be of type string or an instance of Buffer or URL. Received type number (-1)
+run globalSetupPath 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.globalSetupPath" property must be of type string or an instance of Buffer or URL. Received type number (1.5)
+run globalSetupPath NaN TypeError ERR_INVALID_ARG_TYPE The "options.globalSetupPath" property must be of type string or an instance of Buffer or URL. Received type number (NaN)
+run globalSetupPath true TypeError ERR_INVALID_ARG_TYPE The "options.globalSetupPath" property must be of type string or an instance of Buffer or URL. Received type boolean (true)
+run globalSetupPath {} TypeError ERR_INVALID_ARG_TYPE The "options.globalSetupPath" property must be of type string or an instance of Buffer or URL. Received an instance of Object
+run globalSetupPath a function TypeError ERR_INVALID_ARG_TYPE The "options.globalSetupPath" property must be of type string or an instance of Buffer or URL. Received function 
+run globalSetupPath Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.globalSetupPath" property must be of type string or an instance of Buffer or URL. Received type symbol (Symbol(s))
+run globalSetupPath 1 TypeError ERR_INVALID_ARG_TYPE The "options.globalSetupPath" property must be of type string or an instance of Buffer or URL. Received type bigint (1n)
+run globalSetupPath 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.globalSetupPath" property must be of type string or an instance of Buffer or URL. Received type number (4294967296)
+run globalSetupPath [1] TypeError ERR_INVALID_ARG_TYPE The "options.globalSetupPath" property must be of type string or an instance of Buffer or URL. Received an instance of Array
+run coverage 1 TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received type number (1)
+run coverage -1 TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received type number (-1)
+run coverage 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received type number (1.5)
+run coverage NaN TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received type number (NaN)
+run coverage "a" TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received type string ('a')
+run coverage "" TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received type string ('')
+run coverage {} TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received an instance of Object
+run coverage a function TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received function 
+run coverage Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received type symbol (Symbol(s))
+run coverage 1 TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received type bigint (1n)
+run coverage 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received type number (4294967296)
+run coverage [1] TypeError ERR_INVALID_ARG_TYPE The "options.coverage" property must be of type boolean. Received an instance of Array
+run lineCoverage -1 RangeError ERR_OUT_OF_RANGE The value of "options.lineCoverage" is out of range. It must be >= 0 && <= 100. Received -1
+run lineCoverage NaN RangeError ERR_OUT_OF_RANGE The value of "options.lineCoverage" is out of range. It must be an integer. Received NaN
+run lineCoverage "a" TypeError ERR_INVALID_ARG_TYPE The "options.lineCoverage" property must be of type number. Received type string ('a')
+run lineCoverage "" TypeError ERR_INVALID_ARG_TYPE The "options.lineCoverage" property must be of type number. Received type string ('')
+run lineCoverage true TypeError ERR_INVALID_ARG_TYPE The "options.lineCoverage" property must be of type number. Received type boolean (true)
+run lineCoverage {} TypeError ERR_INVALID_ARG_TYPE The "options.lineCoverage" property must be of type number. Received an instance of Object
+run lineCoverage a function TypeError ERR_INVALID_ARG_TYPE The "options.lineCoverage" property must be of type number. Received function 
+run lineCoverage Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.lineCoverage" property must be of type number. Received type symbol (Symbol(s))
+run lineCoverage 1 TypeError ERR_INVALID_ARG_TYPE The "options.lineCoverage" property must be of type number. Received type bigint (1n)
+run lineCoverage 4294967296 RangeError ERR_OUT_OF_RANGE The value of "options.lineCoverage" is out of range. It must be >= 0 && <= 100. Received 4294967296
+run lineCoverage [1] TypeError ERR_INVALID_ARG_TYPE The "options.lineCoverage" property must be of type number. Received an instance of Array
+run randomize 1 TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received type number (1)
+run randomize -1 TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received type number (-1)
+run randomize 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received type number (1.5)
+run randomize NaN TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received type number (NaN)
+run randomize "a" TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received type string ('a')
+run randomize "" TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received type string ('')
+run randomize {} TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received an instance of Object
+run randomize a function TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received function 
+run randomize Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received type symbol (Symbol(s))
+run randomize 1 TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received type bigint (1n)
+run randomize 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received type number (4294967296)
+run randomize [1] TypeError ERR_INVALID_ARG_TYPE The "options.randomize" property must be of type boolean. Received an instance of Array
+run randomSeed -1 RangeError ERR_OUT_OF_RANGE The value of "options.randomSeed" is out of range. It must be >= 0 && <= 4294967295. Received -1
+run randomSeed 1.5 RangeError ERR_OUT_OF_RANGE The value of "options.randomSeed" is out of range. It must be an integer. Received 1.5
+run randomSeed NaN RangeError ERR_OUT_OF_RANGE The value of "options.randomSeed" is out of range. It must be an integer. Received NaN
+run randomSeed "a" TypeError ERR_INVALID_ARG_TYPE The "options.randomSeed" property must be of type number. Received type string ('a')
+run randomSeed "" TypeError ERR_INVALID_ARG_TYPE The "options.randomSeed" property must be of type number. Received type string ('')
+run randomSeed true TypeError ERR_INVALID_ARG_TYPE The "options.randomSeed" property must be of type number. Received type boolean (true)
+run randomSeed {} TypeError ERR_INVALID_ARG_TYPE The "options.randomSeed" property must be of type number. Received an instance of Object
+run randomSeed a function TypeError ERR_INVALID_ARG_TYPE The "options.randomSeed" property must be of type number. Received function 
+run randomSeed Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.randomSeed" property must be of type number. Received type symbol (Symbol(s))
+run randomSeed 1 TypeError ERR_INVALID_ARG_TYPE The "options.randomSeed" property must be of type number. Received type bigint (1n)
+run randomSeed 4294967296 RangeError ERR_OUT_OF_RANGE The value of "options.randomSeed" is out of range. It must be >= 0 && <= 4294967295. Received 4294967296
+run randomSeed [1] TypeError ERR_INVALID_ARG_TYPE The "options.randomSeed" property must be of type number. Received an instance of Array
+run env 1 TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object. Received type number (1)
+run env -1 TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object. Received type number (-1)
+run env 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object. Received type number (1.5)
+run env NaN TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object. Received type number (NaN)
+run env "a" TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object. Received type string ('a')
+run env "" TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object. Received type string ('')
+run env true TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object. Received type boolean (true)
+run env Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object. Received type symbol (Symbol(s))
+run env 1 TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object. Received type bigint (1n)
+run env 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object. Received type number (4294967296)
+run null TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+run 1 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+run -1 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (-1)
+run 1.5 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1.5)
+run NaN TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (NaN)
+run "a" TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('a')
+run "" TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('')
+run true TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true)
+run a function TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+run Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type symbol (Symbol(s))
+run 1 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type bigint (1n)
+run 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (4294967296)
+shard {} TypeError ERR_INVALID_ARG_TYPE The "options.shard.total" property must be of type number. Received undefined
+shard {"index":1} TypeError ERR_INVALID_ARG_TYPE The "options.shard.total" property must be of type number. Received undefined
+shard {"index":"a","total":2} TypeError ERR_INVALID_ARG_TYPE The "options.shard.index" property must be of type number. Received type string ('a')
+shard {"index":0,"total":2} RangeError ERR_OUT_OF_RANGE The value of "options.shard.index" is out of range. It must be >= 1 && <= 2. Received 0
+shard {"index":3,"total":2} RangeError ERR_OUT_OF_RANGE The value of "options.shard.index" is out of range. It must be >= 1 && <= 2. Received 3
+both 0 TypeError ERR_INVALID_ARG_VALUE The property 'options.globPatterns' is not supported when specifying 'options.files'. Received [ 'a' ]
+setDefaultSnapshotSerializers null TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received null
+setResolveSnapshotPath null TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received null
+mock.method null TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+getter null TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received null
+mockImplementationOnce null undefined
+setDefaultSnapshotSerializers 1 TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received type number (1)
+setResolveSnapshotPath 1 TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1)
+mock.method 1 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+getter 1 TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received type number (1)
+mockImplementationOnce 1 undefined
+setDefaultSnapshotSerializers -1 TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received type number (-1)
+setResolveSnapshotPath -1 TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (-1)
+mock.method -1 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (-1)
+getter -1 TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received type number (-1)
+mockImplementationOnce -1 RangeError ERR_OUT_OF_RANGE The value of "onCall" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+setDefaultSnapshotSerializers 1.5 TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received type number (1.5)
+setResolveSnapshotPath 1.5 TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1.5)
+mock.method 1.5 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1.5)
+getter 1.5 TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received type number (1.5)
+mockImplementationOnce 1.5 RangeError ERR_OUT_OF_RANGE The value of "onCall" is out of range. It must be an integer. Received 1.5
+setDefaultSnapshotSerializers NaN TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received type number (NaN)
+setResolveSnapshotPath NaN TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (NaN)
+mock.method NaN TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (NaN)
+getter NaN TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received type number (NaN)
+mockImplementationOnce NaN RangeError ERR_OUT_OF_RANGE The value of "onCall" is out of range. It must be an integer. Received NaN
+setDefaultSnapshotSerializers "a" TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received type string ('a')
+setResolveSnapshotPath "a" TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type string ('a')
+mock.method "a" TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('a')
+getter "a" TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received type string ('a')
+mockImplementationOnce "a" TypeError ERR_INVALID_ARG_TYPE The "onCall" argument must be of type number. Received type string ('a')
+setDefaultSnapshotSerializers "" TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received type string ('')
+setResolveSnapshotPath "" TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type string ('')
+mock.method "" TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('')
+getter "" TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received type string ('')
+mockImplementationOnce "" TypeError ERR_INVALID_ARG_TYPE The "onCall" argument must be of type number. Received type string ('')
+setDefaultSnapshotSerializers true TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received type boolean (true)
+setResolveSnapshotPath true TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type boolean (true)
+mock.method true TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true)
+getter true TypeError ERR_INVALID_ARG_VALUE The argument 'methodName' must be a method. Received undefined
+mockImplementationOnce true TypeError ERR_INVALID_ARG_TYPE The "onCall" argument must be of type number. Received type boolean (true)
+setDefaultSnapshotSerializers {} TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received an instance of Object
+setResolveSnapshotPath {} TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received an instance of Object
+mock.method {} function
+getter {} TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received an instance of Object
+mockImplementationOnce {} TypeError ERR_INVALID_ARG_TYPE The "onCall" argument must be of type number. Received an instance of Object
+setDefaultSnapshotSerializers a function TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received function 
+mock.method a function TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+getter a function TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received function 
+mockImplementationOnce a function TypeError ERR_INVALID_ARG_TYPE The "onCall" argument must be of type number. Received function 
+setDefaultSnapshotSerializers Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received type symbol (Symbol(s))
+setResolveSnapshotPath Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type symbol (Symbol(s))
+mock.method Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type symbol (Symbol(s))
+getter Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received type symbol (Symbol(s))
+mockImplementationOnce Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "onCall" argument must be of type number. Received type symbol (Symbol(s))
+setDefaultSnapshotSerializers 1 TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received type bigint (1n)
+setResolveSnapshotPath 1 TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type bigint (1n)
+mock.method 1 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type bigint (1n)
+getter 1 TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received type bigint (1n)
+mockImplementationOnce 1 TypeError ERR_INVALID_ARG_TYPE The "onCall" argument must be of type number. Received type bigint (1n)
+setDefaultSnapshotSerializers 4294967296 TypeError ERR_INVALID_ARG_TYPE The "serializers" argument must be an instance of Array. Received type number (4294967296)
+setResolveSnapshotPath 4294967296 TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (4294967296)
+mock.method 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (4294967296)
+getter 4294967296 TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received type number (4294967296)
+mockImplementationOnce 4294967296 undefined
+setDefaultSnapshotSerializers [1] TypeError ERR_INVALID_ARG_TYPE The "serializers[0]" argument must be of type function. Received type number (1)
+setResolveSnapshotPath [1] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received an instance of Array
+mock.method [1] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+getter [1] TypeError ERR_INVALID_ARG_TYPE The "options.getter" property must be of type boolean. Received an instance of Array
+mockImplementationOnce [1] TypeError ERR_INVALID_ARG_TYPE The "onCall" argument must be of type number. Received an instance of Array
+undefined

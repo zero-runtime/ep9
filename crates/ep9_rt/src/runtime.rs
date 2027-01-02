@@ -157,7 +157,7 @@ impl Runtime {
         isolate.register_host_function("gc", 0, globals::gc);
         // The default-export rule is for module files (R40 MD-8); `-e` code has no port.
         let port = match &opts.entry {
-            Entry::Eval { .. } => None,
+            Entry::Eval { .. } | Entry::Tests => None,
             Entry::File(_) | Entry::Module(_) | Entry::Script(_) => opts.port,
         };
         // HH-2: `import.meta` gets node's keys (`module::meta`).
@@ -205,7 +205,7 @@ impl Runtime {
                 argv.push(worker::EVAL_NAME.to_string());
                 None
             }
-            Entry::Eval { .. } => None,
+            Entry::Eval { .. } | Entry::Tests => None,
         };
         if let Some(p) = entry_path {
             // (a worker: the path that its parent gave, with no search for the file)
@@ -247,6 +247,7 @@ impl Runtime {
             timers: crate::node::timers::State::default(),
             hooks: Default::default(),
             channels: Default::default(),
+            tests: crate::node::test_runner::State::new(opts.tests),
             files,
             dirs: crate::node::Dirs::default(),
             stdio,
@@ -537,6 +538,7 @@ impl Runtime {
             text.map(|text| (path.display().to_string(), text))
         };
         let (file, source, goal, path) = match entry {
+            Entry::Tests => return Ok(EntryJob::Tests),
             Entry::Eval { code, kind } => {
                 let goal = match kind {
                     EntryKind::Script => Goal::Script,

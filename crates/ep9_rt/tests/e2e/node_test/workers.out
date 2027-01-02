@@ -1,0 +1,33 @@
+===== events
+test:enqueue one 
+test:dequeue one 
+test:enqueue two 
+test:complete one 
+test:start one 
+test:pass one 
+test:dequeue two 
+test:enqueue x 
+test:dequeue x 
+test:complete x bad
+test:start two 
+test:start x 
+test:fail x bad
+test:complete two 
+test:plan  
+test:fail two 
+test:plan  
+test:diagnostic tests 2 
+test:diagnostic suites 1 
+test:diagnostic pass 1 
+test:diagnostic fail 1 
+test:diagnostic cancelled 0 
+test:diagnostic skipped 0 
+test:diagnostic todo 0 
+test:summary  
+exit 0
+===== mocks
+fired 1005
+3
+true
+exit 0
+1 7

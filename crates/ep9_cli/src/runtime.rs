@@ -257,8 +257,8 @@ mod tests {
         libs.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
             libs.len(),
-            8,
-            "expected the 8 TS/MTS runtime files, got {}",
+            9,
+            "expected the 9 TS/MTS runtime files, got {}",
             libs.len()
         );
         assert!(libs.iter().any(|(_, _, k)| *k == LibKind::Ts));
@@ -361,8 +361,8 @@ mod tests {
 
         assert_eq!(
             libs.len(),
-            8,
-            "expected all 8 TS/MTS runtime lib files (3 start + 5 lazy generators)"
+            9,
+            "expected all 9 TS/MTS runtime lib files (3 start + 6 lazy files of generators)"
         );
 
         for (path, text, kind) in &libs {

@@ -1,0 +1,47 @@
+[Module: null prototype] { early: { a: 1 }, late: <uninitialized> }
+[Module: null prototype] { early: { a: [33m1[39m }, late: [36m<uninitialized>[39m }
+{ in: [Array] } { in: [Object] }
+[Module: null prototype] { early: { a: 1 }, late: 2 } [Module: null prototype] {
+  early: { a: 1 },
+  late: 2,
+  [Symbol(Symbol.toStringTag)]: 'Module'
+}
+[Module: null prototype] {
+  default: [class C],
+  f: [Function: f],
+  two: [Module: null prototype] { list: [ 1, 2 ], x: undefined }
+} { deep: { both: [Object: null prototype] [Module] } }
+[Other: null prototype] { a: 1, Symbol(Symbol.toStringTag): 'Other' }
+[Arguments] { '0': 1, '1': 'a', '2': { b: [ 2 ] } } [Arguments] {} [ [Arguments] { '0': 1, '1': 'a', '2': { b: [Array] } } ] [Object]
+[Arguments] { '0': 1, '1': 'a', '2': { b: [ 2 ] }, more: 1 } [Arguments] {
+  '0': 1,
+  '1': 'a',
+  '2': { b: [ 2, [length]: 1 ] },
+  [length]: 3,
+  [callee]: [Getter/Setter],
+  more: 1,
+  [Symbol(Symbol.iterator)]: [Function: values] { [length]: 0, [name]: 'values' }
+}
+URL {
+  href: 'https://user:word@example.org:81/a/b?c=d#e',
+  origin: 'https://example.org:81',
+  protocol: 'https:',
+  username: 'user',
+  password: 'word',
+  host: 'example.org:81',
+  hostname: 'example.org',
+  port: '81',
+  pathname: '/a/b',
+  search: '?c=d',
+  searchParams: URLSearchParams { 'c' => 'd' },
+  hash: '#e'
+}
+data:x { url: { url: https://user:word@example.org:81/a/b?c=d#e } }
+data:x { url: [Object] }
+{}
+{}
+a:b { x: 1 } { href: 'a:b', protocol: 'a:' }
+asked
+asked
+Link {} Link { x: 1 }
+from the getter

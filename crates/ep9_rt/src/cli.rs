@@ -112,6 +112,14 @@ options:
   --lazy-files <mode>  the same for the files of the program (no TypeScript): off, on (a file of
                        {file_kib} KiB or more) or force (all); off with --lazy-eval off;
                        default: {files_default}
+  --test               run test files (node:test): those that the patterns <file> [args...] name, or
+                       those with the names of tests; each one in a process of its own. Also
+                       --test-only, --test-name-pattern, --test-skip-pattern, --test-reporter,
+                       --test-reporter-destination, --test-concurrency, --test-timeout,
+                       --test-isolation=<process|none>, --test-shard, --test-force-exit,
+                       --test-update-snapshots, --test-global-setup, --test-rerun-failures,
+                       --test-randomize, --test-random-seed, --experimental-test-tag-filter and
+                       --experimental-test-module-mocks, as in node
   --enable-source-maps the lines of a stack show the source that a sourceMappingURL comment names
 {addons}  --expose-gc          nothing: the function gc() is always there
   -h, --help           print this text
@@ -130,8 +138,8 @@ globals (stage 3): setTimeout, clearTimeout, setInterval, clearInterval, setImme
 clearImmediate, queueMicrotask, process, console, Ep9.serve({{ fetch, port, hostname }}),
 print(...args), gc(); require in CommonJS modules. Built-in modules: node:assert, node:buffer, node:console,
 node:crypto (createHash), node:events, node:fs, node:fs/promises, node:module, node:os, node:path,
-node:perf_hooks, node:process, node:readline, node:readline/promises, node:stream, node:timers,
-node:tty, node:url, node:util, node:v8 (startupSnapshot), node:vm.
+node:perf_hooks, node:process, node:readline, node:readline/promises, node:stream, node:test,
+node:timers, node:tty, node:url, node:util, node:v8 (startupSnapshot), node:vm.
 {extra}"
     )
 }
@@ -218,14 +226,26 @@ pub fn parse_with(
     let mut entry: Option<Entry> = None;
     let mut inspect = crate::inspect::Flags::default();
     let mut it = argv.iter();
+    let mut flags = 0;
     while let Some(arg) = it.next() {
+        if entry.is_none() {
+            // The flags so far: a child process of the test runner gets them too.
+            flags = argv.len() - it.len() - 1;
+        }
         if entry.is_some() {
             // After the source, every argument is the program's (process.argv).
             opts.argv.push(arg.clone());
             continue;
         }
+        if let Some(taken) = opts.tests.take(arg, &mut it) {
+            taken?;
+            continue;
+        }
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
+            "-e" | "--eval" if opts.tests.test => {
+                return Err("either --test or --eval can be used, not both".into());
+            }
             "-e" | "--eval" => {
                 let code = it.next().ok_or("-e needs a value")?;
                 entry = Some(Entry::Eval {
@@ -306,8 +326,15 @@ pub fn parse_with(
                 Some(res) => res?,
                 None => return Err(format!("unknown flag {a:?}")),
             },
+            pattern if opts.tests.test => {
+                opts.argv.push(pattern.to_owned());
+                entry = Some(Entry::Tests);
+            }
             file => entry = Some(Entry::File(PathBuf::from(file))),
         }
+    }
+    if opts.tests.test && entry.is_none() {
+        entry = Some(Entry::Tests);
     }
     opts.entry = match (entry.ok_or("no file and no -e")?, module, script) {
         (_, true, true) => return Err("--module and --script exclude each other".into()),
@@ -326,6 +353,17 @@ pub fn parse_with(
     if opts.facts_out.is_some() && opts.units.is_some() {
         return Err("--facts-out does not go with --unit-dir".into());
     }
+    if opts.entry == Entry::Tests && opts.argv.is_empty() {
+        flags = argv.len();
+    }
+    let of_entry = |a: &&String| !matches!(a.as_str(), "--module" | "--script");
+    opts.tests.flags = argv[..flags].iter().filter(of_entry).cloned().collect();
+    opts.tests.command = front
+        .program
+        .split(' ')
+        .skip(1)
+        .map(str::to_owned)
+        .collect();
     opts.inspect = inspect.options();
     // The runtime uses the port for a file entry only.
     opts.port = opts.port.or(front.default_port);
@@ -489,6 +527,28 @@ mod tests {
         assert_eq!(port_of(Some(0), &["--port=8080", "a.mjs"]), Some(8080));
         // After the file, the arguments are the program's.
         assert_eq!(port_of(Some(3000), &["a.mjs", "--port", "0"]), Some(3000));
+    }
+
+    #[test]
+    fn test_files_get_the_flags_in_front_of_the_patterns() {
+        let of = |program, args: &[&str]| {
+            let argv: Vec<String> = args.iter().map(ToString::to_string).collect();
+            parse(&front(program, None), &argv).map(|o| o.expect("no --help"))
+        };
+        let o = of("ep9 run", &["--test", "--gc-stress=3", "a/*.js", "--x"]).expect("good");
+        assert_eq!(o.entry, Entry::Tests);
+        assert_eq!(o.argv, ["a/*.js", "--x"]);
+        assert_eq!(o.tests.flags, ["--test", "--gc-stress=3"]);
+        assert_eq!(o.tests.command, ["run"]);
+        let o = of("ep9rt", &["--test", "--test-only"]).expect("good");
+        assert_eq!((o.entry, o.argv.len()), (Entry::Tests, 0));
+        assert_eq!(o.tests.flags, ["--test", "--test-only"]);
+        assert!(o.tests.command.is_empty());
+        // With no --test the flags are for the tests of the file.
+        let o = of("ep9rt", &["--test-only", "a.js"]).expect("good");
+        assert_eq!(o.entry, Entry::File("a.js".into()));
+        assert!(o.tests.only && !o.tests.test);
+        assert!(of("ep9rt", &["--test", "-e", "1"]).is_err());
     }
 
     #[test]

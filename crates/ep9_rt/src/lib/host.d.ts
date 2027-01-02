@@ -113,6 +113,24 @@ interface Ep9StreamFromHost {
 
 type Ep9FromReadable = (val: unknown) => AsyncGenerator<unknown, void, undefined>;
 
+/** A reporter of `node:test`, for `node/lib/test_reporters.ts`. */
+type Ep9TestReporter = (source: AsyncIterable<object>) => AsyncGenerator<unknown, void, undefined>;
+
+interface Ep9TestReporters {
+  readonly dot: Ep9TestReporter;
+  readonly junit: Ep9TestReporter;
+  readonly tap: Ep9TestReporter;
+  readonly v8: Ep9TestReporter;
+}
+
+/** What `test_runner/report.rs` and `test_runner/wire.rs` do for the loops of the reporters. */
+interface Ep9TestReportersHost {
+  readonly begin: (reporter: string) => object;
+  readonly step: (state: object, event: object) => unknown[];
+  readonly end: (state: object) => unknown[];
+  readonly message: (event: object) => object;
+}
+
 /** Minimal `%Promise%` constructor surface without `any`, for `node/lib/timers_interval.ts`. */
 interface Ep9PromiseCtor {
   new <T>(

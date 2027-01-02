@@ -1,0 +1,63 @@
+TAP version 13
+not ok 1 - x
+  ---
+  duration_ms: 1
+  type: 'test'
+  location: 'a.js:1:1'
+  failureType: 'testCodeFailure'
+  error: 'inner'
+  code: 'OWN'
+  stack: |-
+    first (a.js:1:1)
+    second (b.js:2:2)
+  ...
+    not ok 1 - x
+      ---
+      duration_ms: 1
+      type: 'test'
+      location: 'a.js:1:1'
+      name: 'AssertionError'
+      expected:
+        n: 2
+        text: 'text 2'
+        list:
+          0: 2
+          1:
+            0: 3
+        when: 1970-01-01T00:00:02.000Z
+      actual:
+        0:
+          n: 3
+          text: 'text 3'
+          list:
+            0: 3
+            1:
+              0: 4
+          when: 1970-01-01T00:00:03.000Z
+      operator: 'deepStrictEqual'
+      error: 'not equal'
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected:
+        n: 2
+        text: 'text 2'
+        list: <Circular>
+        when: <Circular>
+      actual:
+        0: <Circular>
+      operator: 'deepStrictEqual'
+      ...
+not ok 1 - x
+  ---
+  duration_ms: 1
+  type: 'test'
+  location: 'a.js:1:1'
+  null: 'a text'
+  ...
+not ok 1 - x
+  ---
+  duration_ms: 1
+  type: 'test'
+  location: 'a.js:1:1'
+  ...
+

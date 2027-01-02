@@ -93,6 +93,8 @@ pub(crate) enum EntryJob {
     /// `import()` a top-level `await` can wait for a later turn (a timer);
     /// `Cx::run_module_with_text` would throw "never settled" at the end of its own checkpoint.
     Module { boot: VerifiedUnit },
+    /// `--test`: the runner of `node:test` starts the files.
+    Tests,
 }
 
 /// The product [`TurnHost`]: runs each task in JS.
@@ -147,6 +149,14 @@ fn listener_threw<'s>(
     let e = cx.catch_exception(t)?;
     last_calls(cx, k)?;
     worker::uncaught(cx, k, e)?;
+    // (the report has the code of an error of node then: `TypeError [ERR_X]: ..`)
+    if let Some(o) = e
+        .as_object()
+        .filter(|_| cx.error_note(e).as_bool() == Some(true))
+        && let Err(t) = cx.get(o, "stack")
+    {
+        cx.catch_exception(t)?;
+    }
     Ok(cx.throw(e))
 }
 
@@ -886,6 +896,12 @@ impl<'a> VmHost<'a> {
                 state::with_current(|rt| rt.hooks.enter_main());
                 let r = cjs::run_main(cx, k, id, unit);
                 worker::entry_ran(cx, k, r)?;
+                scope::leave_main();
+                Ok(())
+            }),
+            EntryJob::Tests => self.turn(|cx, k| {
+                state::with_current(|rt| rt.hooks.enter_main());
+                crate::node::test_runner::main(cx, k)?;
                 scope::leave_main();
                 Ok(())
             }),

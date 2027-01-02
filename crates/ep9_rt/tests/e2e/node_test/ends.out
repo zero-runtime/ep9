@@ -1,0 +1,281 @@
+===== passes: 0
+✔ a (ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+exit event 0 undefined
+-
+===== fails: 1
+✖ a (ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+✖ failing tests:
+test at lib/ends.js:11:20
+✖ a (ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  1 !== 2
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 2,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+exit event 1 1
+-
+===== exit code of the program: 5
+✔ a (ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+exit event 5 5
+-
+===== exit in a test: 3
+exit event 3 3
+-
+===== throw at the top: 7
+
+Error: top
+===== throw in a timer: 1
+✖ a (ms)
+✔ b (ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+✖ failing tests:
+test at lib/ends.js:19:5
+✖ a (ms)
+  Error: in a callback
+exit event 1 1
+-
+===== rejection that nobody has: 1
+✖ a (ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+✖ failing tests:
+test at lib/ends.js:26:5
+✖ a (ms)
+  Error: rejected
+exit event 1 1
+-
+===== throw behind the end: 1
+✔ a (ms)
+✔ b (ms)
+ℹ Error: Test "a" at lib/ends.js:29:5 generated asynchronous activity after the test ended. This activity created the error "Error: too late" and would have caused the test to fail, but instead triggered an uncaughtException event.
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+exit event 1 1
+-
+===== subtest behind the end: 1
+no
+then
+✔ a (ms)
+✔ b (ms)
+✖ c (ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 2
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+✖ failing tests:
+test at lib/ends.js:35:29
+✖ c (ms)
+  'test could not be started because its parent finished'
+exit event 1 1
+-
+===== timeout: 1
+✖ a (ms)
+✔ b (ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 1
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+✖ failing tests:
+test at lib/ends.js:37:22
+✖ a (ms)
+  'test timed out after 1ms'
+exit event 1 1
+-
+===== suite timeout: 1
+▶ a
+  ✖ b (ms)
+  ✖ c
+✖ a (ms)
+ℹ tests 2
+ℹ suites 1
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 2
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+✖ failing tests:
+test at lib/ends.js:39:43
+✖ b (ms)
+  'test did not finish before its parent and was cancelled'
+test at lib/ends.js:39:81
+✖ c
+  'test did not finish before its parent and was cancelled'
+test at lib/ends.js:39:5
+✖ a (ms)
+  'test timed out after 1ms'
+exit event 1 1
+-
+===== abort in the middle: 1
+signal true
+✖ a (ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 1
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+✖ failing tests:
+test at lib/ends.js:43:5
+✖ a (ms)
+  DOMException [AbortError]: This operation was aborted
+    failureType: 'testAborted'
+  }
+exit event 1 1
+-
+===== only hooks: 0
+before
+after
+ℹ tests 0
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+exit event 0 undefined
+-
+===== after hook throws: 0
+✔ a (ms)
+✖ DIR/lib/ends.js (ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+✖ failing tests:
+test at lib/ends.js:50:32
+✖ DIR/lib/ends.js (ms)
+  Error: in after
+exit event 0 undefined
+-
+===== listeners are gone: 0
+1,1,1
+✔ a (ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+exit event 0 undefined
+0,0,0
+-
+===== many at a time: 0
+▶ a
+  ✔ 0 (ms)
+  ✔ 1 (ms)
+  ✔ 2 (ms)
+  ✔ 3 (ms)
+  ✔ 4 (ms)
+  ✔ 5 (ms)
+  ✔ 6 (ms)
+  ✔ 7 (ms)
+  ✔ 8 (ms)
+  ✔ 9 (ms)
+  ✔ 10 (ms)
+  ✔ 11 (ms)
+  ✔ 12 (ms)
+  ✔ 13 (ms)
+  ✔ 14 (ms)
+  ✔ 15 (ms)
+  ✔ 16 (ms)
+  ✔ 17 (ms)
+  ✔ 18 (ms)
+  ✔ 19 (ms)
+  ✔ 20 (ms)
+  ✔ 21 (ms)
+  ✔ 22 (ms)
+  ✔ 23 (ms)
+  ✔ 24 (ms)
+  ✔ 25 (ms)
+  ✔ 26 (ms)
+  ✔ 27 (ms)
+  ✔ 28 (ms)
+  ✔ 29 (ms)
+  ✔ 30 (ms)
+  ✔ 31 (ms)
+  ✔ 32 (ms)
+  ✔ 33 (ms)
+  ✔ 34 (ms)
+  ✔ 35 (ms)
+  ✔ 36 (ms)
+  ✔ 37 (ms)
+  ✔ 38 (ms)
+  ✔ 39 (ms)
+most 3
+✔ a (ms)
+ℹ tests 40
+ℹ suites 1
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms
+exit event 0 undefined
+-
+exit event 0 undefined

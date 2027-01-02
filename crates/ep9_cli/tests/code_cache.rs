@@ -606,6 +606,26 @@ fn inv_f2_flag_ledger() {
         "--enable-source-maps",
         // It does nothing.
         "--expose-gc",
+        // Which test files run, in which process, and what is told of them. Each file has its own text.
+        "--test",
+        "--test-only",
+        "--test-name-pattern",
+        "--test-skip-pattern",
+        "--test-reporter",
+        "--test-reporter-destination",
+        "--test-concurrency",
+        "--test-timeout",
+        "--test-isolation",
+        "--test-shard",
+        "--test-force-exit",
+        "--test-update-snapshots",
+        "--test-global-setup",
+        "--test-rerun-failures",
+        "--test-randomize",
+        "--test-random-seed",
+        "--experimental-test-tag-filter",
+        // The text of a mocked module has a name of its own (a URL with the number of the mock).
+        "--experimental-test-module-mocks",
     ];
     /// The flags of the native addons. The first can lead to another file, never to another unit of a file
     /// (`inv_f1_no_addons`); the second says what an exception of an addon does.

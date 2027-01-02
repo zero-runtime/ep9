@@ -137,6 +137,25 @@ fn read<'s>(cx: &mut Cx<'s>, d: Data<'s>, store: Local<'s>) -> Option<Local<'s>>
     cx.private_get(store, key)
 }
 
+/// The context that `store.run(data, ..)` sets, for a part of the runtime that holds its own store (`node:test`).
+pub(in crate::node) fn frame_with<'s>(
+    cx: &mut Cx<'s>,
+    store: Local<'s>,
+    data: Local<'s>,
+) -> JsResult<Local<'s>> {
+    match state::with_current(|rt| rt.hooks.record(cx)).flatten() {
+        Some(d) => with(cx, d, store, data),
+        None => Ok(cx.async_context()),
+    }
+}
+
+/// `store.getStore()` of such a store.
+pub(in crate::node) fn value_of<'s>(cx: &mut Cx<'s>, store: Local<'s>) -> Local<'s> {
+    let d = state::with_current(|rt| rt.hooks.record(cx)).flatten();
+    d.and_then(|d| read(cx, d, store))
+        .unwrap_or(Local::undefined())
+}
+
 // ---- class AsyncLocalStorage ---------------------------------------------------------------------
 
 fn new_storage<'s>(
