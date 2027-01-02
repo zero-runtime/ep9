@@ -106,7 +106,7 @@ pub fn intervals(g: &Graph, live: &Liveness) -> Intervals {
                 );
                 uses[v.index()].push(number);
             }
-            for v in g.frame_of(n).into_iter().flat_map(|s| s.values()) {
+            for v in g.frame_of(n).into_iter().flat_map(|s| s.words()) {
                 add(
                     &mut ranges[v.index()],
                     Range {

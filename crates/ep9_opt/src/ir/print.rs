@@ -74,6 +74,9 @@ impl fmt::Display for Graph {
                 }
                 write!(f, ")")?;
             }
+            if let Some(v) = s.budget {
+                write!(f, "{sep}budget {v}")?;
+            }
             writeln!(f)?;
         }
         for (bc, _, body) in &self.bodies {
@@ -153,8 +156,10 @@ impl Graph {
             }
         }
         // The offset where it is not the one of the state: it names the instruction that runs.
-        if matches!(node.op, Op::StepBranch { .. } | Op::Poll { .. })
-            || node.op.is_effect() && !node.op.is_terminator()
+        if matches!(
+            node.op,
+            Op::StepBranch { .. } | Op::Poll { .. } | Op::BudgetPoll { .. }
+        ) || node.op.is_effect() && !node.op.is_terminator()
         {
             write!(f, " @{}", node.bc)?;
         }

@@ -16,11 +16,14 @@
 //! | R4 | A leave, a throw and a dead path take values away and give none. So a range holds for each run that is still in the graph |
 //! | R5 | The claims hold for a run that comes in at the top. An entry from T0 at a loop header (step S5) has to compare the values of its phis with the claims first |
 //! | R6 | A length still holds at an element op if no node on any way between them can change it. The walks over those ways visit at most `WALKS` blocks for one graph. The elements after that keep their checks. The verifier has no such bound: it asks only for the ops that passed here |
+//! | R7 | A view op reads the view of its [`Op::ViewData`]; the length is a [`Op::ViewLength`] of that view. Its index may be a [`Op::CheckIndex`], and then the question is that of the index below the check |
+//! | R8 | Below an element op or a [`Op::CheckIndex`] its index is not negative and is below 2^31 - 1: the op leaves for any other one |
+//! | R9 | The low 32 bits of a sum, of a difference or of a product ([`Int32Op::low`]) have the range of the exact result if that is an int32, and can be any int32 if not |
 
 use core::cell::Cell;
 
 use super::analysis::{Analysis, BitSet};
-use super::{BlockId, Cond, Graph, Int32Op, NodeId, Op, Repr};
+use super::{BlockId, Cond, Graph, Int32Op, NodeId, Op, Repr, ViewType};
 
 /// How many blocks [`Ranges::at`] goes up.
 const FAR: usize = 24;
@@ -72,6 +75,17 @@ impl Range {
         Range { lo: v, hi: v }
     }
 
+    /// The elements of a typed array that is no array of doubles.
+    fn element(ty: ViewType) -> Range {
+        match ty {
+            ViewType::Int8 => Range::new(-128, 127),
+            ViewType::Uint8 | ViewType::Uint8Clamped => Range::new(0, 255),
+            ViewType::Int16 => Range::new(-0x8000, 0x7fff),
+            ViewType::Uint16 => Range::new(0, 0xffff),
+            _ => Self::FULL,
+        }
+    }
+
     /// Those values of `lo..=hi` that are an int32. A range with none is at the next end: no run has it.
     fn clamp((lo, hi): (i64, i64)) -> Range {
         Range {
@@ -86,6 +100,12 @@ impl Range {
             lo: self.lo.min(o.lo),
             hi: self.hi.max(o.hi),
         }
+    }
+
+    /// The values that are in both, or `self` if there is none: then no run comes here.
+    fn both(self, o: Range) -> Range {
+        let r = Range::new(self.lo.max(o.lo), self.hi.min(o.hi));
+        if r.lo <= r.hi { r } else { self }
     }
 
     /// True if each value is in `o`.
@@ -129,6 +149,13 @@ impl Range {
 
     /// The results of `op` on a value of `a` and one of `b`, where the op does not leave.
     pub fn of(op: Int32Op, a: Range, b: Range) -> Range {
+        // Rule R9.
+        if op.is_low() {
+            return match Self::exact(op, a, b) {
+                Some((lo, hi)) if lo >= MIN && hi <= MAX => Self::clamp((lo, hi)),
+                _ => Self::FULL,
+            };
+        }
         let count = b.single().map(|s| s as u32 & 31);
         let positive = Range { lo: 0, hi: a.hi };
         match op.checked() {
@@ -235,7 +262,7 @@ impl Leaves {
     }
 }
 
-/// The nodes that can change the length of an array.
+/// The nodes that can change the length of an array or of a typed array.
 #[derive(Debug)]
 struct Changes {
     /// By node: its place in its block.
@@ -251,7 +278,8 @@ impl Changes {
         for b in g.block_ids() {
             for (i, &n) in (0u32..).zip(&g.block(b).nodes) {
                 place[n.index()] = i;
-                if !g.keeps(n, Op::ArrayLength, None) {
+                let keeps = |length: Op| g.keeps(n, length, None);
+                if !keeps(Op::ArrayLength) || !keeps(Op::ViewLength) {
                     at[b.index()].push(i);
                 }
             }
@@ -278,7 +306,11 @@ pub struct Ranges<'a> {
     /// The int32 nodes with another range than [`Range::FULL`], or with one that depends on others, in the
     /// order of the blocks.
     list: Vec<NodeId>,
-    /// `None` for a graph that reads no length of an array.
+    /// The index and the op of each element op and of each check of an index, sorted (rule R8).
+    indexes: Vec<(NodeId, NodeId)>,
+    /// By node: its place in its block, for a graph with one of them.
+    place: Vec<u32>,
+    /// `None` for a graph that reads no length of an array or of a typed array.
     changes: Option<Changes>,
     /// The blocks that the walks of [`Ranges::length_holds`] may still visit.
     walks: Cell<usize>,
@@ -289,9 +321,19 @@ impl<'a> Ranges<'a> {
     pub fn new(g: &Graph, a: &'a Analysis) -> Ranges<'a> {
         let mut edge = vec![None; g.blocks.len()];
         let mut list = Vec::new();
+        let mut indexes = Vec::new();
         for b in g.block_ids() {
             let block = g.block(b);
             for &n in &block.nodes {
+                let ins = &g.node(n).ins;
+                let index = match g.node(n).op {
+                    Op::CheckIndex => ins.first(),
+                    Op::LoadElement { .. } | Op::StoreElement { .. } | Op::GrowElement { .. } => {
+                        ins.get(1)
+                    }
+                    _ => None,
+                };
+                indexes.extend(index.map(|&i| (i, n)));
                 let int = g.node(n).repr == Repr::Int32;
                 let has = matches!(
                     g.node(n).op,
@@ -302,6 +344,11 @@ impl<'a> Ranges<'a> {
                         | Op::StringLength
                         | Op::CodeUnit
                         | Op::Clz32
+                        | Op::CheckIndex
+                        | Op::CheckUint32
+                        | Op::ClampToUint8
+                        | Op::ViewLength
+                        | Op::LoadView { .. }
                 );
                 if int && has {
                     list.push(n);
@@ -316,9 +363,22 @@ impl<'a> Ranges<'a> {
                 edge[no.index()] = Some((c.0.negate_int32(), c.1, c.2));
             }
         }
-        let length = list.iter().any(|&n| g.node(n).op == Op::ArrayLength);
+        let is_length = |n: &NodeId| matches!(g.node(*n).op, Op::ArrayLength | Op::ViewLength);
+        let length = list.iter().any(is_length);
+        indexes.sort_unstable();
+        let mut place = Vec::new();
+        if !indexes.is_empty() {
+            place = vec![0; g.nodes.len()];
+            for b in g.block_ids() {
+                for (i, &n) in (0u32..).zip(&g.block(b).nodes) {
+                    place[n.index()] = i;
+                }
+            }
+        }
         Ranges {
             a,
+            indexes,
+            place,
             changes: length.then(|| Changes::new(g)),
             of: vec![Range::FULL; g.nodes.len()],
             edge,
@@ -361,13 +421,19 @@ impl<'a> Ranges<'a> {
             let node = g.node(n);
             let one = |r: &Self, i: usize| {
                 let v = node.ins.get(i);
-                v.map_or(Range::FULL, |&v| r.at(g, v, node.block))
+                v.map_or(Range::FULL, |&v| r.input(g, v, n))
             };
             self.of[n.index()] = match node.op {
                 Op::Phi if self.is_header(node.block) => claim(self, n).unwrap_or(Range::FULL),
                 Op::Phi => self.inputs(g, n, |_| true).unwrap_or(Range::FULL),
                 Op::ConstInt32(v) => Range::one(v),
-                Op::ArrayLength | Op::StringLength => Range::LENGTH,
+                Op::ArrayLength | Op::StringLength | Op::ViewLength => Range::LENGTH,
+                Op::CheckIndex => one(self, 0)
+                    .below(Cond::Ge, Range::one(0))
+                    .below(Cond::Lt, one(self, 1)),
+                Op::CheckUint32 => one(self, 0).below(Cond::Ge, Range::one(0)),
+                Op::ClampToUint8 => Range::new(0, 255),
+                Op::LoadView { ty, .. } => Range::element(ty),
                 Op::Clz32 => Range::new(0, 32),
                 Op::CodeUnit => Range::new(0, 0xffff),
                 Op::Int32(op) => Range::of(op, one(self, 0), one(self, 1)),
@@ -394,8 +460,29 @@ impl<'a> Ranges<'a> {
         preds
             .zip(node.ins.iter())
             .filter(|(p, _)| take(**p))
-            .map(|(&p, &v)| self.at(g, v, p))
+            .map(|(&p, &v)| {
+                let r = self.at(g, v, p);
+                self.below_index(g, v, p, None).map_or(r, |o| r.both(o))
+            })
             .reduce(Range::join)
+    }
+
+    /// The range of the input `v` where the node `n` reads it.
+    pub fn input(&self, g: &Graph, v: NodeId, n: NodeId) -> Range {
+        let b = g.node(n).block;
+        let r = self.at(g, v, b);
+        self.below_index(g, v, b, Some(n)).map_or(r, |o| r.both(o))
+    }
+
+    /// Rule R8 for `v` in the block `b`, above `n` or at the end.
+    fn below_index(&self, g: &Graph, v: NodeId, b: BlockId, n: Option<NodeId>) -> Option<Range> {
+        let first = self.indexes.partition_point(|&(i, _)| i < v);
+        let mut all = self.indexes[first..].iter().take_while(|&&(i, _)| i == v);
+        let above = |m: NodeId| match g.node(m).block {
+            at if at == b => n.is_none_or(|n| self.place[m.index()] < self.place[n.index()]),
+            at => self.a.dominates(at, b),
+        };
+        (all.any(|&(_, m)| above(m))).then_some(Range::new(0, i32::MAX - 1))
     }
 
     /// The range of `v` where block `b` reads it (rule R3).
@@ -434,22 +521,22 @@ impl<'a> Ranges<'a> {
         false
     }
 
-    /// True if the element op `n` reads inside its array: the index is not negative, a compare above it says
+    /// True if the element op or the view op `n` reads inside its array: the index is not negative, a compare above it says
     /// that the index is below the length of this array, and the length is still the same.
     pub fn is_inside(&self, g: &Graph, n: NodeId) -> bool {
         let node = g.node(n);
-        let (Some(&array), Some(&index)) = (node.ins.first(), node.ins.get(1)) else {
+        let Some((array, index, length)) = place(g, n) else {
             return false;
         };
         if self.at(g, index, node.block).can_be_negative() {
             return false;
         }
-        self.conditions(g, index, node.block, |c, length| {
-            let l = g.node(length);
+        self.conditions(g, index, node.block, |c, limit| {
+            let l = g.node(limit);
             c == Cond::Lt
-                && l.op == Op::ArrayLength
+                && l.op == length
                 && l.ins.first().is_some_and(|&a| g.js(a) == g.js(array))
-                && self.length_holds(g, length, n)
+                && self.length_holds(g, limit, n)
         })
     }
 
@@ -493,8 +580,27 @@ impl<'a> Ranges<'a> {
         let (Op::Int32(op), &[a, b]) = (node.op, &node.ins[..]) else {
             return None;
         };
-        let at = |v| self.at(g, v, node.block);
+        let at = |v| self.input(g, v, n);
         Some(Leaves::of(op, at(a), at(b)))
+    }
+}
+
+/// The array or the view of an element op, its index, and the op that reads the length (rule R7).
+fn place(g: &Graph, n: NodeId) -> Option<(NodeId, NodeId, Op)> {
+    let node = g.node(n);
+    let (&first, &index) = (node.ins.first()?, node.ins.get(1)?);
+    match node.op {
+        Op::LoadElement { .. } | Op::StoreElement { .. } => Some((first, index, Op::ArrayLength)),
+        Op::LoadView { .. } | Op::StoreView { .. } => {
+            let data = g.node(first);
+            let check = g.node(index);
+            let index = match check.op {
+                Op::CheckIndex => *check.ins.first()?,
+                _ => index,
+            };
+            (data.op == Op::ViewData).then_some((*data.ins.first()?, index, Op::ViewLength))
+        }
+        _ => None,
     }
 }
 
@@ -523,24 +629,33 @@ fn condition(g: &Graph, b: BlockId) -> Option<(Cond, NodeId, NodeId)> {
 /// | The use | Can it tell |
 /// |---|---|
 /// | a state, a box, a double, a phi | yes: the value goes on |
-/// | a bit operation, a shift, a compare of int32, an index | no |
+/// | a bit operation, a shift, a compare of int32, an index, an int32 for a typed array | no |
 /// | an add with a value that is no product, the right side of a subtract | no: `x + -0` and `x - -0` are `x`, and an int32 `x` is not -0 |
 pub fn sees_zero(g: &Graph) -> Vec<bool> {
-    let mut sees = vec![false; g.nodes.len()];
-    let product = |v: NodeId| matches!(g.node(v).op, Op::Int32(o) if o.checked() == Int32Op::Mul);
+    let mut sees = uses_zero(g);
     for b in g.block_ids() {
         if let Some(f) = g.block(b).entry {
             g.frame(f).values().for_each(|v| sees[v.index()] = true);
         }
     }
     for n in g.order() {
-        let node = g.node(n);
-        if let Some(f) = node.frame {
+        if let Some(f) = g.node(n).frame {
             g.frame(f).values().for_each(|v| sees[v.index()] = true);
         }
+    }
+    sees
+}
+
+/// The same for the uses that are no state.
+pub fn uses_zero(g: &Graph) -> Vec<bool> {
+    let mut sees = vec![false; g.nodes.len()];
+    let product = |v: NodeId| matches!(g.node(v).op, Op::Int32(o) if o.checked() == Int32Op::Mul);
+    for n in g.order() {
+        let node = g.node(n);
         for (i, &v) in node.ins.iter().enumerate() {
             let other = node.ins.get(1 - i.min(1)).copied();
             let blind = match node.op {
+                Op::Int32(o) if o.is_low() => true,
                 Op::Int32(o) => match o.checked() {
                     Int32Op::Add => other.is_some_and(|o| !product(o)),
                     Int32Op::Sub => i == 1,
@@ -549,7 +664,10 @@ pub fn sees_zero(g: &Graph) -> Vec<bool> {
                     _ => true,
                 },
                 Op::CompareInt32(_) => true,
-                Op::LoadElement { .. } | Op::StoreElement { .. } => i == 1,
+                Op::LoadElement { .. } | Op::StoreElement { .. } | Op::GrowElement { .. } => i == 1,
+                // typed arrays (build/view.rs): 0 and -0 are one index, and an int32 element is 0 for both.
+                Op::CheckIndex | Op::CheckUint32 => true,
+                Op::LoadView { .. } | Op::StoreView { .. } => i > 0,
                 _ => false,
             };
             sees[v.index()] |= !blind;

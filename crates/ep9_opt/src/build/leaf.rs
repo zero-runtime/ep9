@@ -12,7 +12,7 @@
 //!
 //! | Rule | Text |
 //! |---|---|
-//! | T1 | A leaf has at most [`MOST`] instructions, no loop, no handler, and is no generator, no async function and no class constructor (a call of one throws; for `new` see `make.rs`). Each instruction has a typed form with no safepoint: no call, no step, no poll, no store that can need the barrier. A function of `Math` that is a node is no call, and neither is another leaf (rule T8). A new object is the one safepoint: it runs no JS, and an exit below it can run the call again |
+//! | T1 | A leaf has at most [`MOST`] instructions, no loop, no handler, and is no generator, no async function and no class constructor (a call of one throws; for `new` see `make.rs`). Each instruction has a typed form with no safepoint: no call, no step, no poll, no store that can need the barrier. A function of `Math` that is a node is no call, and neither is another leaf (rule T8). A new object is the one safepoint: it runs no JS, and an exit below it can run the call again. It is not below an effect: its state is the one of before the call, and after a store that may not name a typed array any more whose bytes the body still reads (rule W6 of `view.rs`) |
 //! | T2 | **An exit runs the whole call again.** So no guard comes after an effect on any path. A store waits, therefore: it is in no block until its path meets another one, until a load can see it, or until the outermost body ends. The checks below it in the source are above it in the graph, and an exit there drops it. Rule V3 of `ir::verify` sees a guard that is below an effect, because all nodes have the offset of the call |
 //! | T3 | **A leaf can not throw, and nothing can look at its frame.** An exception needs a call of the runtime, and a node with no safepoint makes none (rule V10). Where the function would throw, a guard leaves before it, and T0 makes the call: the stack of the error has the frame of the callee. The only other thing that T0 does and the graph does not is the check of the stack depth at the call |
 //! | T4 | The words of the frame are those of the caller. So a leaf does not read its own function, `new.target`, the constants of its unit (strings and BigInts) or its arguments object. Its context is the one that its function was made in, which is in the cell that the check of the callee knows: [`Op::ContextOf`]. A getter and a setter have no such row |
@@ -566,12 +566,14 @@ pub(crate) fn may_be_in_body(g: &Graph, op: Op, stored: bool) -> bool {
     // It has its state and its registers in its cold part, and it runs no JS. An exit below it runs the call
     // again: nothing has the object.
     if matches!(op, Op::NewObject { .. }) {
-        return true;
+        return !stored;
     }
     let frame = match op {
         Op::SlotLoad(_) | Op::FrameWord(_) | Op::UnitConst(_) => true,
         // The data register has the feedback of the caller. So the entry is one of another function by its name.
-        Op::CheckShape { cell, .. } => g.word(cell).is_none_or(|(of, _)| of.is_none()),
+        Op::CheckShape { cell, .. } | Op::CheckGetter { cell, .. } => {
+            g.word(cell).is_none_or(|(of, _)| of.is_none())
+        }
         _ => false,
     };
     op.safepoint() == Safepoint::None && !frame && !(stored && op.is_guard())

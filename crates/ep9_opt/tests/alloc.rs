@@ -42,6 +42,7 @@ fn mixed() -> Graph {
         Op::LoadElement {
             stores,
             inside: false,
+            kinds: ElementsKindSet::EMPTY,
         },
         &[arr, i],
         f,
@@ -54,6 +55,7 @@ fn mixed() -> Graph {
         Op::StoreElement {
             stores,
             inside: false,
+            kinds: ElementsKindSet::EMPTY,
         },
         &[arr, i, x2],
         f,
@@ -233,15 +235,22 @@ fn a_wrong_allocation_is_found() {
     });
     assert!(w.iter().all(is_class), "{w:?}");
 
-    // The result of a guard in a register of its state.
-    let w = broken(|g, a, m| {
-        let n = &mut a.nodes[check(g).index()];
+    // The result of a guard in a register of its state. For a check that gives its input as it is that is
+    // right, and only the next reader does not find the result.
+    let in_state = |a: &mut Allocation, m: &Machine, n: NodeId| {
+        let n = &mut a.nodes[n.index()];
         let reg = n.ins[0];
         n.state[1] = reg;
         n.out = Some(reg);
         assert!(matches!(reg, Loc::Gp(r) if m.gp.contains(&r)));
+    };
+    let w = broken(|g, a, m| {
+        let sub = find(g, |o| *o == Op::Int32(Int32Op::Sub));
+        in_state(a, m, sub);
     });
     assert!(w.iter().all(is_clash), "{w:?}");
+    let w = broken(|g, a, m| in_state(a, m, check(g)));
+    assert!(w.iter().all(is_value), "{w:?}");
     // A temp that is an input, and two moves to one place.
     let w = broken(|g, a, _| {
         let n = &mut a.nodes[load(g).index()];

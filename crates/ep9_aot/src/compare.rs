@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use ep9_facts::{
     Access, BinaryHint, CompareHint, ElementsKind, FactSnapshot, FunctionRef, IcState, KeySet,
-    KeyedFacts, KeyedHint, PropertyFacts, SlotFacts, SlotKey, TargetFacts, UnitHash,
+    KeyedFacts, KeyedHint, PropertyFacts, SlotFacts, SlotKey, TargetFacts, UnitHash, ViewSet,
 };
 
 /// See the module docs.
@@ -308,8 +308,17 @@ fn keyed(said: Option<&KeyedFacts>, seen: &KeyedFacts) -> Option<Verdict> {
     Some(contains(&l, &r))
 }
 
-/// The forms of the cells, as `ep9_opt` reads them (`build/elem.rs`): values, doubles, or a site that is generic.
+/// The forms of the cells, as `ep9_opt` reads them (`build/elem.rs`, `build/view.rs`): values, doubles, the one
+/// type of typed arrays, or a site that is generic.
 fn forms(k: &KeyedFacts) -> Vec<&'static str> {
+    let both = KeyedHint::ARRAY | KeyedHint::OBJECT;
+    let no_array = k.hint | KeyedHint::ARRAY == both && k.kinds.is_empty();
+    if no_array && k.keys == KeySet::INDEX && k.views != ViewSet::MANY {
+        let one = ViewSet::BITS.iter().find(|(ty, _)| k.views == *ty);
+        if let Some((_, name)) = one {
+            return vec![name];
+        }
+    }
     if k.hint != KeyedHint::ARRAY || k.keys != KeySet::INDEX {
         return vec!["generic"];
     }

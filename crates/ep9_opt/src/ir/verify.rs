@@ -16,6 +16,9 @@
 //! | V11 | The claim of a loop phi ([`Graph::claims`]) holds: each input is inside it, with all claims taken as true (rule R2 of `ir/range.rs`) |
 //! | V12 | An int32 operation without a check ([`super::Int32Op::AddIn`] and the others) can not fail that check, by the ranges of its inputs. A product with no test for -0 can not be -0, or no use of it can tell -0 from 0 ([`super::range::sees_zero`]) |
 //! | V13 | An element op that is `inside` has an index that is not negative and that a compare above it puts below the length of the same array. No node on a way between that length and the op can change the length of an array |
+//! | V14 | A view op reads the [`Op::ViewData`] of a view below the [`Op::CheckView`] of its type, and its index is a [`Op::CheckIndex`] by the [`Op::ViewLength`] of the same view, or it is `inside` (rule V13). No node between the address or that length and the op can change them ([`Graph::keeps`]) |
+//! | V15 | A budget in a register is the phi of a loop header: the [`Op::BudgetLoad`] of the way in and the [`Op::BudgetPoll`] of the one back edge. The loop has no other safepoint but the slow arm of a store. Each guard in it has the phi in its state, and each way out starts with the [`Op::BudgetStore`] of the phi. No other node reads one of the 3 |
+//! | V16 | An int32 operation that gives the low 32 bits only ([`super::Int32Op::low`]) follows the rules L1 to L3 of `ir/low.rs`: no use and no state reads more of it, and the exact result has a size of at most 2^53 |
 //! | shape | Rules G2 to G5 of the graph, edges that agree at both ends, one terminator at the end |
 //! | form | The number and the forms of the inputs, and the form of the result, are those of the op |
 //! | state | A guard and a safepoint have a state; no other node has. A loop header may have one too ([`super::Block::entry`]): its values are the phis of the header, or are made above it. The state follows rules F1 to F3. The accumulator that a safepoint takes is the one of its state |
@@ -26,9 +29,10 @@ use core::fmt;
 
 use super::analysis::{Analysis, Liveness};
 use super::frame::{FrameState, frame_order};
+use super::low::{not_exact, not_low};
 use super::range::{Ranges, sees_zero};
 use super::ty::Ty;
-use super::{BlockId, Graph, IdSet, Int32Op, JsValue, NodeId, Op, Repr, Safepoint, Takes};
+use super::{BlockId, Graph, IdSet, Int32Op, JsValue, NodeId, Op, Repr, Safepoint, Stores, Takes};
 use crate::request::Policy;
 
 /// A rule of the graph or of the allocation.
@@ -60,6 +64,12 @@ pub enum Rule {
     Inside,
     /// V13.
     Bounds,
+    /// V14.
+    View,
+    /// V15.
+    Budget,
+    /// V16.
+    Low,
     /// The control flow.
     Shape,
     /// The inputs and the result of an op.
@@ -134,6 +144,7 @@ pub fn verify_all(g: &Graph) -> Vec<Broken> {
         v.hoisted(&a);
         v.known(&a);
         v.ranges(&a);
+        v.budgets(&a);
     }
     let l = Liveness::new(g);
     v.liveness(&l);
@@ -148,6 +159,24 @@ struct Verifier<'a> {
 }
 
 impl Verifier<'_> {
+    /// The store `n` can write into the cell of its [`Op::Elements`]: a cell of Values of any kind takes only an
+    /// int32 as it is.
+    fn takes_cell(&self, n: NodeId) -> bool {
+        let g = self.g;
+        let node = g.node(n);
+        let (Some(&value), Some(&cell)) = (node.ins.get(2), node.ins.get(3)) else {
+            return false;
+        };
+        let Op::Elements { kinds } = g.node(cell).op else {
+            return false;
+        };
+        match Stores::of(kinds) {
+            Some(Stores::Doubles) => true,
+            Some(Stores::Values) => g.node(value).repr == Repr::Int32,
+            _ => false,
+        }
+    }
+
     fn bad(&mut self, rule: Rule, block: BlockId, node: Option<NodeId>, text: impl Into<String>) {
         self.out.push(Broken {
             rule,
@@ -338,13 +367,35 @@ impl Verifier<'_> {
                     }
                     let elements = matches!(node.op, Op::LoadElement { .. }) && i == 2
                         || matches!(node.op, Op::StoreElement { .. }) && i == 3;
-                    if (g.node(v).op == Op::DoubleElements) != elements {
+                    let store = matches!(node.op, Op::StoreElement { .. });
+                    if matches!(g.node(v).op, Op::Elements { .. }) != elements
+                        || store && elements && !self.takes_cell(n)
+                    {
                         self.bad(Rule::Form, b, Some(n), format!("input {i} ({v})"));
+                    }
+                    let data =
+                        matches!(node.op, Op::LoadView { .. } | Op::StoreView { .. }) && i == 0;
+                    if (g.node(v).op == Op::ViewData) != data {
+                        self.bad(Rule::Form, b, Some(n), format!("input {i} ({v})"));
+                    }
+                    if matches!(node.op, Op::GrowElement { .. })
+                        && i == 0
+                        && g.node(v).op != Op::CheckGrows
+                    {
+                        self.bad(Rule::Form, b, Some(n), format!("{v} may not grow"));
+                    }
+                    if matches!(node.op, Op::ViewLength | Op::ViewData)
+                        && !matches!(g.node(v).op, Op::CheckView(_))
+                    {
+                        self.bad(Rule::View, b, Some(n), format!("{v} is no view"));
                     }
                 }
                 // A call at the offset of a body is the one behind the bodies (rule L7 of `build/call.rs`).
+                // The loads of a loop entry have the offset of the header, whose first instruction can have a body.
+                let entry = g.osr && b == BlockId(0);
                 let at = (node.bc, g.block(b).copy);
-                if g.bodies.iter().any(|&(bc, copy, _)| (bc, copy) == at)
+                if !entry
+                    && g.bodies.iter().any(|&(bc, copy, _)| (bc, copy) == at)
                     && !(node.op == Op::CallAny && self.is_behind_bodies(b))
                     && !self.has_own_frame(n)
                     && !crate::build::leaf::may_be_in_body(g, node.op, false)
@@ -354,6 +405,9 @@ impl Verifier<'_> {
                 match node.op {
                     Op::Const(v) if g.values.is_cell(v) => {
                         self.bad(Rule::CellConst, b, Some(n), format!("{v:#x} is a cell"));
+                    }
+                    Op::CheckGetter { cell, .. } if cell.index() >= g.cells.len() => {
+                        self.bad(Rule::Form, b, Some(n), "a cell not in its table");
                     }
                     Op::CheckShape {
                         cell,
@@ -672,7 +726,7 @@ impl Verifier<'_> {
             .is_some_and(|&v| matches!(g.node(v).op, Op::Is(_) | Op::IsTarget(_)))
     }
 
-    /// V9. The walk is that of [`super::Known`], but with every check and by its node.
+    /// V9 and V14. The walk is that of [`super::Known`], but with every check and by its node.
     fn known(&mut self, a: &Analysis) {
         let g = self.g;
         let uses = |op: Op| {
@@ -683,6 +737,8 @@ impl Verifier<'_> {
                     | Op::StoreField { .. }
                     | Op::InitField { .. }
                     | Op::AddField { .. }
+                    | Op::LoadView { .. }
+                    | Op::StoreView { .. }
             )
         };
         if !g.order().any(|n| uses(g.node(n).op)) {
@@ -722,9 +778,19 @@ impl Verifier<'_> {
                         }
                         _ => checks.next().is_some(),
                     };
-                    if !good {
-                        let text = "no check says that the object has the field";
-                        self.bad(Rule::Known, b, Some(n), text);
+                    match node.op {
+                        Op::LoadView { ty, inside } | Op::StoreView { ty, inside } => {
+                            let holds = |n: NodeId| held.iter().any(|h| h.0 == n);
+                            if !good || !is_view(g, n, ty, inside, holds) {
+                                let text = "nothing says that the element is in the bytes";
+                                self.bad(Rule::View, b, Some(n), text);
+                            }
+                        }
+                        _ if !good => {
+                            let text = "no check says that the object has the field";
+                            self.bad(Rule::Known, b, Some(n), text);
+                        }
+                        _ => {}
                     }
                 }
                 if node.op.is_effect() {
@@ -735,7 +801,9 @@ impl Verifier<'_> {
                         Op::CheckShape { .. }
                         | Op::CheckShapes(_)
                         | Op::CheckValid { .. }
-                        | Op::CheckIter,
+                        | Op::CheckIter
+                        | Op::ViewData
+                        | Op::ViewLength,
                         _,
                     ) => {
                         held.push((n, node.op));
@@ -749,12 +817,87 @@ impl Verifier<'_> {
         }
     }
 
-    /// V11 to V13.
+    /// V15.
+    fn budgets(&mut self, a: &Analysis) {
+        let g = self.g;
+        let held = |n: NodeId| {
+            matches!(
+                g.node(n).op,
+                Op::BudgetLoad | Op::BudgetPoll { .. } | Op::BudgetStore
+            )
+        };
+        if !g.order().any(held) && !g.frames.iter().any(|f| f.budget.is_some()) {
+            return;
+        }
+        // The budget nodes and the states that belong to a good loop.
+        let mut good = vec![false; g.nodes.len()];
+        for l in &a.loops {
+            let phis = g.block(l.header).nodes.iter().copied();
+            let polls = |n: NodeId| {
+                let mut ins = g.node(n).ins.iter();
+                g.node(n).op == Op::Phi
+                    && ins.any(|&v| matches!(g.node(v).op, Op::BudgetPoll { .. }))
+            };
+            let Some(phi) = phis.clone().find(|&n| polls(n)) else {
+                continue;
+            };
+            let from = |(&v, &p): (&NodeId, &BlockId)| match g.node(v).op {
+                Op::BudgetLoad => !l.blocks.contains(&p) && g.node(v).block == p,
+                Op::BudgetPoll { .. } => {
+                    l.back_edges == [p] && g.node(v).block == p && g.node(v).ins[..] == [phi]
+                }
+                _ => false,
+            };
+            let ins = g.node(phi).ins.iter();
+            let mut fine = ins.clone().zip(&g.block(l.header).preds).all(from);
+            for &v in ins.chain([&phi]) {
+                good[v.index()] = true;
+            }
+            for &b in &l.blocks {
+                for &n in &g.block(b).nodes {
+                    let op = g.node(n).op;
+                    fine &= matches!(
+                        op,
+                        Op::BudgetPoll { .. } | Op::StoreElement { .. } | Op::GrowElement { .. }
+                    ) || op.safepoint() == Safepoint::None;
+                    fine &= !op.is_guard() || g.frame_of(n).is_some_and(|f| f.budget == Some(phi));
+                    good[n.index()] |= op.is_guard();
+                }
+                for &to in g.block(b).succs.iter().filter(|t| !l.blocks.contains(t)) {
+                    let mut nodes = g.block(to).nodes.iter().copied();
+                    let store = nodes.find(|&n| g.node(n).op != Op::Phi);
+                    let store = store
+                        .filter(|&n| g.node(n).op == Op::BudgetStore && g.node(n).ins[..] == [phi]);
+                    fine &= store.is_some() && g.block(to).preds.len() == 1;
+                    if let Some(n) = store {
+                        good[n.index()] = true;
+                    }
+                }
+            }
+            if !fine {
+                self.bad(Rule::Budget, l.header, Some(phi), "a way that loses units");
+            }
+        }
+        for b in g.block_ids() {
+            for &n in &g.block(b).nodes {
+                let of = |v: &NodeId| {
+                    held(*v) || g.node(*v).op == Op::Phi && g.node(*v).ins.iter().any(|&v| held(v))
+                };
+                let reads = held(n) || g.uses(n).any(|v| of(&v));
+                if reads && !good[n.index()] {
+                    self.bad(Rule::Budget, b, Some(n), "not in a loop with the budget");
+                }
+            }
+        }
+    }
+
+    /// V11 to V13, and V16.
     fn ranges(&mut self, a: &Analysis) {
         let g = self.g;
         let asks = |op: Op| match op {
             Op::Int32(op) => op != op.checked(),
             Op::LoadElement { inside, .. } | Op::StoreElement { inside, .. } => inside,
+            Op::LoadView { inside, .. } | Op::StoreView { inside, .. } => inside,
             _ => false,
         };
         let work: Vec<NodeId> = g.order().filter(|&n| asks(g.node(n).op)).collect();
@@ -778,6 +921,14 @@ impl Verifier<'_> {
                 self.bad(Rule::Claim, g.node(n).block, Some(n), "not in every round");
             }
         }
+        if let Some((n, v)) = not_low(g) {
+            let text = format!("{v} gives the low bits only");
+            self.bad(Rule::Low, g.node(n).block, Some(n), text);
+        }
+        for n in not_exact(g, &ranges) {
+            let text = "the exact result can be above 2^53";
+            self.bad(Rule::Low, g.node(n).block, Some(n), text);
+        }
         let mut sees = None;
         for n in work {
             let node = g.node(n);
@@ -788,7 +939,7 @@ impl Verifier<'_> {
                 }
                 continue;
             };
-            let Some(l) = ranges.leaves(g, n) else {
+            let Some(l) = ranges.leaves(g, n).filter(|_| !op.is_low()) else {
                 continue;
             };
             let blind =
@@ -835,6 +986,31 @@ impl Verifier<'_> {
             }
         }
     }
+}
+
+/// Rule V14 for the view op `n`, but for its address; `holds` says if a length is still the same.
+fn is_view(
+    g: &Graph,
+    n: NodeId,
+    ty: super::ViewType,
+    inside: bool,
+    holds: impl Fn(NodeId) -> bool,
+) -> bool {
+    let input = |n: NodeId, i: usize| g.node(n).ins.get(i).copied();
+    let view = |of: NodeId| input(of, 0).filter(|&v| matches!(g.node(v).op, Op::CheckView(_)));
+    let Some((view_of_data, index)) = input(n, 0).and_then(view).zip(input(n, 1)) else {
+        return false;
+    };
+    if g.node(view_of_data).op != Op::CheckView(Some(ty)) {
+        return false;
+    }
+    let Some(length) = input(index, 1).filter(|_| g.node(index).op == Op::CheckIndex) else {
+        return inside;
+    };
+    inside
+        || g.node(length).op == Op::ViewLength
+            && holds(length)
+            && view(length).is_some_and(|v| g.js(v) == g.js(view_of_data))
 }
 
 /// What is wrong with the sets and the lists that `op` names.

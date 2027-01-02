@@ -21,6 +21,7 @@
 //!                                                 keys (with each field's rep/const hint)}
 //!     handler: own field ─> OwnField     array length ─> ArrayLength    SLOW ─> Generic
 //!              PROTO_LOAD ─> ProtoField  MISSING ─> Missing             ADD ─> AddField
+//!              GETTER of a builtin table on the chain ─> Getter {Builtin(id)}   other GETTER, SETTER ─> Generic
 //!  call target (a FunctionInfo word, or a FUNCTION cell) ──address──> FunctionRef
 //!     a unit function ─> Js {unit hash, id}   a table builtin ─> Builtin(id)   else: none
 //! ```
@@ -377,8 +378,8 @@ fn int_value(v: u64, i: u32) -> Option<u32> {
 const KEYED_HINT_SHIFT: u32 = 4;
 
 /// A keyed slot (2, 4, 6, 10, 17; `profile.rs` writes the value half, KEYED (M4-P3) the key
-/// half): the `KeySet` bits 0-3 of the value, the `KeyedHint` bits 4-9 and the kinds set bits
-/// 10-25 (FACT_SCHEMA 2; MC-w13-9, M6-PLAN-D4), with `implicit` added (H16-Q2 (1)), and the
+/// half): the `KeySet` bits 0-3 of the value, the `KeyedHint` bits 4-9, the kinds set bits
+/// 10-25 (FACT_SCHEMA 2; MC-w13-9, M6-PLAN-D4) and the `ViewSet` in bits 27-31 (FACT_SCHEMA 3), with `implicit` added (H16-Q2 (1)), and the
 /// LoadKeyed "ran" bit 26 as the record flag (`ran`: only a LoadKeyed slot, MODES-D17). The
 /// state is the key half's (`keyed_ic.rs`), live only for StoreKeyed (MC-w15-1): undefined (no
 /// state: new, the shape died, or another kind: a LoadKeyed state stays undefined), a receiver
@@ -413,6 +414,7 @@ fn keyed(
         hint: known(KeyedHint::from_bits(hint as u8))?.union(implicit.1),
         // An open set: the bit of a kind value the schema does not name yet is dropped.
         kinds: ElementsKindSet::from_bits_truncate(kinds as u16),
+        views: crate::profile::keyed::view_set(bits),
     };
     Some((facts, flags))
 }
@@ -915,10 +917,10 @@ impl<'a> Exporter<'a> {
                     to: self.shape_desc(r),
                     field: key_index(r, location)?,
                 },
-                // M6-P1 ACCIC: accessor and dictionary-holder cases read as the SLOW case they
-                // replaced (the generic path) until the Getter and Setter facts get a writer.
                 // The key of a string is no shape, and code for a string has no accessor.
                 hk::GETTER | hk::SETTER | hk::PROTO_DICT_LOAD if string => Access::Generic,
+                // M6-P1 ACCIC: a getter of a builtin table has a record; the other accessors and
+                // the dictionary holders read as the SLOW case they replaced (the generic path).
                 hk::GETTER | hk::SETTER | hk::PROTO_DICT_LOAD => self.accessor(k, c),
                 _ => return None,
             }

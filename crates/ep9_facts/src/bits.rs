@@ -287,6 +287,11 @@ impl ElementsKindSet {
         ElementsKindSet(self.0 | other.0)
     }
 
+    /// The kinds in both sets.
+    pub const fn intersect(self, other: ElementsKindSet) -> ElementsKindSet {
+        ElementsKindSet(self.0 & other.0)
+    }
+
     /// The kinds in the set, in value order.
     pub fn kinds(self) -> impl Iterator<Item = ElementsKind> {
         ElementsKind::ALL
@@ -555,6 +560,43 @@ bitset! {
         OUT_OF_BOUNDS = 4 => "out-of-bounds",
         /// An index key below an Array's length whose element is a hole.
         HOLE = 5 => "hole",
+    }
+}
+
+bitset! {
+    /// The typed arrays that an index key of a keyed site met (FACT_SCHEMA 3): the element type of each, in
+    /// the order of spec Table 71, which is that of the VM's view kinds. Merges by OR.
+    ///
+    /// The VM keeps one type for each site. So a set of the exporter is empty, one type, or
+    /// [`ViewSet::MANY`].
+    pub struct ViewSet(u16) {
+        /// Int8Array.
+        INT8 = 0 => "int8",
+        /// Uint8Array.
+        UINT8 = 1 => "uint8",
+        /// Uint8ClampedArray.
+        UINT8_CLAMPED = 2 => "uint8-clamped",
+        /// Int16Array.
+        INT16 = 3 => "int16",
+        /// Uint16Array.
+        UINT16 = 4 => "uint16",
+        /// Int32Array.
+        INT32 = 5 => "int32",
+        /// Uint32Array.
+        UINT32 = 6 => "uint32",
+        /// BigInt64Array.
+        BIGINT64 = 7 => "bigint64",
+        /// BigUint64Array.
+        BIGUINT64 = 8 => "biguint64",
+        /// Float16Array.
+        FLOAT16 = 9 => "float16",
+        /// Float32Array.
+        FLOAT32 = 10 => "float32",
+        /// Float64Array.
+        FLOAT64 = 11 => "float64",
+        /// More than one type, a type with BigInt elements, or an array with no plain form: one on shared
+        /// bytes, or one whose length is that of its buffer.
+        MANY = 12 => "many",
     }
 }
 

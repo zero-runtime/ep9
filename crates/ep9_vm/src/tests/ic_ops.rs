@@ -1655,7 +1655,7 @@ fn keyed_view_lists_match_the_view_paths() {
             cases(t.vector(1), SLOT, Operation::StoreKeyed)[0],
             Case::Keyed {
                 key: UNDEFINED,
-                bits: keyed::INDEX | keyed::OBJECT,
+                bits: keyed::INDEX | keyed::OBJECT | keyed::view_code(0),
             }
         );
         let c0 = Case::Keyed {

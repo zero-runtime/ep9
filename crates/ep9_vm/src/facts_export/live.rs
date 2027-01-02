@@ -27,6 +27,7 @@ use crate::builtins;
 use crate::error::FrameRef;
 use crate::feedback;
 use crate::frame::{HOLE, UNDEFINED, int32_bits, int32_of};
+use crate::function_info::BUILTIN_ID;
 use crate::ic::{self, hk, smi};
 use crate::kinds::{self as kind, is_cell_bits};
 use crate::object::{self, cell, rd, rd_i32};
@@ -691,6 +692,14 @@ impl<'t> Look<'_, 't> {
     }
 }
 
+/// The number of the function `f` of a builtin table, of any realm.
+fn builtin_function(f: u64) -> Option<u16> {
+    let function = is_cell_bits(f) && kind::is_function(f);
+    let id = function.then(|| object::function_info(f).function_id)?;
+    let low = id & !BUILTIN_ID;
+    (id & BUILTIN_ID != 0).then(|| u16::try_from(low).ok())?
+}
+
 /// The FunctionInfo of the cell `f`, if it is a function of a unit in the realm `realm`.
 fn js_function<'t>(realm: u64, f: u64) -> Option<&'t FunctionInfo> {
     if !is_cell_bits(f) || !kind::is_function(f) || object::function_realm(f) != realm {
@@ -767,16 +776,17 @@ pub(crate) fn closure_at(
 }
 
 impl Exporter<'_> {
-    /// The access of a GETTER, SETTER or PROTO_DICT_LOAD handler `c` of the shape `k`. The records of a unit say
-    /// that the generic path ran (the module docs); those for a compile name the function of a unit that a
-    /// holder on the chain has.
+    /// The access of a GETTER, SETTER or PROTO_DICT_LOAD handler `c` of the shape `k`. A getter of a builtin
+    /// table on the chain has its number. For any other function the records of a unit say that the generic
+    /// path ran (the module docs); those for a compile name the function of a unit that a holder on the
+    /// chain has.
     pub(super) fn accessor(&mut self, k: u64, c: ep9_heap::CellPtr) -> Access {
         self.accessor_of(k, c).unwrap_or(Access::Generic)
     }
 
     fn accessor_of(&mut self, k: u64, c: ep9_heap::CellPtr) -> Option<Access> {
         let kind = rd_i32(c, hc::KIND);
-        if !self.local || !matches!(kind, hk::GETTER | hk::SETTER) {
+        if !matches!(kind, hk::GETTER | hk::SETTER) {
             return None;
         }
         let pair = ic::holder_pair(c)?;
@@ -785,6 +795,16 @@ impl Exporter<'_> {
             hk::GETTER => crate::accessor::getter(pair),
             _ => crate::accessor::setter(pair),
         };
+        if kind == hk::GETTER
+            && depth > 0
+            && let Some(id) = builtin_function(f)
+        {
+            let getter = ep9_facts::FunctionRef::Builtin(id);
+            return Some(Access::Getter { depth, getter });
+        }
+        if !self.local {
+            return None;
+        }
         let info = js_function(self.rt.root(Root::Realm), f)?;
         let unit = info.loaded_unit()?;
         let function = ep9_facts::FunctionRef::Js {

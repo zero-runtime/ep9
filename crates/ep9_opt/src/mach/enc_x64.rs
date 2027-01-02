@@ -46,6 +46,8 @@ pub enum Place {
     Base(Gp, i32),
     /// `[base + index * 8 + disp]`, with the 64 bits of the index.
     Index(Gp, Gp, i32),
+    /// `[base + index * 2^n]`, with the 64 bits of the index; n is at most 3.
+    Scaled(Gp, Gp, u8),
 }
 
 /// The register field: a general or an SSE register number.
@@ -69,11 +71,19 @@ fn reg_form(prefix: Option<u8>, w: bool, op: &[u8], reg: u8, rm: u8, byte: bool)
 
 /// `[prefix] [REX] op ModRM(mem) [SIB] [disp]`.
 fn mem_form(prefix: Option<u8>, w: bool, op: &[u8], reg: u8, m: Place) -> Insn {
+    mem_bytes(prefix, w, op, reg, m, false)
+}
+
+/// The same; `byte` forces a REX byte for spl to dil.
+fn mem_bytes(prefix: Option<u8>, w: bool, op: &[u8], reg: u8, m: Place, byte: bool) -> Insn {
     let reg = num(reg)?;
-    let (base, index, disp) = match m {
-        Place::Base(b, d) => (num(b.0)?, None, d),
-        Place::Index(_, Gp(4), _) => return Err(Range),
-        Place::Index(b, i, d) => (num(b.0)?, Some(num(i.0)?), d),
+    let (base, index, disp, scale) = match m {
+        Place::Base(b, d) => (num(b.0)?, None, d, 0),
+        Place::Index(_, Gp(4), _) | Place::Scaled(_, Gp(4), _) | Place::Scaled(_, _, 4..) => {
+            return Err(Range);
+        }
+        Place::Index(b, i, d) => (num(b.0)?, Some(num(i.0)?), d, 3),
+        Place::Scaled(b, i, n) => (num(b.0)?, Some(num(i.0)?), 0, n),
     };
     let rex =
         0x40 | u8::from(w) << 3 | (reg >> 3) << 2 | index.map_or(0, |i| i >> 3) << 1 | (base >> 3);
@@ -81,7 +91,7 @@ fn mem_form(prefix: Option<u8>, w: bool, op: &[u8], reg: u8, m: Place) -> Insn {
     if let Some(p) = prefix {
         c = c.put(&[p]);
     }
-    if rex != 0x40 {
+    if rex != 0x40 || (byte && reg >= 4) {
         c = c.put(&[rex]);
     }
     c = c.put(op);
@@ -95,7 +105,7 @@ fn mem_form(prefix: Option<u8>, w: bool, op: &[u8], reg: u8, m: Place) -> Insn {
     };
     let modrm = mode << 6 | (reg & 7) << 3;
     c = match index {
-        Some(i) => c.put(&[modrm | 4, 3 << 6 | (i & 7) << 3 | (base & 7)]),
+        Some(i) => c.put(&[modrm | 4, scale << 6 | (i & 7) << 3 | (base & 7)]),
         // rsp and r12 as a base need a SIB byte.
         None if base & 7 == 4 => c.put(&[modrm | 4, 0x24]),
         None => c.put(&[modrm | (base & 7)]),
@@ -332,4 +342,54 @@ pub fn cvtss2sd(dst: Fp, src: Fp) -> Insn {
 /// `bsr dst, src`: the number of the highest bit that is set. `dst` has no meaning for 0.
 pub fn bsr_r64(dst: Gp, src: Gp) -> Insn {
     reg_form(None, true, &[0x0f, 0xbd], dst.0, src.0, false)
+}
+
+/// `movzx dst32, byte ptr [m]`.
+pub fn movzx_load8(dst: Gp, m: Place) -> Insn {
+    mem_form(None, false, &[0x0f, 0xb6], dst.0, m)
+}
+
+/// `movsx dst32, byte ptr [m]`.
+pub fn movsx_load8(dst: Gp, m: Place) -> Insn {
+    mem_form(None, false, &[0x0f, 0xbe], dst.0, m)
+}
+
+/// `movzx dst32, word ptr [m]`.
+pub fn movzx_load16(dst: Gp, m: Place) -> Insn {
+    mem_form(None, false, &[0x0f, 0xb7], dst.0, m)
+}
+
+/// `movsx dst32, word ptr [m]`.
+pub fn movsx_load16(dst: Gp, m: Place) -> Insn {
+    mem_form(None, false, &[0x0f, 0xbf], dst.0, m)
+}
+
+/// `mov dst32, dword ptr [m]`: the high half gets 0.
+pub fn mov_load32(dst: Gp, m: Place) -> Insn {
+    mem_form(None, false, &[0x8b], dst.0, m)
+}
+
+/// `mov byte ptr [m], src8`.
+pub fn mov_store8(m: Place, src: Gp) -> Insn {
+    mem_bytes(None, false, &[0x88], src.0, m, true)
+}
+
+/// `mov word ptr [m], src16`.
+pub fn mov_store16(m: Place, src: Gp) -> Insn {
+    mem_form(Some(0x66), false, &[0x89], src.0, m)
+}
+
+/// `movss dst, dword ptr [m]`: the rest of `dst` gets 0.
+pub fn movss_load(dst: Fp, m: Place) -> Insn {
+    mem_form(Some(0xf3), false, &[0x0f, 0x10], dst.0, m)
+}
+
+/// `movss dword ptr [m], src`.
+pub fn movss_store(m: Place, src: Fp) -> Insn {
+    mem_form(Some(0xf3), false, &[0x0f, 0x11], src.0, m)
+}
+
+/// `cvtsd2si dst32, src`: the nearest integer, a half to the even one; -2^31 for a NaN and a value outside int32.
+pub fn cvtsd2si_r32(dst: Gp, src: Fp) -> Insn {
+    reg_form(Some(0xf2), false, &[0x0f, 0x2d], dst.0, src.0, false)
 }

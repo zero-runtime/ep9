@@ -17,7 +17,7 @@ use ep9_facts::{
     Access, BinaryHint, BindingSet, CompareHint, ElementsKind, ElementsKindSet, FactSnapshot,
     FieldPlace, FieldRep, FunctionRef, IcState, KeySet, KeyedFacts, KeyedHint, LiteralFacts,
     PropertyCase, PropertyFacts, ProtoRef, RecordFlags, RecordMeta, ShapeDesc, SlotFacts, SlotKey,
-    TypeSet,
+    TypeSet, ViewSet,
 };
 
 /// How many records change.
@@ -413,7 +413,7 @@ fn property(p: &mut PropertyFacts, parts: &Parts, dice: &mut Dice) -> &'static s
 }
 
 fn keyed(k: &mut KeyedFacts, parts: &Parts, dice: &mut Dice) -> &'static str {
-    match dice.below(5) {
+    match dice.below(6) {
         0 => {
             k.keys = KeySet::from_bits_truncate(random_bits(k.keys.bits().into(), dice) as u8);
             "another kind of key"
@@ -423,6 +423,10 @@ fn keyed(k: &mut KeyedFacts, parts: &Parts, dice: &mut Dice) -> &'static str {
             "another kind of a receiver"
         }
         2 => property(&mut k.property, parts, dice),
+        3 => {
+            k.views = ViewSet::BITS[dice.below(ViewSet::BITS.len())].0;
+            "another type of a typed array"
+        }
         _ => {
             let bits = random_bits(k.kinds.bits().into(), dice) as u16;
             k.kinds = ElementsKindSet::from_bits_truncate(bits);

@@ -36,6 +36,9 @@ Int32MulZero | int32 | true | None | false | false | false
 Int32MulWide | int32 | true | None | false | false | false
 Int32ModIn | int32 | false | None | false | true | true
 Int32ShrIn | int32 | false | None | false | true | true
+Int32AddLow | int32 | false | None | false | true | true
+Int32SubLow | int32 | false | None | false | true | true
+Int32MulLow | int32 | false | None | false | true | true
 Float64Add | float64 | false | None | false | true | true
 Float64Sub | float64 | false | None | false | true | true
 Float64Mul | float64 | false | None | false | true | true
@@ -113,7 +116,10 @@ BoxBool | tagged | false | None | false | false | true
 LoadField(+24) | tagged | false | None | false | false | true
 LoadSlotsField(+8) | tagged | false | None | false | false | true
 ArrayLength | int32 | false | None | false | false | true
-DoubleElements | tagged | false | None | false | false | true
+Elements(packed-double|holey-double) | tagged | true | None | false | false | false
+Elements(packed-int32) | tagged | true | None | false | false | false
+CheckGrows | tagged | true | None | false | false | false
+GrowElement(both) | none | true | Cold | true | false | false
 LoadElement(both) | tagged | true | None | false | false | false
 LoadElement(values, inside) | tagged | true | None | false | false | false
 StoreElement(doubles) | none | true | Cold | true | false | false

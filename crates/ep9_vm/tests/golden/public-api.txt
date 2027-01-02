@@ -2743,6 +2743,7 @@ ep9_vm::internals::set_entry_check :: #[doc(hidden)] fn set_entry_check(core::op
 ep9_vm::internals::vm_stack_addresses :: #[doc(hidden)] fn vm_stack_addresses(&Isolate) -> core::ops::range::Range<usize>
 ep9_vm::json_vector :: fn json_vector() -> bool
 ep9_vm::layout :: #[doc(hidden)] mod layout
+ep9_vm::layout::ACCESSOR_PAIR_GETTER :: const ACCESSOR_PAIR_GETTER: u32
 ep9_vm::layout::ACCESS_ENTERED :: const ACCESS_ENTERED: u64
 ep9_vm::layout::ACCESS_PUSHED :: const ACCESS_PUSHED: u64
 ep9_vm::layout::ACCESS_SLOTS :: const ACCESS_SLOTS: usize
@@ -2752,6 +2753,7 @@ ep9_vm::layout::ARRAY_LENGTH :: const ARRAY_LENGTH: u32
 ep9_vm::layout::BIGINT_CELL_LENGTH :: const BIGINT_CELL_LENGTH: u32
 ep9_vm::layout::BINARY_HINT_INT32_OVERFLOW :: const BINARY_HINT_INT32_OVERFLOW: u32
 ep9_vm::layout::BINARY_HINT_NUMBER :: const BINARY_HINT_NUMBER: u32
+ep9_vm::layout::BUILTIN_TYPED_ARRAY_LENGTH :: const BUILTIN_TYPED_ARRAY_LENGTH: u32
 ep9_vm::layout::BYTES_DATA :: const BYTES_DATA: u32
 ep9_vm::layout::BYTES_LENGTH :: const BYTES_LENGTH: u32
 ep9_vm::layout::CALL_FRAME_ARGC :: const CALL_FRAME_ARGC: u32
@@ -2762,6 +2764,7 @@ ep9_vm::layout::CALL_FRAME_REGISTERS :: const CALL_FRAME_REGISTERS: u32
 ep9_vm::layout::CALL_FRAME_T0 :: const CALL_FRAME_T0: u64
 ep9_vm::layout::CALL_SITE_ARGC_SHIFT :: const CALL_SITE_ARGC_SHIFT: u32
 ep9_vm::layout::CALL_SITE_LOW_BITS :: const CALL_SITE_LOW_BITS: u32
+ep9_vm::layout::CLASS_SHARED_BUFFER :: const CLASS_SHARED_BUFFER: i32
 ep9_vm::layout::COMPARE_HINT_ATOM :: const COMPARE_HINT_ATOM: u32
 ep9_vm::layout::COMPARE_HINT_BOOLEAN :: const COMPARE_HINT_BOOLEAN: u32
 ep9_vm::layout::COMPARE_HINT_NULLISH :: const COMPARE_HINT_NULLISH: u32
@@ -2832,6 +2835,7 @@ ep9_vm::layout::FI_FLAG_ASYNC_GENERATOR :: const FI_FLAG_ASYNC_GENERATOR: u32
 ep9_vm::layout::FI_FLAG_CLASS_CONSTRUCTOR :: const FI_FLAG_CLASS_CONSTRUCTOR: u32
 ep9_vm::layout::FI_FLAG_GENERATOR :: const FI_FLAG_GENERATOR: u32
 ep9_vm::layout::FI_FLAG_STRICT :: const FI_FLAG_STRICT: u32
+ep9_vm::layout::FI_FUNCTION_ID :: const FI_FUNCTION_ID: usize
 ep9_vm::layout::FI_PARAMETER_COUNT :: const FI_PARAMETER_COUNT: usize
 ep9_vm::layout::FI_PUSH_BITS :: const FI_PUSH_BITS: usize
 ep9_vm::layout::FI_REGISTER_COUNT :: const FI_REGISTER_COUNT: usize
@@ -2855,6 +2859,7 @@ ep9_vm::layout::FP_RETURN_PC :: const FP_RETURN_PC: isize
 ep9_vm::layout::FRAME_HEADER_WORDS :: const FRAME_HEADER_WORDS: usize
 ep9_vm::layout::FUNCTION_CONTEXT :: const FUNCTION_CONTEXT: usize
 ep9_vm::layout::FUNCTION_FIELDS :: const FUNCTION_FIELDS: u32
+ep9_vm::layout::FUNCTION_ID_BUILTIN :: const FUNCTION_ID_BUILTIN: u32
 ep9_vm::layout::FUNCTION_INFO :: const FUNCTION_INFO: usize
 ep9_vm::layout::FUNCTION_PROTOTYPE :: const FUNCTION_PROTOTYPE: u32
 ep9_vm::layout::FUSE_ENTRIES :: const FUSE_ENTRIES: u32
@@ -2882,6 +2887,7 @@ ep9_vm::layout::HEAP_VO_BITS :: const HEAP_VO_BITS: usize
 ep9_vm::layout::HOLE :: const HOLE: u64
 ep9_vm::layout::IC_HANDLER_ADD :: const IC_HANDLER_ADD: i32
 ep9_vm::layout::IC_HANDLER_CELL :: const IC_HANDLER_CELL: u32
+ep9_vm::layout::IC_HANDLER_GETTER :: const IC_HANDLER_GETTER: i32
 ep9_vm::layout::IC_HANDLER_GLOBAL :: const IC_HANDLER_GLOBAL: i32
 ep9_vm::layout::IC_HANDLER_KIND :: const IC_HANDLER_KIND: u32
 ep9_vm::layout::IC_HANDLER_LOCATION :: const IC_HANDLER_LOCATION: u32
@@ -2919,6 +2925,7 @@ ep9_vm::layout::KIND_FIRST_VIEW :: const KIND_FIRST_VIEW: u8
 ep9_vm::layout::KIND_FUNCTION :: const KIND_FUNCTION: u8
 ep9_vm::layout::KIND_FUSE :: const KIND_FUSE: u8
 ep9_vm::layout::KIND_GENERATOR :: const KIND_GENERATOR: u8
+ep9_vm::layout::KIND_IC_HANDLER :: const KIND_IC_HANDLER: u8
 ep9_vm::layout::KIND_ITERATOR :: const KIND_ITERATOR: u8
 ep9_vm::layout::KIND_LAST_VIEW :: const KIND_LAST_VIEW: u8
 ep9_vm::layout::KIND_MODULE :: const KIND_MODULE: u8
@@ -3076,6 +3083,7 @@ ep9_vm::layout::SITE_TEXTS :: const SITE_TEXTS: usize
 ep9_vm::layout::SLOTS_CAPACITY :: const SLOTS_CAPACITY: u32
 ep9_vm::layout::SLOTS_DATA :: const SLOTS_DATA: u32
 ep9_vm::layout::SLOT_FORM_THREADED :: const SLOT_FORM_THREADED: u8
+ep9_vm::layout::SLOT_OBJECT_CLASS :: const SLOT_OBJECT_CLASS: u32
 ep9_vm::layout::SMI_ARRAY_LENGTH :: const SMI_ARRAY_LENGTH: i32
 ep9_vm::layout::SMI_FIELD_HEAP_IN_OBJECT :: const SMI_FIELD_HEAP_IN_OBJECT: i32
 ep9_vm::layout::SMI_FIELD_INT32_IN_OBJECT :: const SMI_FIELD_INT32_IN_OBJECT: i32
@@ -3113,6 +3121,7 @@ ep9_vm::layout::VIEW_FIELDS :: const VIEW_FIELDS: u32
 ep9_vm::layout::VIEW_LENGTH :: const VIEW_LENGTH: u32
 ep9_vm::layout::VIEW_LENGTH_AUTO :: const VIEW_LENGTH_AUTO: i32
 ep9_vm::layout::access_text :: fn access_text(bool) -> &'static [u8]
+ep9_vm::layout::class_prototype_capacity :: fn class_prototype_capacity(bool) -> u16
 ep9_vm::layout::construct_text :: fn construct_text() -> &'static [u8]
 ep9_vm::layout::fp_param :: const fn fp_param(u32) -> isize
 ep9_vm::layout::fp_register :: const fn fp_register(u32) -> isize
@@ -3185,6 +3194,7 @@ ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn loop_polls(self, &ep9_by
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn private_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn quiet_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn text_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
+ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn view_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
 ep9_vm::tier::FunctionRef :: impl core::fmt::Debug for FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Send for FunctionRef<'t> (auto)
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Sync for FunctionRef<'t> (auto)

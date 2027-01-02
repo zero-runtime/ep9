@@ -17,9 +17,11 @@
 //!  ty.rs        Repr, Trust, Ty
 //!  op.rs        Op and its properties
 //!  keep.rs      what still holds after a node: Graph::keeps, the known shapes
+//!  elem.rs      what an element op knows, and which tests it can leave out
+//!  low.rs       the int32 operations of which only the low 32 bits are read
 //!  frame.rs     FrameState, JsValue: when are two nodes the same JS value
 //!  analysis.rs  BitSet, dominators, loops, liveness
-//!  verify.rs    the rules V1 to V8 and the form rules
+//!  verify.rs    the rules V1 to V16 and the form rules
 //!  print.rs     the text of a graph (the golden files)
 //!  eval.rs      runs a graph on plain values: the meaning of each op, for tests
 //! ```
@@ -36,10 +38,12 @@
 //! | G7 | `build` gives each loop header its [`Block::entry`]. [`Graph::entry_from`] makes the state of a hoisted check from it, and rule V8 checks that state with it. It is no use of a node: `dce` takes the registers out whose values go away |
 
 pub mod analysis;
+pub mod elem;
 pub mod eval;
 mod frame;
 pub mod hash;
 mod keep;
+pub mod low;
 mod op;
 mod print;
 pub mod range;
@@ -60,7 +64,7 @@ pub use frame::{FrameState, JsValue, Sunk};
 pub use keep::{Checked, Known};
 pub use op::{
     Cond, FieldAt, FloatCall, FloatFn, FloatOp, FrameWord, Int32Op, Mem, Op, OpText, RealmCell,
-    RegRange, Safepoint, StepEntry, Stores, Takes,
+    RegRange, Safepoint, StepEntry, Stores, Takes, ViewType, clamp_to_uint8,
 };
 pub use ty::{Repr, Trust, Ty};
 pub use verify::Rule;
@@ -837,7 +841,7 @@ impl Graph {
         node.ins
             .iter()
             .copied()
-            .chain(state.into_iter().flat_map(FrameState::values))
+            .chain(state.into_iter().flat_map(FrameState::words))
     }
 
     /// The narrowest type that the op and the inputs of `n` prove.

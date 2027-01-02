@@ -365,6 +365,7 @@ pub fn sample_records() -> Vec<(u32, u32, SlotFacts)> {
                 hint: KeyedHint::ARRAY | KeyedHint::OUT_OF_BOUNDS | KeyedHint::HOLE,
                 kinds: ElementsKindSet::of(ElementsKind::PackedInt32)
                     | ElementsKindSet::of(ElementsKind::HoleyElements),
+                views: ViewSet::EMPTY,
             }),
         ),
         (
@@ -400,6 +401,7 @@ pub fn sample_records() -> Vec<(u32, u32, SlotFacts)> {
                 keys: KeySet::SYMBOL | KeySet::OTHER,
                 hint: KeyedHint::OBJECT | KeyedHint::PRIMITIVE,
                 kinds: ElementsKindSet::EMPTY,
+                views: ViewSet::UINT8,
             }),
         ),
         (
@@ -451,6 +453,7 @@ pub fn sample_records() -> Vec<(u32, u32, SlotFacts)> {
                 keys: KeySet::NAME,
                 hint: KeyedHint::STRING,
                 kinds: ElementsKindSet::of(ElementsKind::Dictionary),
+                views: ViewSet::EMPTY,
             }),
         ),
         (2, 4, F::BinaryOp(BinaryHint::ALL)),
@@ -514,6 +517,7 @@ pub fn sample_records() -> Vec<(u32, u32, SlotFacts)> {
                 keys: KeySet::INDEX,
                 hint: KeyedHint::ARRAY,
                 kinds: ElementsKindSet::of(ElementsKind::HoleyDouble),
+                views: ViewSet::EMPTY,
             }),
         ),
         (3, 4, F::ForIn(ForInHint::KEYS_AND_INDICES | ForInHint::ANY)),
@@ -597,6 +601,7 @@ pub fn sample_records() -> Vec<(u32, u32, SlotFacts)> {
                 keys: KeySet::INDEX,
                 hint: KeyedHint::ARRAY,
                 kinds: ElementsKindSet::of(ElementsKind::PackedDouble),
+                views: ViewSet::MANY,
             }),
         ),
         // FACT_SCHEMA 2: the new object kinds, an element access of no named kind, an
@@ -636,6 +641,7 @@ pub fn sample_records() -> Vec<(u32, u32, SlotFacts)> {
                 keys: KeySet::INDEX,
                 hint: KeyedHint::ALL,
                 kinds: ElementsKindSet::from_bits_truncate(u16::MAX),
+                views: ViewSet::ALL,
             }),
         ),
         (
@@ -796,6 +802,9 @@ pub fn coverage(s: &FactSnapshot) -> BTreeSet<String> {
                         add("ElementsKind", kind.name());
                     }
                 }
+                for (_, n) in ViewSet::BITS.iter().filter(|b| k.views.contains(b.0)) {
+                    add("ViewSet", n);
+                }
                 for (b, n) in KeyedHint::BITS {
                     if k.hint.contains(*b) {
                         add("KeyedHint", n);
@@ -865,6 +874,7 @@ pub fn every_variant() -> BTreeSet<String> {
     add("KeyRef", &mut KeyRef::TAGS.iter().copied());
     add("RecordFlags", &mut RecordFlags::BITS.iter().map(|b| b.1));
     add("KeyedHint", &mut KeyedHint::BITS.iter().map(|b| b.1));
+    add("ViewSet", &mut ViewSet::BITS.iter().map(|b| b.1));
     add(
         "ShapeFlags",
         &mut ShapeFlags::BITS.iter().take(SHAPE_FLAGS_AT_2).map(|b| b.1),
@@ -1058,6 +1068,7 @@ pub fn random_facts(rng: &mut Rng, kind: FeedbackSlotKind) -> SlotFacts {
         keys: KeySet::from_bits(rng.below(16) as u8).unwrap(),
         hint: KeyedHint::from_bits(rng.below(64) as u8).unwrap(),
         kinds: ElementsKindSet::from_bits_truncate(rng.next() as u16),
+        views: ViewSet::from_bits_truncate(rng.next() as u16),
     };
     let global = |rng: &mut Rng| GlobalFacts {
         bindings: BindingSet::from_bits(rng.below(16) as u8).unwrap(),

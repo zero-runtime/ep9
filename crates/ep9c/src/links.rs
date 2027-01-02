@@ -18,6 +18,7 @@
 //! | L5 | A constructor has a link of its own: the closure whose first shape is the one of its row. The code makes objects with a shape that it does not check, so the VM never puts another closure there |
 //! | L6 | A method of objects with more than one prototype is a row of `methods`: the function that the field of the holder had, by its number in the unit. No link names it, because the text asks a callee for its number. The field can have another function now, as in the JIT |
 //! | L7 | The shape of the result objects of iterators is no link that the text reads: a step that makes no object checks none. So its rows stay in the ids, with the number [`word::RESULT`] |
+//! | L8 | The link step knows the number of a method in the prototype of its class and no place. The place follows from the room that the VM gives such a prototype: of a class with no `extends`, and of one with it. Two steps up it is the one with no `extends`. It is a guess as in rule L3 |
 //! | L4 | A validity cell belongs to a prototype. So shapes with the same named prototype share its link, and a shape with an unknown one has its own |
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -103,7 +104,8 @@ mod word {
     pub const BUILTIN: u32 = 1 << 31;
 }
 
-/// The row of a site: the function, the slot, the tag, up to 3 links, a number, the place.
+/// The row of a site: the function, the slot, the tag, up to 3 links, a number, the place, the function that the
+/// field of a prototype had.
 #[derive(Clone, Copy, Debug)]
 struct Row {
     function: u32,
@@ -114,18 +116,20 @@ struct Row {
     /// third one.
     what: Option<u32>,
     place: u32,
+    had: Option<u32>,
 }
 
 impl Row {
     /// The words, with the new number of each link.
-    fn words(&self, number: &BTreeMap<u32, u32>) -> [u32; 7] {
+    fn words(&self, number: &BTreeMap<u32, u32>) -> [u32; 8] {
         let link = |i: usize| self.links[i].map_or(word::NONE, |k| number[&k]);
         let [a, b, c] = match (self.tag, self.what) {
             (word::CALL, Some(what)) => [link(0), what, word::NONE],
             (word::NEW, what) => [link(0), link(1), what.unwrap_or(word::NONE)],
             _ => [link(0), link(1), link(2)],
         };
-        [self.function, self.slot, self.tag, a, b, c, self.place]
+        let had = self.had.unwrap_or(word::NONE);
+        [self.function, self.slot, self.tag, a, b, c, self.place, had]
     }
 }
 
@@ -347,13 +351,35 @@ impl Maker<'_> {
 
     /// The place of field `field` of the shape `s`.
     fn place(&self, s: &ShapeDesc, field: u16) -> Option<FieldPlace> {
+        let ordinary = s.kind == ObjectKind::Ordinary;
+        (ordinary || field >= s.capacity).then(|| self.place_in(s.capacity, field))?
+    }
+
+    /// The place of field `field` of an object with `capacity` fields inside.
+    fn place_in(&self, capacity: u16, field: u16) -> Option<FieldPlace> {
         let o = &self.source.layout.object;
         let word = |first: u32, i: u16| u16::try_from(first / 8 + u32::from(i)).ok();
-        match field.checked_sub(s.capacity) {
+        match field.checked_sub(capacity) {
             Some(i) => word(o.slots_data, i).map(FieldPlace::Outside),
-            None if s.kind == ObjectKind::Ordinary => word(o.fields, field).map(FieldPlace::Inside),
-            None => None,
+            None => word(o.fields, field).map(FieldPlace::Inside),
         }
+    }
+
+    /// The place of field `field` of the prototype of a class, `depth` steps up from an object with the prototype
+    /// `first` (rule L8).
+    fn place_in_class(&self, first: ProtoRef, depth: u8, field: u16) -> Option<FieldPlace> {
+        let ProtoRef::FunctionPrototype(FunctionRef::Js { unit, function }) = first else {
+            return None;
+        };
+        if unit != self.source.facts.header().unit_hash {
+            return None;
+        }
+        let derived = match self.source.unit.functions.get(function as usize)?.kind {
+            FunctionKind::ClassConstructor if depth == 1 => false,
+            FunctionKind::DerivedConstructor => depth == 1,
+            _ => return None,
+        };
+        self.place_in(layout::class_prototype_capacity(derived), field)
     }
 
     /// The handler of a store into a field with the representation of `field` of `s`.
@@ -467,10 +493,22 @@ impl Maker<'_> {
                     links,
                     what: None,
                     place: place as u32,
+                    had: self.had(case),
                 });
             }
         }
         Some(())
+    }
+
+    /// The function of this unit that the field of a prototype had.
+    fn had(&self, case: &PropertyCase) -> Option<u32> {
+        match case.access {
+            Access::ProtoField {
+                holds: Some(FunctionRef::Js { unit, function }),
+                ..
+            } if unit == self.source.facts.header().unit_hash => Some(function),
+            _ => None,
+        }
     }
 
     /// The row of the function that the field of `case` had (rule L6).
@@ -482,15 +520,11 @@ impl Maker<'_> {
         deep: usize,
         out: &mut LiveIds,
     ) {
-        let Access::ProtoField {
-            holds: Some(FunctionRef::Js { unit, function }),
-            ..
-        } = case.access
-        else {
+        let Some(function) = self.had(case) else {
             return;
         };
         let known = |m: &LiveMethod| m.holder == holder && m.handler == handler;
-        if unit != self.source.facts.header().unit_hash || out.methods.iter().any(known) {
+        if out.methods.iter().any(known) {
             return;
         }
         let Some(f) = self.source.unit.functions.get(function as usize) else {
@@ -542,7 +576,16 @@ impl Maker<'_> {
                 )
             }
             _ if s.kind == ObjectKind::String => return None,
-            Access::ProtoField { depth, place, .. } if load => {
+            Access::ProtoField {
+                depth,
+                field,
+                place,
+                ..
+            } if load => {
+                let place = match place {
+                    FieldPlace::Unknown => self.place_in_class(s.proto, depth, field)?,
+                    known => known,
+                };
                 let place = self.handler(place)?;
                 let shape = self.link(Link::Shape(s.clone()));
                 let holder = self.link(Link::Holder(Chain::of(s), depth));
@@ -613,6 +656,7 @@ impl Maker<'_> {
             links,
             what: None,
             place: place as u32,
+            had: None,
         });
         Some(())
     }
@@ -653,6 +697,7 @@ impl Maker<'_> {
             links: [Some(callee), None, None],
             what: Some(what),
             place: 0,
+            had: None,
         });
     }
 
@@ -701,6 +746,7 @@ impl Maker<'_> {
             links: [Some(callee), Some(second), None],
             what,
             place: function << 8 | u32::from(capacity),
+            had: None,
         };
         self.rows.push(row(word::NEW, first, init));
         if let Some(p) = prototype {

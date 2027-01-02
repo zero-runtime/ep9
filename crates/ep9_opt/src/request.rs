@@ -715,6 +715,8 @@ facts! {
         global_this: u32 = "layout::CX_GLOBAL_THIS",
         /// The REALM cell of the current realm.
         realm: u32 = "layout::CX_REALM",
+        /// The word that holds the address of the root table.
+        roots: u32 = "layout::CX_ROOTS",
     }
 }
 
@@ -956,6 +958,70 @@ facts! {
         data: u32 = "layout::ELEMENTS_DATA",
         /// The raw double that stands for a hole.
         double_hole: u64 = "layout::ELEMENTS_DOUBLE_HOLE",
+        /// The bit of the flags word of the shape that an extensible object has.
+        extensible_bit: u32 = "layout::SHAPE_EXTENSIBLE_BIT",
+        /// The byte of the header with the flag of an object that is the prototype of another one, and the bit
+        /// in it.
+        prototype: (u32, u32) = "layout::HEADER_PROTOTYPE",
+        /// Root table: the FUSE cell of the realm.
+        fuses: u32 = "layout::ROOTS_FUSES",
+        /// FUSE cell: the word (32 bits) that is `intact` while no prototype has an index key.
+        no_elements: u32 = "layout::FUSE_NO_ELEMENTS",
+        /// See `no_elements`.
+        intact: u32 = "layout::FUSE_INTACT",
+    }
+}
+
+facts! {
+    /// Typed arrays: a view of the bytes of a buffer.
+    pub struct ViewFacts {
+        /// The kind byte of an Int8Array. The one of another type is this and its
+        /// [`number`](crate::ir::ViewType::number).
+        first: u8 = "layout::KIND_FIRST_VIEW",
+        /// The kind byte of a Float64Array, the last one.
+        last: u8 = "layout::KIND_LAST_VIEW",
+        /// The offset of the buffer.
+        buffer: u32 = "layout::VIEW_BUFFER",
+        /// The offset of the address of element 0: a native word, so `Mach::untag_native` makes the address.
+        data: u32 = "layout::VIEW_DATA",
+        /// The offset of the length: a number Value.
+        length: u32 = "layout::VIEW_LENGTH",
+        /// The elements kind of the shape of a view with a fixed length.
+        fixed: u8 = "layout::ELEMENTS_KIND_TYPED_FIXED",
+        /// The offset of the class of a buffer (an int32 Value).
+        buffer_class: u32 = "layout::SLOT_OBJECT_CLASS",
+        /// The class of a buffer whose bytes another thread can write.
+        shared: i32 = "layout::CLASS_SHARED_BUFFER",
+    }
+}
+
+facts! {
+    /// The handler cell of a getter on the prototype chain, and the builtin that it calls.
+    pub struct GetterFacts {
+        /// The kind byte of a handler cell.
+        handler: u8 = "layout::KIND_IC_HANDLER",
+        /// The offset of the sort of the handler (an int32 Value).
+        sort: u32 = "layout::IC_HANDLER_KIND",
+        /// The sort of a getter.
+        getter: i32 = "layout::IC_HANDLER_GETTER",
+        /// The offset of the validity cell of the chain; an int32 for a getter of the object itself.
+        valid: u32 = "layout::IC_HANDLER_CELL",
+        /// The offset of the holder; `undefined` when it died.
+        holder: u32 = "layout::IC_HANDLER_REF",
+        /// The offset of the place of the pair in the holder: a handler of a field ([`FeedbackFacts`]).
+        location: u32 = "layout::IC_HANDLER_LOCATION",
+        /// The offset of the getter in the pair.
+        get: u32 = "layout::ACCESSOR_PAIR_GETTER",
+        /// The kind byte of a function.
+        function: u8 = "layout::KIND_FUNCTION",
+        /// The offset of the FunctionInfo of a function: a native word.
+        info: u32 = "layout::FUNCTION_INFO",
+        /// The offset of the function id in the FunctionInfo (32 bits).
+        id: u32 = "layout::FI_FUNCTION_ID",
+        /// The bit of the function id of a builtin; the low bits are the number that a fact has.
+        builtin: u32 = "layout::FUNCTION_ID_BUILTIN",
+        /// The number of the getter of `%TypedArray%.prototype.length`.
+        view_length: u32 = "layout::BUILTIN_TYPED_ARRAY_LENGTH",
     }
 }
 
@@ -1047,6 +1113,10 @@ pub struct OptLayout {
     pub tlab: TlabFacts,
     /// Arrays.
     pub array: ArrayFacts,
+    /// Typed arrays.
+    pub view: ViewFacts,
+    /// Getters.
+    pub getter: GetterFacts,
     /// Contexts.
     pub context: ContextFacts,
     /// Feedback cells and handlers.
@@ -1063,7 +1133,7 @@ pub type SourceGroup = (&'static str, &'static [(&'static str, &'static str)]);
 
 impl OptLayout {
     /// Every group with the VM source of each field.
-    pub const fn sources() -> [SourceGroup; 11] {
+    pub const fn sources() -> [SourceGroup; 13] {
         [
             ("cx", CxFacts::SOURCES),
             ("frame", FrameFacts::SOURCES),
@@ -1073,6 +1143,8 @@ impl OptLayout {
             ("object", ObjectFacts::SOURCES),
             ("tlab", TlabFacts::SOURCES),
             ("array", ArrayFacts::SOURCES),
+            ("view", ViewFacts::SOURCES),
+            ("getter", GetterFacts::SOURCES),
             ("context", ContextFacts::SOURCES),
             ("feedback", FeedbackFacts::SOURCES),
             ("runtime", RuntimeFacts::SOURCES),

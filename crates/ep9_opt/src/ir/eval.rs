@@ -27,6 +27,7 @@ use super::FloatCall;
 use super::frame::frame_order;
 use super::{
     BlockId, FieldAt, FrameWord, Get, Graph, IdSet, Int32Op, NodeId, Op, RealmCell, Repr, Stores,
+    ViewType, clamp_to_uint8,
 };
 use crate::pass::sync::SyncPlan;
 use crate::request::ValueBits;
@@ -153,6 +154,15 @@ pub struct ArrayInfo {
     pub frozen: bool,
 }
 
+/// A typed array that a [`Op::CheckView`] takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewInfo {
+    /// The type; `None` for one with no plain form (BigInt64, Float16).
+    pub ty: Option<ViewType>,
+    /// The length.
+    pub length: i32,
+}
+
 /// The world outside the graph. A method that gives `None` says "I can not answer": the run ends with
 /// [`Error::Host`]. The default of each method is that answer, so a test writes only what it needs.
 pub trait Host {
@@ -208,6 +218,52 @@ pub trait Host {
     /// `array[index] = value` for an element that is there.
     fn store(&mut self, array: u64, index: i32, value: u64) -> Option<Stored> {
         let _ = (array, index, value);
+        None
+    }
+
+    /// True if the array `array` has one of the kinds and its elements cell the room of [`Op::Elements`], or if
+    /// the array is empty.
+    fn elements(&mut self, array: u64, kinds: ElementsKindSet) -> Option<bool> {
+        let _ = (array, kinds);
+        None
+    }
+
+    /// True if the array `array` is extensible and no prototype, and no prototype has an index key.
+    fn grows(&mut self, array: u64) -> Option<bool> {
+        let _ = array;
+        None
+    }
+
+    /// `array[index] = value` for any index from 0 to 2^30 - 1 of an array that [`Host::grows`].
+    /// It is `Slow` if the elements cell has none of the forms `stores`.
+    fn grow(&mut self, array: u64, index: i32, value: u64, stores: Stores) -> Option<Stored> {
+        let _ = (array, index, value, stores);
+        None
+    }
+
+    /// The typed array `v` with a fixed length below 2^31 on bytes that are not shared; the inner `None` if `v`
+    /// is none.
+    fn view(&mut self, v: u64) -> Option<Option<ViewInfo>> {
+        let _ = v;
+        None
+    }
+
+    /// The bits of the element `index` of the typed array `v`, which is there.
+    fn view_get(&mut self, v: u64, index: i32) -> Option<u64> {
+        let _ = (v, index);
+        None
+    }
+
+    /// The low bits of `bits` go into the element `index` of the typed array `v`, which is there.
+    fn view_set(&mut self, v: u64, index: i32, bits: u64) -> Option<()> {
+        let _ = (v, index, bits);
+        None
+    }
+
+    /// True if the object `v` has the shape of the IC entry at the feedback word `at.1`, and the getter of the
+    /// entry is the builtin `getter`. `at.0`: the function that has the entry, if it is not that of the graph.
+    fn getter(&mut self, v: u64, at: (Option<u32>, u32), getter: u32) -> Option<bool> {
+        let _ = (v, at, getter);
         None
     }
 
@@ -551,6 +607,17 @@ impl Machine<'_, '_> {
         Ok(())
     }
 
+    /// The typed array at the address of the view op `n`, and the index, which must be inside.
+    fn view_element(&mut self, n: NodeId, ty: ViewType) -> Result<(u64, i32), Error> {
+        // The value of a `ViewData` is the view itself.
+        let (v, i) = (self.tagged(n, 0)?, self.int32(n, 1)?);
+        let info = self.host.view(v).ok_or(Error::Host(n))?;
+        match info {
+            Some(x) if x.ty == Some(ty) && (0..x.length).contains(&i) => Ok((v, i)),
+            _ => Err(Error::Range(n)),
+        }
+    }
+
     fn word(&self, user: NodeId, v: NodeId) -> Result<Word, Error> {
         let w = self.words.get(v.index()).copied().flatten();
         w.ok_or(Error::Value(user, v))
@@ -796,7 +863,8 @@ impl Machine<'_, '_> {
                 } else {
                     None
                 };
-                if !info.is_some_and(|i| kinds.contains(i.kind) && !(writable && i.frozen)) {
+                let is_in = |i: &ArrayInfo| kinds.is_empty() || kinds.contains(i.kind);
+                if !info.is_some_and(|i| is_in(&i) && !(writable && i.frozen)) {
                     return self.leave(n);
                 }
                 Word::Tagged(v)
@@ -837,6 +905,64 @@ impl Machine<'_, '_> {
                 Word::Tagged(v)
             }
             Op::Int32ToFloat64 => Word::Float64(f64::from(self.int32(n, 0)?)),
+            // typed arrays (build/view.rs)
+            Op::Uint32ToFloat64 => Word::Float64(f64::from(self.int32(n, 0)? as u32)),
+            Op::ClampToUint8 => Word::Int32(clamp_to_uint8(self.float64(n, 0)?)),
+            Op::CheckUint32 => match self.int32(n, 0)? {
+                i @ 0.. => Word::Int32(i),
+                _ => return self.leave(n),
+            },
+            Op::CheckIndex => {
+                let (i, length) = (self.int32(n, 0)?, self.int32(n, 1)?);
+                if !(0..length).contains(&i) {
+                    return self.leave(n);
+                }
+                Word::Int32(i)
+            }
+            Op::CheckView(ty) => {
+                let v = self.tagged(n, 0)?;
+                let info = if values.is_cell(v) {
+                    self.host.view(v).ok_or(Error::Host(n))?
+                } else {
+                    None
+                };
+                if !info.is_some_and(|x| ty.is_none() || x.ty == ty) {
+                    return self.leave(n);
+                }
+                Word::Tagged(v)
+            }
+            Op::CheckGetter { cell, getter } => {
+                let v = self.tagged(n, 0)?;
+                let at = self.g.word(cell).ok_or(Error::Value(n, n))?;
+                let pass =
+                    values.is_cell(v) && self.host.getter(v, at, getter).ok_or(Error::Host(n))?;
+                if !pass {
+                    return self.leave(n);
+                }
+                Word::Tagged(v)
+            }
+            Op::ViewLength => {
+                let info = self.host.view(self.tagged(n, 0)?).ok_or(Error::Host(n))?;
+                Word::Int32(info.ok_or(Error::Host(n))?.length)
+            }
+            Op::ViewData => Word::Tagged(self.tagged(n, 0)?),
+            Op::LoadView { ty, .. } => {
+                let (v, i) = self.view_element(n, ty)?;
+                let bits = self.host.view_get(v, i).ok_or(Error::Host(n))?;
+                match ty.repr() {
+                    Repr::Float64 => Word::Float64(ty.float64(bits)),
+                    _ => Word::Int32(ty.int32(bits)),
+                }
+            }
+            Op::StoreView { ty, .. } => {
+                let (v, i) = self.view_element(n, ty)?;
+                let bits = match ty.repr() {
+                    Repr::Float64 => ty.bits_of(self.float64(n, 2)?),
+                    _ => u64::from(self.int32(n, 2)? as u32),
+                };
+                self.host.view_set(v, i, bits).ok_or(Error::Host(n))?;
+                return Ok(Flow::Next);
+            }
             Op::CompareInt32(c) => Word::Bool(c.int32(self.int32(n, 0)?, self.int32(n, 1)?)),
             Op::CompareFloat64(c) => {
                 Word::Bool(c.float64(self.float64(n, 0)?, self.float64(n, 1)?))
@@ -902,9 +1028,15 @@ impl Machine<'_, '_> {
             Op::ArrayLength => {
                 Word::Int32(self.host.length(self.tagged(n, 0)?).ok_or(Error::Host(n))?)
             }
-            // 0 is always a right answer: the element ops do the full test.
-            Op::DoubleElements => Word::Tagged(0),
-            Op::LoadElement { stores, inside } => {
+            // The element ops read the array itself.
+            Op::Elements { kinds } => {
+                let a = self.tagged(n, 0)?;
+                if !self.host.elements(a, kinds).ok_or(Error::Host(n))? {
+                    return self.leave(n);
+                }
+                Word::Tagged(0)
+            }
+            Op::LoadElement { stores, inside, .. } => {
                 let (a, i) = (self.tagged(n, 0)?, self.int32(n, 1)?);
                 self.is_inside(n, inside, a, i)?;
                 let info = self.host.array(a).ok_or(Error::Host(n))?;
@@ -918,10 +1050,14 @@ impl Machine<'_, '_> {
                         Some(d) => Word::Float64(d),
                         None => return self.leave(n),
                     },
+                    (Some(v), Repr::Int32) => match values.is_int32(v) {
+                        true => Word::Int32(v as i32),
+                        false => return self.leave(n),
+                    },
                     (Some(v), _) => Word::Tagged(v),
                 }
             }
-            Op::StoreElement { stores, inside } => {
+            Op::StoreElement { stores, inside, .. } => {
                 let (a, i) = (self.tagged(n, 0)?, self.int32(n, 1)?);
                 self.is_inside(n, inside, a, i)?;
                 let v = self.input(n, 2)?.1.boxed(&values);
@@ -930,6 +1066,22 @@ impl Machine<'_, '_> {
                     return self.leave(n);
                 }
                 let did = self.host.store(a, i, v).ok_or(Error::Host(n))?;
+                return self.stored(n, did);
+            }
+            Op::CheckGrows => {
+                let v = self.tagged(n, 0)?;
+                if !self.host.grows(v).ok_or(Error::Host(n))? {
+                    return self.leave(n);
+                }
+                Word::Tagged(v)
+            }
+            Op::GrowElement { stores } => {
+                let (a, i) = (self.tagged(n, 0)?, self.int32(n, 1)?);
+                let v = self.input(n, 2)?.1.boxed(&values);
+                if !(0..1 << 30).contains(&i) {
+                    return self.leave(n);
+                }
+                let did = self.host.grow(a, i, v, stores).ok_or(Error::Host(n))?;
                 return self.stored(n, did);
             }
             Op::LoadContextSlot { depth, index } => {
@@ -1134,6 +1286,14 @@ impl Machine<'_, '_> {
                     None => Err(Error::Host(n)),
                 };
             }
+            // The host has the budget: these 3 carry a word that nothing reads.
+            Op::BudgetLoad => Word::Tagged(0),
+            Op::BudgetStore => return Ok(Flow::Next),
+            Op::BudgetPoll { .. } => match self.host.poll(node.bc) {
+                Some(true) => Word::Tagged(0),
+                Some(false) => return Ok(Flow::End(End::Gone)),
+                None => return Err(Error::Host(n)),
+            },
             Op::Jump => return Ok(Flow::To(0)),
             Op::Branch => return Ok(Flow::To(usize::from(!self.boolean(n, 0)?))),
             Op::Return => return Ok(Flow::End(End::Return(self.tagged(n, 0)?))),

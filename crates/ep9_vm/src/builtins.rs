@@ -2117,11 +2117,13 @@ fn function_infos(
     let mut infos: Box<[FunctionInfo]> = module
         .defs
         .iter()
-        .map(|d| {
+        .zip(0u16..)
+        .map(|(d, index)| {
             let constructor = d.kind == BuiltinKind::Constructor;
             let mut fi = FunctionInfo::host(d.f, "", d.length, constructor);
             fi.name = d.function_name();
             fi.flags |= crate::function_info::fi_flags::BUILTIN;
+            fi.function_id = crate::function_info::BUILTIN_ID | u32::from(module.id(index).bits());
             fi
         })
         .collect();

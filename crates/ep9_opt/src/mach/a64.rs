@@ -26,10 +26,10 @@ use ep9_masm::{Arch, Assembler, CodeDesc, Form, Label, Target};
 
 use super::enc_a64 as n;
 use super::{
-    Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, Room, RtArg, Src, Src64,
-    This, ValueBits, bool_base, halves,
+    Bits, Fp, Gp, Index, Mach, MachError, MachResult, Machine, Needs, Out, Place, Room, RtArg, Src,
+    Src64, This, ValueBits, bool_base, halves,
 };
-use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr};
+use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr, ViewType};
 use crate::product::{UnwindReg, UnwindRow};
 
 /// The scratch registers of one operation.
@@ -81,6 +81,7 @@ pub static MACHINE: Machine = Machine {
         Fp(22),
         Fp(23),
     ],
+    loads_bound: true,
     acc: Gp(0),
     seam: [Gp(9), Gp(10)],
     info: Gp(11),
@@ -96,7 +97,6 @@ fn needs(op: &Op) -> Needs {
     match op {
         Op::CheckShape { .. }
         | Op::CheckArray { .. }
-        | Op::DoubleElements
         | Op::LoadContextSlot { .. }
         | Op::StoreField { .. }
         | Op::StoreCases { .. }
@@ -119,13 +119,26 @@ fn needs(op: &Op) -> Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
+        Op::Elements { .. } => Needs {
+            gp_temps: 3,
+            ..Needs::NONE
+        },
         Op::CheckValid { .. } | Op::CheckIs(_) | Op::Is(_) | Op::LoadCases(_) => Needs {
             gp_temps: 1,
             ..Needs::NONE
         },
-        Op::LoadElement { .. } | Op::StoreElement { .. } => Needs {
+        Op::LoadElement { .. } | Op::StoreElement { .. } | Op::GrowElement { .. } => Needs {
             gp_temps: 2,
             fp_temps: 1,
+            ..Needs::NONE
+        },
+        // typed arrays (build/view.rs)
+        Op::CheckView(_) | Op::CheckGrows => Needs {
+            gp_temps: 2,
+            ..Needs::NONE
+        },
+        Op::CheckGetter { .. } => Needs {
+            gp_temps: 3,
             ..Needs::NONE
         },
         Op::Truthy => Needs {
@@ -309,7 +322,7 @@ impl A64 {
         Ok(match p {
             Place::At(r, o) => (x(r)?, i64::from(o)),
             Place::Item { base, index, disp } => {
-                self.put(e::add_uxtw(X17, x(base)?, x(index)?, 3))?;
+                self.put(e::add_uxtw(X17, x(base)?, x(index.reg)?, 3))?;
                 (X17, i64::from(disp))
             }
             Place::Cx(o) => (XCX, i64::from(o)),
@@ -768,13 +781,21 @@ impl Mach for A64 {
             disp: 0,
         } = p
         {
-            return self.put(n::ldr_uxtw(dst, base, index));
+            return self.put(n::ldr_uxtw(dst, base, index.reg));
         }
         let (rn, o) = self.base(p)?;
         self.mem(true, x(dst)?, rn, o)
     }
 
     fn store64(&mut self, src: Gp, p: Place) -> MachResult {
+        if let Place::Item {
+            base,
+            index,
+            disp: 0,
+        } = p
+        {
+            return self.put(n::str_uxtw(src, base, index.reg));
+        }
         let (rn, o) = self.base(p)?;
         self.mem(false, x(src)?, rn, o)
     }
@@ -801,6 +822,14 @@ impl Mach for A64 {
     }
 
     fn fload(&mut self, dst: Fp, p: Place) -> MachResult {
+        if let Place::Item {
+            base,
+            index,
+            disp: 0,
+        } = p
+        {
+            return self.put(n::ldr_d_uxtw(dst, base, index.reg));
+        }
         if let Place::At(_, o) | Place::Frame(o) = p
             && (-256..0).contains(&o)
         {
@@ -812,6 +841,14 @@ impl Mach for A64 {
     }
 
     fn fstore(&mut self, src: Fp, p: Place) -> MachResult {
+        if let Place::Item {
+            base,
+            index,
+            disp: 0,
+        } = p
+        {
+            return self.put(n::str_d_uxtw(src, base, index.reg));
+        }
         if let Place::At(_, o) | Place::Frame(o) = p
             && (-256..0).contains(&o)
         {
@@ -994,20 +1031,23 @@ impl Mach for A64 {
             (Int32Op::Mul | Int32Op::MulWide | Int32Op::MulZero, _) => {
                 self.mul(op, dst, a, b, leave?)
             }
-            (Int32Op::MulIn, _) => {
+            (Int32Op::MulIn | Int32Op::MulLow, _) => {
                 let b = self.other(b)?;
                 self.put(n::mul_w(dst, a, b))
             }
-            (Int32Op::AddIn | Int32Op::SubIn, Src::Imm(i @ -0xfff..=0xfff)) => {
-                let add = (op == Int32Op::AddIn) == (i >= 0);
+            (
+                Int32Op::AddIn | Int32Op::SubIn | Int32Op::AddLow | Int32Op::SubLow,
+                Src::Imm(i @ -0xfff..=0xfff),
+            ) => {
+                let add = (op.checked() == Int32Op::Add) == (i >= 0);
                 let form = if add { e::add_w_imm } else { e::sub_w_imm };
                 self.put(form(rd, ra, i.unsigned_abs(), false))
             }
-            (Int32Op::AddIn, _) => {
+            (Int32Op::AddIn | Int32Op::AddLow, _) => {
                 let b = self.other(b)?;
                 self.put(e::add_w(rd, ra, x(b)?))
             }
-            (Int32Op::SubIn, _) => {
+            (Int32Op::SubIn | Int32Op::SubLow, _) => {
                 let b = self.other(b)?;
                 self.put(e::sub_w(rd, ra, x(b)?))
             }
@@ -1022,6 +1062,18 @@ impl Mach for A64 {
                 self.put(n::sdiv_w(G16, a, b))?;
                 self.put(n::msub_w(dst, G16, b, a))
             }
+            // The quotient by a power of 2 of a number that it divides is a shift.
+            (Int32Op::Div, Src::Imm(i @ 2..)) if i & (i - 1) == 0 => {
+                self.put(e::and_imm(X17, ra, i as u64 - 1))?;
+                self.bz(e::cbnz_w(X17, 0), leave?)?;
+                self.int32(
+                    Int32Op::Sar,
+                    dst,
+                    a,
+                    Src::Imm(i.trailing_zeros() as i32),
+                    None,
+                )
+            }
             (Int32Op::Div, _) => self.div(dst, a, b, leave?),
             (Int32Op::Mod, _) => {
                 let (ok, leave) = (self.new_label(), leave?);
@@ -1034,6 +1086,35 @@ impl Mach for A64 {
                 self.copy_reg(rd, X17)
             }
         }
+    }
+
+    fn mul_zero(
+        &mut self,
+        dst: Gp,
+        a: Gp,
+        b: Gp,
+        wide: Option<Label>,
+        (zero, back): (Label, Label),
+    ) -> MachResult {
+        match wide {
+            None => self.put(n::mul_w(G16, a, b))?,
+            Some(wide) => {
+                // The product fits if it is its own low half with the sign.
+                self.put(e::smull(X16, x(a)?, x(b)?))?;
+                self.put(n::sxtw(G17, G16))?;
+                self.put(e::cmp(X16, X17, Shift::NONE))?;
+                self.b(Flag::Ne, wide)?;
+            }
+        }
+        self.bz(e::cbz_w(X16, 0), zero)?;
+        self.bind(back)?;
+        self.copy_reg(x(dst)?, X16)
+    }
+
+    fn br_negative(&mut self, a: Gp, b: Gp, to: Label) -> MachResult {
+        self.put(e::orr(X17, x(a)?, x(b)?, Shift::NONE))?;
+        self.put(e::tst_bit(X17, 31))?;
+        self.b(Flag::Ne, to)
     }
 
     fn clz32(&mut self, dst: Gp, a: Gp) -> MachResult {
@@ -1125,6 +1206,73 @@ impl Mach for A64 {
         self.bz(e::cbnz(X17, 0), leave)?;
         self.bind(ok)?;
         self.copy_reg(x(dst)?, X16)
+    }
+
+    // ---- typed arrays ----
+
+    fn uint32_to_f64(&mut self, dst: Fp, src: Gp) -> MachResult {
+        self.put(n::ucvtf_dw(dst, src))
+    }
+
+    fn clamp_to_uint8(&mut self, dst: Gp, src: Fp) -> MachResult {
+        // The nearest end of int32 for a number outside, and 0 for a NaN.
+        self.put(n::fcvtns_w(dst, src))?;
+        self.int32(Int32Op::Max, dst, dst, Src::Imm(0), None)?;
+        self.int32(Int32Op::Min, dst, dst, Src::Imm(255), None)
+    }
+
+    /// An index goes through `uxtw` each time.
+    fn prove_clean(&mut self, _: Index) -> MachResult {
+        Ok(())
+    }
+
+    fn view_load(&mut self, ty: ViewType, to: Bits, data: Gp, index: Index) -> MachResult {
+        let index = index.reg;
+        match (ty, to) {
+            (ViewType::Float32, Bits::Fp(to)) => {
+                self.put(n::ldr_s_uxtw(to, data, index))?;
+                self.put(n::fcvt_ds(to, to))
+            }
+            (ViewType::Float64, Bits::Fp(to)) => self.put(n::ldr_d_uxtw(to, data, index)),
+            (_, Bits::Gp(to)) => {
+                let form = match ty {
+                    ViewType::Int8 => n::ldrsb_uxtw,
+                    ViewType::Uint8 | ViewType::Uint8Clamped => n::ldrb_uxtw,
+                    ViewType::Int16 => n::ldrsh_uxtw,
+                    ViewType::Uint16 => n::ldrh_uxtw,
+                    ViewType::Int32 | ViewType::Uint32 => n::ldr_w_uxtw,
+                    ViewType::Float32 | ViewType::Float64 => return Err(MachError::Range),
+                };
+                self.put(form(to, data, index))
+            }
+            _ => Err(MachError::Range),
+        }
+    }
+
+    fn view_store(&mut self, ty: ViewType, from: Bits, data: Gp, index: Index) -> MachResult {
+        let index = index.reg;
+        match (ty, from) {
+            (ViewType::Float32, Bits::Fp(from)) => {
+                self.put(n::fcvt_sd(F31, from))?;
+                self.put(n::str_s_uxtw(F31, data, index))
+            }
+            (ViewType::Float64, Bits::Fp(from)) => self.put(n::str_d_uxtw(from, data, index)),
+            (_, Bits::Gp(from)) => {
+                let form = match ty.shift() {
+                    0 => n::strb_uxtw,
+                    1 => n::strh_uxtw,
+                    2 if ty != ViewType::Float32 => n::str_w_uxtw,
+                    _ => return Err(MachError::Range),
+                };
+                self.put(form(from, data, index))
+            }
+            _ => Err(MachError::Range),
+        }
+    }
+
+    fn view_store_nan(&mut self, ty: ViewType, data: Gp, index: Index) -> MachResult {
+        self.fimm(F30, f64::NAN.to_bits())?;
+        self.view_store(ty, Bits::Fp(F30), data, index)
     }
 
     // ---- checks ----
@@ -1468,6 +1616,11 @@ impl Mach for A64 {
         self.put(n::lslv(G17, G17, temps.1))?;
         self.put(e::orr(X16, X16, X17, Shift::NONE))?;
         self.put(e::str(X16, t, i64::from(room.bits)))
+    }
+
+    fn count_down(&mut self, dst: Gp, src: Gp, poll: Label) -> MachResult {
+        self.put(e::subs_imm(x(dst)?, x(src)?, 1, false))?;
+        self.b(Flag::Le, poll)
     }
 
     fn barrier(

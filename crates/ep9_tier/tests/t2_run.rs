@@ -117,7 +117,7 @@ fn a_loop_of_numbers_goes_up_and_comes_back() {
 }
 
 /// Programs with one shape each of what T2 has typed code for. `run(n)` is hot; the text is its results.
-const PROGRAMS: [(&str, &str); 25] = [
+const PROGRAMS: [(&str, &str); 28] = [
     (
         "numbers and arrays",
         "function run(n) { const a = [], b = [0.5]; let s = 0, d = 1.25;
@@ -302,6 +302,33 @@ const PROGRAMS: [(&str, &str); 25] = [
     (
         "sorts and maps with callbacks",
         "function run(n) { let s = 0; const a = []; for (let i = 0; i < n; i++) { a.push((i * 7) % 11); const k = i; s += a.map((x) => x * 3 + k).filter((x) => x % 4 !== k % 4).reduce((p, x) => p + x, 0); a.sort((x, y) => { if (y === 10) s++; return x - y; }); a.forEach((x, j) => { s += x * j; }); s %= 10007; } return s + ',' + a; }",
+    ),
+    (
+        "typed arrays",
+        "const T = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array];
+         function copy(a, b, k) { let s = 0; for (let i = 0; i < a.length; i++) { a[i] = b[i] * k + i; s += a[i]; } return s; }
+         function count(a, c) { let x = 0; for (let i = 0; i < a.length; i++) { c[a[i] & 15]++; x ^= a[i]; } return x; }
+         const all = T.map((C) => [new C(40), C.from({ length: 40 }, (_, i) => i * 7 - 20.5)]), counts = new Uint32Array(16);
+         function run(n) { let s = 0; for (const [a, b] of all) { s += copy(a.subarray(0, n % 41), b, 1.5) + count(b, counts); } return s + ',' + counts.join(); }",
+    ),
+    (
+        "arrays that grow and have holes",
+        "function fill(a, n) { for (let i = 0; i < n; i++) a[i] = i * 3; return a; }
+         function push(a, n, d) { for (let i = 0; i < n; i++) a[a.length] = i * d; return a; }
+         function sum(a) { let s = 0; for (let i = 0; i < a.length; i++) { const v = a[i]; if (v !== undefined) s += v; } return s; }
+         function run(n) { const a = fill(new Array(n), n), b = push([], n, 1), c = push([0.5], n, 0.25), d = push(['x'], 3, 1);
+           const e = new Array(n + 2); for (let i = 0; i < n; i += 2) e[i] = i + 0.5; d[d.length] = a;
+           return sum(a) + sum(b) + sum(c) + ',' + d.length + ',' + e.length + ',' + sum(e) + Object.keys(e).length; }",
+    ),
+    (
+        "rows of numbers",
+        "function product(a, b, c, n) { for (let i = 0; i < n; i++) { const r = a[i], t = c[i]; for (let j = 0; j < n; j++) { let s = 0; for (let k = 0; k < n; k++) s += r[k] * b[k][j]; t[j] = s; } } }
+         function scale(a, k, n) { for (let i = 0; i < n; i++) a[i] = a[i] * k + 1; }
+         function carry(a, b, x) { let c = 0; for (let i = 0; i < a.length; i++) { const l = a[i] & 255, h = a[i] >> 8; c = x * l + b[i] + c; b[i] = c & 255; c = (c >> 8) + x * h; } return c; }
+         const make = (n, d) => Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => i * d - j));
+         function run(n) { n = n & 7; const a = make(n, 1.5), b = make(n, 2), c = make(n, 0); product(a, b, c, n); product(b, b, a, n);
+           const d = [1, 2, 3, 4, 5, 6, 7, 8]; scale(d, 2, n); scale(d, 0.5, n); const e = [200, 300, 65535, 7], f = [1, 2, 3, 4];
+           let s = carry(e, f, 77) + carry(f, e, 3); for (const r of c) s += r.reduce((x, y) => x + y, 0); return s + d.join() + e.join() + f.join(); }",
     ),
 ];
 

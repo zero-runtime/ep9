@@ -352,6 +352,22 @@ pub const LAYOUT: &[u64] = &[
     layout::ITERATOR_NEXT as u64,
     layout::ITERATOR_GIVES as u64,
     layout::INLINE_ROOM as u64,
+    // Optimized code: its poll, typed arrays and their `length`.
+    layout::KIND_FIRST_VIEW as u64,
+    layout::KIND_LAST_VIEW as u64,
+    layout::VIEW_BUFFER as u64,
+    layout::VIEW_DATA as u64,
+    layout::VIEW_LENGTH as u64,
+    layout::ELEMENTS_KIND_TYPED_FIXED as u64,
+    layout::SLOT_OBJECT_CLASS as u64,
+    layout::CLASS_SHARED_BUFFER as u64,
+    layout::KIND_IC_HANDLER as u64,
+    layout::IC_HANDLER_GETTER as u64,
+    layout::ACCESSOR_PAIR_GETTER as u64,
+    layout::FUNCTION_INFO as u64,
+    layout::FI_FUNCTION_ID as u64,
+    layout::FUNCTION_ID_BUILTIN as u64,
+    layout::BUILTIN_TYPED_ARRAY_LENGTH as u64,
 ];
 
 #[cfg(test)]

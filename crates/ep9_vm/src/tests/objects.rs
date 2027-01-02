@@ -1490,7 +1490,8 @@ fn function_cell_infos_have_an_index_form() {
                 let f = crate::builtins::function_object(rt, id);
                 let info = object::function_info(f);
                 assert!(info.host.is_some() && info.unit.is_null(), "{id}");
-                assert_eq!(info.function_id, u32::MAX, "{id}");
+                let number = crate::function_info::BUILTIN_ID | u32::from(id.bits());
+                assert_eq!(info.function_id, number, "{id}");
                 let p = core::ptr::from_ref(info).addr();
                 assert_eq!(seen.insert(p, id), None, "{id}: shares an info");
             }

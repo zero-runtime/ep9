@@ -28,10 +28,10 @@ use ep9_masm::{Arch, Assembler, CodeDesc, Form, Label, Target};
 
 use super::enc_x64 as n;
 use super::{
-    Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, Room, RtArg, Src, Src64,
-    This, ValueBits, bool_base,
+    Bits, Fp, Gp, Index, Mach, MachError, MachResult, Machine, Needs, Out, Place, Room, RtArg, Src,
+    Src64, This, ValueBits, bool_base,
 };
-use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr};
+use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr, ViewType};
 use crate::product::{UnwindReg, UnwindRow};
 
 /// `rax`.
@@ -70,6 +70,7 @@ pub static MACHINE: Machine = Machine {
         Fp(12),
         Fp(13),
     ],
+    loads_bound: false,
     acc: RAX,
     seam: [Gp(10), Gp(8)],
     info: Gp(9),
@@ -101,7 +102,6 @@ fn needs(op: &Op) -> Needs {
         },
         Op::CheckShape { .. }
         | Op::CheckArray { .. }
-        | Op::DoubleElements
         | Op::LoadContextSlot { .. }
         | Op::StoreField { .. }
         | Op::StoreCases { .. }
@@ -124,13 +124,26 @@ fn needs(op: &Op) -> Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
+        Op::Elements { .. } => Needs {
+            gp_temps: 3,
+            ..Needs::NONE
+        },
         Op::CheckValid { .. } | Op::CheckIs(_) | Op::Is(_) | Op::LoadCases(_) => Needs {
             gp_temps: 1,
             ..Needs::NONE
         },
-        Op::LoadElement { .. } | Op::StoreElement { .. } => Needs {
+        Op::LoadElement { .. } | Op::StoreElement { .. } | Op::GrowElement { .. } => Needs {
             gp_temps: 2,
             fp_temps: 1,
+            ..Needs::NONE
+        },
+        // typed arrays (build/view.rs)
+        Op::CheckView(_) | Op::CheckGrows => Needs {
+            gp_temps: 2,
+            ..Needs::NONE
+        },
+        Op::CheckGetter { .. } => Needs {
+            gp_temps: 3,
             ..Needs::NONE
         },
         Op::Truthy => Needs {
@@ -229,20 +242,34 @@ impl X64 {
     fn place(&mut self, p: Place) -> MachResult<n::Place> {
         Ok(match p {
             Place::At(r, o) => n::Place::Base(r, o),
-            Place::Item { base, index, disp } => {
-                self.put(e::mov_r32(R11, x(index)?));
-                n::Place::Index(base, G11, disp)
-            }
+            Place::Item { base, index, disp } => n::Place::Index(base, self.index(index)?, disp),
             Place::Cx(o) => n::Place::Base(CX, disp(o)?),
             Place::Frame(o) => n::Place::Base(VM_FP, o),
             Place::Spill(k) => n::Place::Base(G_RSP, disp(k)? * 8),
         })
     }
 
+    /// The register of an index with a high half of 0: its own one or r11.
+    fn index(&mut self, i: Index) -> MachResult<Gp> {
+        if i.clean {
+            return Ok(i.reg);
+        }
+        self.put(e::mov_r32(R11, x(i.reg)?));
+        Ok(G11)
+    }
+
+    /// The memory operand of element `index` of type `ty` at `data`. It may take r11.
+    fn view_place(&mut self, ty: ViewType, data: Gp, index: Index) -> MachResult<n::Place> {
+        let index = self.index(index)?;
+        Ok(n::Place::Scaled(data, index, ty.shift()))
+    }
+
     /// The memory operand of a place that is no item, for the encoders of `ep9_masm`.
     fn mem(&mut self, p: Place) -> MachResult<Mem> {
         match (p, self.place(p)?) {
-            (Place::Item { .. }, _) | (_, n::Place::Index(..)) => Err(MachError::Range),
+            (Place::Item { .. }, _) | (_, n::Place::Index(..) | n::Place::Scaled(..)) => {
+                Err(MachError::Range)
+            }
             (_, n::Place::Base(r, o)) => Ok(Mem::new(x(r)?, o)),
         }
     }
@@ -1031,24 +1058,24 @@ impl Mach for X64 {
             (Int32Op::Mul | Int32Op::MulWide | Int32Op::MulZero, _) => {
                 self.mul(op, dst, a, b, leave?)
             }
-            (Int32Op::MulIn, _) => self.int32(Int32Op::Imul, dst, a, b, None),
-            (Int32Op::AddIn, Src::Reg(b)) => {
+            (Int32Op::MulIn | Int32Op::MulLow, _) => self.int32(Int32Op::Imul, dst, a, b, None),
+            (Int32Op::AddIn | Int32Op::AddLow, Src::Reg(b)) => {
                 let by = self.commute(dst, a, b)?;
                 self.put(e::add_r32(x(dst)?, x(by)?));
                 Ok(())
             }
-            (Int32Op::AddIn, Src::Imm(i)) => {
+            (Int32Op::AddIn | Int32Op::AddLow, Src::Imm(i)) => {
                 self.mov32(dst, a)?;
                 self.put(e::add_r32_ri(x(dst)?, i));
                 Ok(())
             }
-            (Int32Op::SubIn, Src::Reg(b)) if dst == b && dst != a => {
+            (Int32Op::SubIn | Int32Op::SubLow, Src::Reg(b)) if dst == b && dst != a => {
                 self.put(e::mov_r32(R11, x(a)?));
                 self.put(e::sub_r32(R11, x(b)?));
                 self.put(e::mov_r32(x(dst)?, R11));
                 Ok(())
             }
-            (Int32Op::SubIn, _) => {
+            (Int32Op::SubIn | Int32Op::SubLow, _) => {
                 self.mov32(dst, a)?;
                 match b {
                     Src::Reg(b) => self.put(e::sub_r32(x(dst)?, x(b)?)),
@@ -1072,10 +1099,50 @@ impl Mach for X64 {
                 self.op(Ok(n::cdq()))?;
                 self.op(n::idiv_r32(by))
             }
+            // The quotient by a power of 2 of a number that it divides is a shift.
+            (Int32Op::Div, Src::Imm(i @ 2..)) if i & (i - 1) == 0 => {
+                self.put(e::mov_r32(R11, x(a)?));
+                self.put(e::and_r32_ri(R11, i - 1));
+                self.j(Flag::Ne, leave?)?;
+                self.int32(
+                    Int32Op::Sar,
+                    dst,
+                    a,
+                    Src::Imm(i.trailing_zeros() as i32),
+                    None,
+                )
+            }
             (Int32Op::Div, _) if dst == RAX && a == RAX => self.div(b, leave?),
             (Int32Op::Mod, _) if dst == RDX && a == RAX => self.rem(b, leave?),
             (Int32Op::Div | Int32Op::Mod | Int32Op::ModIn, _) => Err(MachError::Range),
         }
+    }
+
+    fn mul_zero(
+        &mut self,
+        dst: Gp,
+        a: Gp,
+        b: Gp,
+        wide: Option<Label>,
+        (zero, back): (Label, Label),
+    ) -> MachResult {
+        // The sign bit of r11 is set if a factor is negative.
+        self.put(e::mov_r32(R11, x(a)?));
+        self.op(n::or_r32(G11, b))?;
+        let by = self.commute(dst, a, b)?;
+        self.put(e::imul_r32(x(dst)?, x(by)?));
+        if let Some(wide) = wide {
+            self.j(Flag::O, wide)?;
+        }
+        self.put(e::test_r32(x(dst)?, x(dst)?));
+        self.j(Flag::E, zero)?;
+        self.bind(back)
+    }
+
+    /// The factors can be gone: `mul_zero` left their sign in r11.
+    fn br_negative(&mut self, _: Gp, _: Gp, to: Label) -> MachResult {
+        self.put(e::test_r32(R11, R11));
+        self.j(Flag::S, to)
     }
 
     fn clz32(&mut self, dst: Gp, a: Gp) -> MachResult {
@@ -1186,6 +1253,87 @@ impl Mach for X64 {
         self.j(Flag::Ne, leave)?;
         self.bind(ok)?;
         self.mov32(dst, G11)
+    }
+
+    // ---- typed arrays ----
+
+    fn uint32_to_f64(&mut self, dst: Fp, src: Gp) -> MachResult {
+        self.put(e::mov_r32(R11, x(src)?));
+        self.op(n::xorpd(dst, dst))?;
+        self.op(n::cvtsi2sd_r64(dst, G11))
+    }
+
+    fn clamp_to_uint8(&mut self, dst: Gp, src: Fp) -> MachResult {
+        self.fcopy(X15, src)?;
+        // The second input for a NaN.
+        self.op(n::xorpd(X14, X14))?;
+        self.op(n::maxsd(X15, X14))?;
+        self.fimm(X14, 255f64.to_bits())?;
+        self.op(n::minsd(X15, X14))?;
+        self.op(n::cvtsd2si_r32(dst, X15))
+    }
+
+    fn prove_clean(&mut self, index: Index) -> MachResult {
+        if index.clean {
+            let fine = self.new_label();
+            self.put(e::mov_r32(R11, x(index.reg)?));
+            self.put(e::cmp(R11, x(index.reg)?));
+            self.j(Flag::E, fine)?;
+            self.brk()?;
+            self.bind(fine)?;
+        }
+        Ok(())
+    }
+
+    fn view_load(&mut self, ty: ViewType, to: Bits, data: Gp, index: Index) -> MachResult {
+        let m = self.view_place(ty, data, index)?;
+        match (ty, to) {
+            (ViewType::Float32, Bits::Fp(to)) => {
+                self.op(n::movss_load(to, m))?;
+                self.op(n::cvtss2sd(to, to))
+            }
+            (ViewType::Float64, Bits::Fp(to)) => self.op(n::movsd_load(to, m)),
+            (_, Bits::Gp(to)) => {
+                let form = match ty {
+                    ViewType::Int8 => n::movsx_load8,
+                    ViewType::Uint8 | ViewType::Uint8Clamped => n::movzx_load8,
+                    ViewType::Int16 => n::movsx_load16,
+                    ViewType::Uint16 => n::movzx_load16,
+                    ViewType::Int32 | ViewType::Uint32 => n::mov_load32,
+                    ViewType::Float32 | ViewType::Float64 => return Err(MachError::Range),
+                };
+                self.op(form(to, m))
+            }
+            _ => Err(MachError::Range),
+        }
+    }
+
+    fn view_store(&mut self, ty: ViewType, from: Bits, data: Gp, index: Index) -> MachResult {
+        let m = self.view_place(ty, data, index)?;
+        match (ty, from) {
+            (ViewType::Float32, Bits::Fp(from)) => {
+                // The `xorpd` ends the chain of the old value.
+                self.op(n::xorpd(X15, X15))?;
+                self.op(n::cvtsd2ss(X15, from))?;
+                self.op(n::movss_store(m, X15))
+            }
+            (ViewType::Float64, Bits::Fp(from)) => self.op(n::movsd_store(m, from)),
+            (_, Bits::Gp(from)) => {
+                let form = match ty.shift() {
+                    0 => n::mov_store8,
+                    1 => n::mov_store16,
+                    2 if ty != ViewType::Float32 => n::mov_store32,
+                    _ => return Err(MachError::Range),
+                };
+                self.op(form(m, from))
+            }
+            _ => Err(MachError::Range),
+        }
+    }
+
+    fn view_store_nan(&mut self, ty: ViewType, data: Gp, index: Index) -> MachResult {
+        self.fimm(X14, f64::NAN.to_bits())?;
+        self.view_store(ty, Bits::Fp(X14), data, index)
     }
 
     // ---- checks ----
@@ -1344,6 +1492,12 @@ impl Mach for X64 {
         self.j(Flag::Ae, out)
     }
 
+    fn br_index_at(&mut self, index: Gp, limit: Place, _: Gp, out: Label) -> MachResult {
+        let m = self.place(limit)?;
+        self.op(n::cmp_r32_m(index, m))?;
+        self.j(Flag::Ae, out)
+    }
+
     fn br_byte(&mut self, p: Place, v: u8, when: bool, to: Label) -> MachResult {
         let m = self.place(p)?;
         self.op(n::cmp_m8_imm(m, v))?;
@@ -1478,8 +1632,12 @@ impl Mach for X64 {
                 self.convert_int32(f, G11)?;
                 self.bind(done)
             }
-            // The Value of an int32 is the int32 with junk in the high half (rule M4).
-            (Repr::Tagged | Repr::Int32, Bits::At(p)) => self.copy(p, from),
+            (Repr::Tagged, Bits::At(p)) => self.copy(p, from),
+            // A slot has the high half of the register that reads it: 0, as in a register (`lower/clean.rs`).
+            (Repr::Int32, Bits::At(p)) => {
+                self.load32(G11, from)?;
+                self.store64(G11, p)
+            }
             (Repr::Bool, Bits::At(p)) => {
                 self.load_unboxed(form, Bits::Gp(G11), from)?;
                 self.store64(G11, p)
@@ -1594,6 +1752,12 @@ impl Mach for X64 {
         self.op(n::bts(G11, temps.1))?;
         self.put(e::mov_store(Mem::new(t, 0), R11));
         Ok(())
+    }
+
+    fn count_down(&mut self, dst: Gp, src: Gp, poll: Label) -> MachResult {
+        self.mov(dst, src)?;
+        self.put(e::sub_ri(x(dst)?, 1));
+        self.j(Flag::Le, poll)
     }
 
     fn barrier(

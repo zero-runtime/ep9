@@ -42,6 +42,8 @@ mod common {
     #[allow(dead_code)]
     #[path = "../../../ep9_opt/tests/common/programs.rs"]
     pub mod programs;
+    #[path = "../common/views.rs"]
+    pub mod views;
 }
 
 use common::check::A;
@@ -220,9 +222,25 @@ fn number(name: &str) -> Option<u64> {
     Some(text.parse().expect("a number"))
 }
 
+/// The seed of the program that runs, which prints it if the thread panics there.
+struct Seed(u64);
+
+impl Drop for Seed {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("in the program with the seed {}", self.0);
+        }
+    }
+}
+
 type Train = fn(u64) -> &'static [&'static [A]];
 
 fn all(name: &str, source: fn(u64) -> String, train: Train, more: &'static [&'static [A]]) {
+    each(name, move |seed| script(&source(seed), train(seed), more));
+}
+
+/// Runs the scripts of `make` for each seed.
+fn each(name: &str, make: impl Fn(u64) -> String + Send + 'static) {
     let _ = set_permit(Permit::BUILD);
     let count = number("EP9_OPT_COUNT").unwrap_or(if cfg!(debug_assertions) { 6 } else { 40 });
     let first = number("EP9_OPT_SEED").unwrap_or(1);
@@ -232,11 +250,12 @@ fn all(name: &str, source: fn(u64) -> String, train: Train, more: &'static [&'st
     // With no optimization each instruction that T0 runs takes some of the native stack.
     let body = move || {
         for seed in first..first + count {
-            let src = script(&source(seed), train(seed), more);
+            let src = make(seed);
             if show {
                 println!("{src}");
                 continue;
             }
+            let _seed = Seed(seed);
             let want = run(TierFlags::OFF, Dispatch::Sibling, &src, 0);
             for (dispatch, faults, stress) in ways(seed) {
                 if loud {
@@ -263,7 +282,7 @@ fn all(name: &str, source: fn(u64) -> String, train: Train, more: &'static [&'st
         eprintln!("{count} {name} from seed {first}: {lines:#?}");
         assert!(show || opt_counts().0 > 0 && opt_counts().1 > 0);
     };
-    let thread = std::thread::Builder::new().stack_size(1 << 30);
+    let thread = std::thread::Builder::new().stack_size(8 << 30);
     if let Err(p) = thread.spawn(body).expect("a thread").join() {
         std::panic::resume_unwind(p);
     }
@@ -292,4 +311,9 @@ fn news() {
 #[test]
 fn methods() {
     all("methods", p::methods, p::train_methods, p::MORE_METHODS);
+}
+
+#[test]
+fn views() {
+    each("views", common::views::script);
 }

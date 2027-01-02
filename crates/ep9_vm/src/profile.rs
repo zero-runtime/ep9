@@ -10,7 +10,7 @@
 //! | Call (0) at `Call*` sites | **(M4-P1)** the native word of the target's FunctionInfo (not a cell; the FUNCTION cell's +24), or the hole = megamorphic | int32 count of the sampled calls (saturating) | `profile.rs` (PROFILE, M4-P1) |
 //! | Call (0) at `Construct*` sites | the target function, or the hole | a construct-site handler (an IC_HANDLER cell, handler kind `CONSTRUCT_SITE`: +16 int32 count, +24 initial shape (weak), +32 int32 `prototype` field index; V9-A8), or an int32 count | `construct_ic.rs` (OBJ-ALLOC, M4-P1) |
 //! | LoadNamed, StoreNamed, DefineNamedOwn, LoadGlobal*, StoreGlobal (1, 3, 5, 7-9) | as IC_LAYOUT 1 | as IC_LAYOUT 1; the prototype cases keep a validity cell, not the epoch | `ic.rs` (VALIDITY M4-P1, IC2 M4-P3) |
-//! | LoadKeyed, StoreKeyed, DefineKeyedOwn, HasKeyed (2, 4, 6, 10) | the receiver shape (monomorphic) or the hole (`keyed_ic.rs` writes it, KEYED, M4-P3) | int32 bits: element form seen, key types (int32, string, symbol), out of bounds, hole read (bits 0-9); **IC_LAYOUT 4:** bits 10-25 the set of elements kinds seen, one bit per kind value 0-15 (`elements::KINDS_SET_SHIFT`, `KINDS_SET_MASK`; bits 10-16 for values 0-6 in IC_LAYOUT 3; one storage form counts as one case, MC-w15-21; M5-P1 ELEM1 writes them); bit 26 the LoadKeyed "ran" bit (`keyed::RAN`, declared, no writer yet); bits 27-30 reserved | `profile.rs` writes the bits (M4-P1); `keyed_ic.rs` writes the key half and never reads the bits (KEYED, M4-P3; MC-w14-8); only the StoreKeyed fast case changes the key half, so the exported state is live only for StoreKeyed (MC-w15-1) |
+//! | LoadKeyed, StoreKeyed, DefineKeyedOwn, HasKeyed (2, 4, 6, 10) | the receiver shape (monomorphic) or the hole (`keyed_ic.rs` writes it, KEYED, M4-P3) | int32 bits: element form seen, key types (int32, string, symbol), out of bounds, hole read (bits 0-9); **IC_LAYOUT 4:** bits 10-25 the set of elements kinds seen, one bit per kind value 0-15 (`elements::KINDS_SET_SHIFT`, `KINDS_SET_MASK`; bits 10-16 for values 0-6 in IC_LAYOUT 3; one storage form counts as one case, MC-w15-21; M5-P1 ELEM1 writes them); bit 26 the LoadKeyed "ran" bit (`keyed::RAN`, declared, no writer yet); bits 27-31 the element type of the typed arrays that an index key met ([`keyed::view_code`]) | `profile.rs` writes the bits (M4-P1); `keyed_ic.rs` writes the key half and never reads the bits (KEYED, M4-P3; MC-w14-8); only the StoreKeyed fast case changes the key half, so the exported state is live only for StoreKeyed (MC-w15-1) |
 //! | BinaryOp, CompareOp (11, 12) | undefined | int32 hint bits (int32, number, string, bigint, other) | `profile.rs` |
 //! | TypeOf (13) | undefined | int32 type bits | `profile.rs` |
 //! | InstanceOf (14) | the rhs function, or the hole (2-4 functions, or megamorphic) | an instanceof handler (an IC_HANDLER cell, handler kind `INSTANCEOF`: +16 validity cell, +24 the rhs function's shape (weak; the hit compares it, so the field index holds), +32 int32 `prototype` field index; V9-A8), a POLY_IC cell (2-4 cases: the function (weak), its handler), or an int32 state | `instance_ic.rs` (IC2, M4-P3) |
@@ -158,7 +158,7 @@ use crate::string;
 /// receivers of an index key (Arrays and `elements::plain_elements_kind` objects), one bit per
 /// kind value 0-15 (`elements::kinds_set_bit`): [`record_keyed_cold`] records it on every miss
 /// of an index key, [`keyed_hit_kind`] on a fast hit in the sampled window only. Bit 26 is
-/// [`keyed::RAN`]; bits 27-30 are reserved.
+/// [`keyed::RAN`]; bits 27-31 are the element type of a typed array ([`keyed::view_code`]).
 pub(crate) mod keyed {
     /// An array index key: an int32 >= 0, a number that is an index, or an index string.
     pub const INDEX: u32 = 1 << 0;
@@ -186,6 +186,52 @@ pub(crate) mod keyed {
     /// (F-R9). Above the kinds set (bits 10-25). Declared, no writer yet.
     #[allow(dead_code)]
     pub const RAN: u32 = 1 << 26;
+    /// The first of the 5 bits with the element type of the typed arrays that an index key met.
+    pub const VIEW_SHIFT: u32 = 27;
+    /// The 5 bits. All of them: [`ViewSet::MANY`](ep9_facts::ViewSet::MANY).
+    pub const VIEW_MANY: u32 = 0x1F << VIEW_SHIFT;
+    /// Each element type that has a plain form is 2 of the 5 bits, by its number in spec Table 71. The records
+    /// of a slot are added with OR, and 2 different types then have 3 or more bits: more than one type.
+    static VIEW_CODES: [u32; 16] = {
+        let mut t = [VIEW_MANY; 16];
+        let pairs: [(usize, u32); 10] = [
+            (0, 0b00011),
+            (1, 0b00101),
+            (2, 0b01001),
+            (3, 0b10001),
+            (4, 0b00110),
+            (5, 0b01010),
+            (6, 0b10010),
+            (9, 0b01100),
+            (10, 0b10100),
+            (11, 0b11000),
+        ];
+        let mut i = 0;
+        while i < pairs.len() {
+            t[pairs[i].0] = pairs[i].1 << VIEW_SHIFT;
+            i += 1;
+        }
+        t
+    };
+
+    /// The bits for a typed array of a fixed length on bytes that are not shared, with the elements of
+    /// type `t` (`cell kind - INT8_VIEW`). A BigInt element has no plain form.
+    #[inline(always)]
+    pub fn view_code(t: u8) -> u32 {
+        VIEW_CODES[usize::from(t & 15)]
+    }
+
+    /// The set for the bits of a slot: the one type, or more.
+    pub fn view_set(bits: u32) -> ep9_facts::ViewSet {
+        use ep9_facts::ViewSet;
+        match bits & VIEW_MANY {
+            0 => ViewSet::EMPTY,
+            code => (0..16usize)
+                .find(|&t| VIEW_CODES[t] == code && code != VIEW_MANY)
+                .and_then(|t| ViewSet::from_bits(1 << t))
+                .unwrap_or(ViewSet::MANY),
+        }
+    }
 }
 
 const _: () = {
@@ -372,7 +418,6 @@ fn add_bits(st: &St<'_>, s: FSlot, bits: u32) {
     // records on its fast path needs no callee-saved register on x86-64.
     if old as u32 & bits != bits {
         core::hint::cold_path();
-        debug_assert!(bits <= i32::MAX as u32);
         // SAFETY: `old` is an int32 and `bits` fits its low half: the result is an int32.
         let new = unsafe { Value::from_bits_unchecked(old | u64::from(bits)) };
         // E1: an int32 is not a cell, so no barrier.
@@ -392,7 +437,7 @@ impl Rec {
     /// `bits` (not 0) for slot `s`.
     #[inline(always)]
     pub(crate) fn new(s: FSlot, bits: u32) -> Rec {
-        debug_assert!(bits != 0 && bits <= i32::MAX as u32);
+        debug_assert!(bits != 0);
         Rec((u64::from(s.0) << 32) | u64::from(bits))
     }
 
@@ -955,6 +1000,8 @@ pub(crate) fn keyed_bits(o: u64, k: u64) -> u32 {
         && crate::elements::plain_elements_kind(kinds::cell_kind(o))
     {
         bits |= crate::elements::kinds_set_bit(crate::elements::kind_of(o));
+    } else if let Some(i) = index {
+        bits |= crate::keyed_ic::view_bits(o, i);
     }
     bits
 }

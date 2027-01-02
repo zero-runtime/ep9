@@ -73,7 +73,7 @@ use ep9_hints::{DropReason, Expect, FileEntry, Header, Hints, NodeKind, TsFlags}
 /// The `ep9_facts::FACT_SCHEMA_VERSION` that the table must name (S5). The example cannot
 /// depend on `ep9_facts` (a new edge would change Cargo.lock), so a test reads the constant
 /// from its source, as ep9-typecheck does.
-const FACT_SCHEMA_VERSION: u32 = 2;
+const FACT_SCHEMA_VERSION: u32 = 3;
 
 /// The gate line: 99.5% (H37 "Validated by"), in per mille, so the check is in integers.
 const GATE_PER_MILLE: u64 = 995;

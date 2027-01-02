@@ -1193,6 +1193,7 @@ path: ep9_vm::LazyCompileResult = compiler::LazyCompileResult
 path: ep9_vm::LazyEvalHooks = compiler::LazyEvalHooks
 path: ep9_vm::LazyUnit = compiler::LazyUnit
 embed (not core): pub fn named_step_counts() -> [[u64; 14]; 3]
+embed (not core): pub fn class_prototype_capacity(bool) -> u16
 embed (not core): pub fn new_object_size(u16) -> Option<u16>
 embed (not core): pub const GC_STATE_BYTE: u32
 embed (not core): pub const KIND_STRING_LAST: u8
@@ -1505,6 +1506,7 @@ embed (not core): impl TierCx<'_> :: pub fn runs_on(&self, FunctionRef<'_>, u32)
 embed (not core): impl TierCx<'_> :: pub fn waits_for_records(&self, FunctionRef<'_>) -> bool
 embed (not core): impl FunctionRef<'_> :: pub fn loop_polls(self, &ep9_bytecode::Instruction<'_>) -> u32
 embed (not core): impl FunctionRef<'_> :: pub fn code_start(self) -> Option<usize>
+embed (not core): impl FunctionRef<'_> :: pub fn view_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl TierCx<'_> :: pub fn has_context(&self, Option<i32>, u32, u32) -> bool
 embed (not core): impl TierCx<'_> :: pub fn receiver_is_cell(&self) -> bool
 embed (not core): impl TierCx<'_> :: pub fn runs(&self, FunctionRef<'_>) -> bool
@@ -1901,6 +1903,14 @@ embed (not core): pub const FI_FLAG_GENERATOR: u32
 embed (not core): pub const FI_FLAG_STRICT: u32
 embed (not core): pub const POLL_OPTIMIZED: u64
 embed (not core): pub const RT_DEOPT_CODE: usize
+embed (not core): pub const ACCESSOR_PAIR_GETTER: u32
+embed (not core): pub const BUILTIN_TYPED_ARRAY_LENGTH: u32
+embed (not core): pub const CLASS_SHARED_BUFFER: i32
+embed (not core): pub const FI_FUNCTION_ID: usize
+embed (not core): pub const FUNCTION_ID_BUILTIN: u32
+embed (not core): pub const IC_HANDLER_GETTER: i32
+embed (not core): pub const KIND_IC_HANDLER: u8
+embed (not core): pub const SLOT_OBJECT_CLASS: u32
 path: ep9_vm::tier::CellRoots = opt::CellRoots
 path: ep9_vm::tier::LiveAccess = opt::LiveAccess
 path: ep9_vm::tier::LiveCells = opt::LiveCells

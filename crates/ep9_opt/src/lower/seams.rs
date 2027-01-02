@@ -25,7 +25,7 @@
 //! | N1 | The bytes of each seam are those of T1 (`crates/ep9_baseline/src/ops/{a64,x64}.rs` and `src/templates/{mod,tail}.rs`) but for the spill area, and the entry of form N does not write the accumulator: no code of T2 reads it. `tests/seams.rs` has the bytes. A change of a T1 seam is a change here |
 //! | N2 | The spill area comes after the record and after the direct entry pad, and goes before each way out. The CFA is on the frame pointer in between, also for Win64 ([`UnwindRow::Frame`]). So the rows hold below the dumps of an exit, and the area has one row, the Win64 one |
 //! | N3 | The accumulator of a leave is in `Cx.out_acc` when the table call gave 0. After the exit call it is the result of the call, and `Cx.out_acc` is not written |
-//! | N4 | A native word of the frame has the offset `FrameFacts::native_word_offset`, one of the 2 feeds of H25 into native code. `Seams::native` is its one reader; with 0 in the field it refuses with [`Part::NativeFeed`]. It is asked for by the data register (a [`CheckShape`](crate::ir::Op::CheckShape)), by a `UnitConst`, by a `StepBranch`, by [`Way::At`], and in form T by [`Way::Return`]. No other number stands in for it: not the offset of a double Value, which happens to be the same one |
+//! | N4 | A native word of the frame has the offset `FrameFacts::native_word_offset`, one of the 2 feeds of H25 into native code. `Seams::native` is its one reader; with 0 in the field it refuses with [`Part::NativeFeed`]. The bytes of a typed array and the FunctionInfo of a function are native words of a cell with the same offset ([`Seams::native_at`]). It is asked for by these two, by the data register (a [`CheckShape`](crate::ir::Op::CheckShape) or a [`CheckGetter`](crate::ir::Op::CheckGetter)), by a `UnitConst`, by a `StepBranch`, by [`Way::At`], and in form T by [`Way::Return`]. No other number stands in for it: not the offset of a double Value, which happens to be the same one |
 //! | N5 | A `Return` in form T goes back to a site of form T code itself, as the return exit of T1 does. All others go through the T0 handler table: the handler of the construct stub is in it |
 //! | N6 | One tail for all returns, and one for all leaves of form T: the first one that needs it writes it |
 
@@ -107,8 +107,14 @@ impl<'a> Seams<'a> {
 
     /// `dst` = the native word at `at` of the frame, as an address.
     fn native_word<M: Mach>(&self, m: &mut M, dst: Gp, at: i32) -> Result<(), Refusal> {
+        self.native_at(m, dst, Place::Frame(at))
+    }
+
+    /// `dst` = the native word at `p`, as an address: a word of the frame, the bytes of a typed array, or the
+    /// FunctionInfo of a function.
+    pub fn native_at<M: Mach>(&self, m: &mut M, dst: Gp, p: Place) -> Result<(), Refusal> {
         let offset = self.native()?;
-        m.load64(dst, Place::Frame(at))?;
+        m.load64(dst, p)?;
         Ok(m.untag_native(dst, offset)?)
     }
 

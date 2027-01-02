@@ -67,16 +67,18 @@
 | A native word of the frame has one reader in `ep9_opt` | `cargo xtask extref-lint`, the list `OPT_FIELD` (H25:56) | the merge |
 | An exit never does an effect a second time, also in a body with a frame | `ep9_tier` `tests/t2_run.rs`; `ep9c` `tests/native.rs`, `a_constructor_that_counts_counts_once` | OPT-CALLS |
 | Only `ep9_tier` depends on `ep9_opt` in the engine, with the feature `jit` | dep-guards 29 | the merge |
-| No pointer into an element store lives over a call. One that lives over the polls of a loop is a store of doubles in a loop with no call and no store that can change a kind (rules H1, H5 and H6 of `pass/hoist.rs`): `shift` moves the start of a store (H09-Q2) | `ep9_opt` `tests/build.rs`, `the_cell_of_doubles_is_read_once_only_where_it_stays` | the merge |
+| No pointer into an element store lives over a call. One that lives over the polls of a loop is in a loop with no step, no call and no store that can change a kind or move the store (rules H1, H5 and H6 of `pass/hoist.rs`): `shift` moves the start of a store (H09-Q2). The address of a typed array follows rule V6 of `ir/verify.rs`: no safepoint in its life | `ep9_opt` `tests/build.rs`, `the_elements_cell_is_read_once_only_where_it_stays`; `tests/ir.rs`, `v6_no_inner_address_across_a_poll` | the merge; OPT-ELEMS |
+| The polls of a loop come at the back edges where T0 has them, and each unit is charged once, also where the budget is in a register | `ep9_tier` `tests/t2_poll.rs` | OPT-ELEMS |
 | No T2 code runs for a function while a client of the debugger is connected | `ep9_cli` `tests/debugger.rs` (H24:75) | the merge |
 
 ## Consequences
 
-- **Gains.** T2 beside T1: 18 typed programs 1.69x on linux-x64 and on linux-arm64, 34 JetStream programs 1.138x and 1.157x.
+- **Gains.** With calls, properties and elements (rows OPT-CALLS, OPT-PROPS, OPT-ELEMS): 18 typed programs at 0.903 of node with its JIT on
+  linux-x64 and 0.868 on linux-arm64; 34 JetStream programs 1.294x and 1.284x of T1 (1.138x and 1.157x before).
 - **Costs.** 847 KB more in the stripped binary on x64 and 768 KB on arm64. `regexp-octane` has 0.94 of its T1 score: functions that T2 looks
   at and refuses cost 17 ms on the thread of the program.
-- **Follow-ups.** The budget unit of a back edge is in memory, which holds the kernel `loop` at 1.70x on arm64 (a poll form of its own gave
-  1.00 to 1.13 and is not built).
+- **Follow-ups.** 6 and 7 of the 34 JetStream programs are more than 2% below T1; the largest loss is `OfflineAssembler`, 0.90 and 0.88. The budget
+  of an inner loop with no step in it is in a register (`pass/poll.rs`).
 
 ## Open questions
 
@@ -97,3 +99,4 @@
 | 2027-01-01 | draft | T2-SEAM: written from the code and the record texts of the t2-seam lane (M6-ORCH-3664) | the agent that joined the 5 AOT lanes (Claude, Opus) |
 | 2027-01-01 | draft | OPT-CALLS: Decisions 1, 5 and 9, the diagram, 1 rule and the second reason to reopen, as built (M6-ORCH-3665) | the agent that joined the 4 lanes (Claude, Opus) |
 | 2027-01-01 | draft | OPT-PROPS: the bound of Decision 5, and the objects of exits in Decision 9 (M6-ORCH-3665) | the agent that joined the 4 lanes (Claude, Opus) |
+| 2027-01-01 | draft | OPT-ELEMS: 2 rules, the gains and the follow-ups (M6-ORCH-3665) | the agent that joined the 4 lanes (Claude, Opus) |

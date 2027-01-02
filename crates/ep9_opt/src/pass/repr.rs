@@ -15,11 +15,11 @@
 //! | R2 | A phi that a hole or a value of an unknown type can reach stays `Tagged` |
 //! | R3 | The change of form of an input goes to the end of the predecessor (rule G3), before its `Jump` ([`forms::convert`]) |
 //! | R4 | A check of a phi that is now proven goes away: its uses take the phi. A frame state may name the phi in its new form (rule F5) |
-//! | R5 | An element load that only number checks read gives a `Float64`: the load makes the check |
+//! | R5 | An element load that only number checks read gives a `Float64`: the load makes the check. One from a cell of Values that only int32 checks read gives an `Int32` in the same way |
 //! | R6 | A loop phi whose first value has an unknown type is the work of `build/learn.rs`: it puts a check above the loop |
 
 use super::forms::{self, unboxed};
-use crate::ir::{Graph, NodeId, Op, Repr, Ty};
+use crate::ir::{Graph, NodeId, Op, Repr, Stores, Ty};
 use crate::request::{Refusal, ValueBits};
 
 /// Gives the phis and the element loads their forms.
@@ -112,22 +112,29 @@ pub fn join(a: Option<Repr>, b: Option<Repr>) -> Option<Repr> {
 /// Rule R5. A load whose value is only truncated stays a Value: most of its elements are int32.
 fn number_loads(g: &mut Graph) {
     let mut numbers = vec![false; g.nodes.len()];
+    let mut ints = vec![false; g.nodes.len()];
     let mut others = vec![false; g.nodes.len()];
     for n in g.order() {
         for &v in g.node(n).ins.iter() {
             match g.node(n).op {
                 Op::CheckNumber => numbers[v.index()] = true,
+                Op::CheckInt32 => ints[v.index()] = true,
                 Op::TruncateInt32 => {}
                 _ => others[v.index()] = true,
             }
         }
     }
-    let loads: Vec<NodeId> = g
-        .order()
-        .filter(|n| matches!(g.node(*n).op, Op::LoadElement { .. }))
-        .filter(|n| numbers[n.index()] && !others[n.index()])
-        .collect();
-    for n in loads {
-        g.node_mut(n).repr = Repr::Float64;
+    for n in g.order().collect::<Vec<NodeId>>() {
+        let Op::LoadElement { stores, .. } = g.node(n).op else {
+            continue;
+        };
+        let form = match (numbers[n.index()], ints[n.index()], others[n.index()]) {
+            (true, false, false) => Repr::Float64,
+            (false, true, false) if stores == Stores::Values => Repr::Int32,
+            _ => continue,
+        };
+        g.node_mut(n).repr = form;
+        let ty = g.ty_of(n);
+        g.node_mut(n).ty = ty;
     }
 }

@@ -7,7 +7,8 @@
 //! | C1 | The questions are those of the cases of this file (`load_case`, `store_pre`, `store_case_after`, `global_case`): a yes here is a case there, with the same place |
 //! | C2 | A field may take more values than the row says, never fewer |
 //! | C3 | A field with no second store yet has no store case, so its row is no claim yet |
-//! | C4 | A chain counts only with a validity cell that is there and valid. T0 makes the cell when it records its case. A load at a chain with no cell yet is true and has no cell: a site that did not run yet says nothing against the shape |
+//! | C4 | A chain counts only with a validity cell that is there and valid. T0 makes the cell when it records its case. A site at a chain with no cell yet is true and has no cell: a site that did not run yet says nothing against the shape |
+//! | C6 | The same for a store that adds a field: with no next shape yet it is true and names none |
 //! | C5 | Nothing here allocates, runs JS or changes a cell |
 
 use std::collections::BTreeMap;
@@ -22,7 +23,7 @@ use crate::atoms::Atom;
 use crate::feedback;
 use crate::frame::UNDEFINED;
 use crate::kinds as kind;
-use crate::object::{attr, cell, rd};
+use crate::object::{self, attr, cell, rd};
 use crate::runtime::{Root, Runtime};
 use crate::shape::{self, rep};
 use crate::unit::FunctionInfo;
@@ -88,9 +89,10 @@ pub(crate) fn own(rt: &Runtime, s: u64, name: u64, site: Site, place: i32) -> bo
 pub(crate) struct Chained {
     /// The prototype that it starts at. It says which chain this is when there is no cell.
     pub(crate) first: u64,
-    /// The validity cell, and the holder; the holder of a missing property is `0`. `None`: the chain has no cell
-    /// (rule C4).
-    pub(crate) valid: Option<(u64, u64)>,
+    /// The holder; `0` for a missing property.
+    pub(crate) holder: u64,
+    /// The validity cell. `None`: the chain has none (rule C4).
+    pub(crate) valid: Option<u64>,
 }
 
 /// The valid cell of the chain that starts at `p` (rule C4).
@@ -102,7 +104,8 @@ fn valid_chain(rt: &Runtime, p: u64) -> Option<u64> {
 fn chained(rt: &Runtime, p: u64, holder: u64) -> Chained {
     Chained {
         first: p,
-        valid: valid_chain(rt, p).map(|c| (c, holder)),
+        holder,
+        valid: valid_chain(rt, p),
     }
 }
 
@@ -130,6 +133,12 @@ pub(crate) fn of_string(rt: &Runtime, name: u64, place: i32) -> Option<Chained> 
     }
 }
 
+/// What `holder` has in its own data field `name`.
+pub(crate) fn value_in(holder: u64, name: u64) -> Option<u64> {
+    let (v, a) = object::own_get(holder, name)?;
+    (a & attr::ACCESSOR == 0).then_some(v)
+}
+
 /// No object on the chain of the shape `s` has `name`.
 pub(crate) fn missing(rt: &Runtime, s: u64, name: u64) -> Option<Chained> {
     if !plain_shape(rt, s, name) || shape::lookup(rt, s, name).is_some() {
@@ -139,15 +148,15 @@ pub(crate) fn missing(rt: &Runtime, s: u64, name: u64) -> Option<Chained> {
     matches!(walk(rt, p, name), Chain::Missing).then(|| chained(rt, p, 0))
 }
 
-/// `site` adds `name` at `place` to an ordinary object of the shape `s`: the next shape, and the chain if the site
-/// asks it, which has a valid cell then.
+/// `site` adds `name` at `place` to an ordinary object of the shape `s`: the next shape (rule C6), and the chain if
+/// the site asks it.
 pub(crate) fn add(
     rt: &Runtime,
     s: u64,
     name: u64,
     site: Site,
     place: i32,
-) -> Option<(u64, Option<Chained>)> {
+) -> Option<(Option<u64>, Option<Chained>)> {
     let known = plain_shape(rt, s, name)
         && shape::object_kind(s) == kind::OBJECT.get()
         && shape::flags(s) & shape::flag::UNIQUE == 0
@@ -161,16 +170,16 @@ pub(crate) fn add(
         if !adds_past(walk(rt, p, name)) {
             return None;
         }
-        let chain = chained(rt, p, 0);
-        chain.valid?;
-        Some(chain)
+        Some(chained(rt, p, 0))
     } else {
         None
     };
     let n = shape::count(s);
-    let to = shape::child_of(s, name, attr::DEFAULT)?;
-    let d = shape::details_at(to, n);
-    let good = usize::from(d.field()) == n && takes(place, field_location(to, n), d.rep());
+    let to = shape::child_of(s, name, attr::DEFAULT);
+    let good = to.is_none_or(|to| {
+        let d = shape::details_at(to, n);
+        usize::from(d.field()) == n && takes(place, field_location(to, n), d.rep())
+    });
     good.then_some((to, chain))
 }
 

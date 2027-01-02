@@ -1,4 +1,4 @@
 # ep9 FactSnapshot schema history: <FACT_SCHEMA_VERSION> <SHA-256 of the format part of schema.txt (schema_format_text; from version 2 it leaves out the open-list names) + \n + the sample snapshot bytes (facts-v0.hex)>
 1 8b1e5411249805200f5c72a63d69505c1dd84f74792f9f6274a91a594a4de372
 2 dca957d4d28c5c67406b4ab078e205b671316058ebbfb641430c68e0bbeb80e9
-3 574be481e4dd614fb64d07319ed9ec70e4b67a03d1207d1a48c4161e7d60d53a
+3 5f2e6d33b8262b13b40a63027e06544c18234132296ae51c0bc5ad06aae01708

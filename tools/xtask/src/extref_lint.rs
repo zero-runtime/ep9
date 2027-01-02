@@ -245,6 +245,15 @@ const CELL_OFFSET_INIT: (&str, &str, [&str; 2], &str) = (
 /// The struct of the second feed.
 const OPT_FEED_STRUCT: &str = "FrameFacts";
 
+/// The fields of the second feed that hold the offset of a native-word field of a cell ([`FIELDS`]): the struct,
+/// its field, and the `ep9_vm::layout` export that is its whole value (`as u32` may follow). Nothing reads a word
+/// here: the emitted code loads it and decodes it with the offset of [`FEED_FIELD`]
+/// (`lower/seams.rs`, `Seams::native_at`).
+pub(crate) const OPT_WORDS: &[(&str, &str, &str)] = &[
+    ("ViewFacts", "data", "VIEW_DATA"),
+    ("GetterFacts", "info", "FUNCTION_INFO"),
+];
+
 /// The [`NATIVE_FEED`] form: the struct of the literal, its field, and the last two segments
 /// of the path that is the field's whole value: the `ep9_vm::layout` export by its own name,
 /// after [`FEED_CRATE`] or through the file's `use ep9_vm::layout;` (the two forms of the
@@ -388,6 +397,12 @@ const WHY_FIELD_DEF: &str = "feed field definition";
 const WHY_READ: &str = "untag_native argument";
 const WHY_OPT: &str = "feed field of the optimizer";
 const WHY_CELL: &str = "cell offset for optimized code";
+/// The list of the layout numbers that go into the key of a unit, by file and const: a hash of the offsets, no
+/// word is read.
+const UNIT_KEY: (&str, &str) = ("crates/ep9_unit/src/codegen.rs", "LAYOUT");
+
+const WHY_KEY: &str = "the key of a unit";
+const WHY_WORD: &str = "offset of a native word in the feed of the optimizer";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Finding {
@@ -614,6 +629,10 @@ struct Regions {
     /// ([`feed_path`]): (value, field name, form). [`Regions::settle_feeds`] moves
     /// those whose path names the export to `feeds` and `feed_fields`.
     feed_inits: Vec<(Range, Range, FeedPath)>,
+    /// The values of the field inits that have an [`OPT_WORDS`] form, in any function.
+    opt_words: Vec<(Range, ())>,
+    /// The const items with the name of [`UNIT_KEY`].
+    keys: Vec<(Range, ())>,
     /// The names `layout` and [`FEED_CRATE`] bound in the type namespace outside test code,
     /// anywhere in the file: by a `use`, `mod`, `extern crate`, struct, enum, union, trait or
     /// type alias, or as a generic type parameter ([`is_feed_binder`]).
@@ -775,6 +794,9 @@ impl<'ast> Visit<'ast> for Regions {
             }
             syn::Item::Const(_) | syn::Item::Static(_) => {
                 self.stmts.push((range_of(i.span()), ()));
+                if matches!(i, syn::Item::Const(c) if name_of(&c.ident) == UNIT_KEY.1) {
+                    self.keys.push((range_of(i.span()), ()));
+                }
             }
             syn::Item::Mod(m) => {
                 if m.content.is_none() {
@@ -832,6 +854,11 @@ impl<'ast> Visit<'ast> for Regions {
             let inits = s.fields.iter().filter(|f| is_cell_offset(f));
             self.cell_offsets
                 .extend(inits.map(|f| (range_of(f.expr.span()), ())));
+        }
+        if let Some(ty) = s.path.segments.last().map(|g| name_of(&g.ident)) {
+            let words = s.fields.iter().filter(|f| is_opt_word(&ty, f));
+            self.opt_words
+                .extend(words.map(|f| (range_of(f.expr.span()), ())));
         }
         visit::visit_expr_struct(self, s);
     }
@@ -1063,6 +1090,26 @@ fn is_cell_offset(f: &syn::FieldValue) -> bool {
     } else {
         false
     }
+}
+
+/// True if the field init `f` of the struct `ty` has an [`OPT_WORDS`] form.
+fn is_opt_word(ty: &str, f: &syn::FieldValue) -> bool {
+    let syn::Member::Named(member) = &f.member else {
+        return false;
+    };
+    let value = match &f.expr {
+        syn::Expr::Cast(c) => &*c.expr,
+        other => other,
+    };
+    let syn::Expr::Path(p) = value else {
+        return false;
+    };
+    let names: Vec<String> = p.path.segments.iter().map(|s| name_of(&s.ident)).collect();
+    let [module, export] = names.as_slice() else {
+        return false;
+    };
+    let word = (ty, &*name_of(member), &**export);
+    f.colon_token.is_some() && p.qself.is_none() && module == "layout" && OPT_WORDS.contains(&word)
 }
 
 /// True for the item `use ep9_vm::layout;` (or `use ::ep9_vm::layout;`) outside test code: the
@@ -1452,6 +1499,17 @@ pub(crate) fn lint_source(rel: &str, src: &str, report: &mut Report) -> Result<(
                     && innermost(&rg.cell_offsets, at).is_some()
                 {
                     allowed(WHY_CELL, item, report);
+                    continue;
+                }
+                if rel == UNIT_KEY.0 && innermost(&rg.keys, at).is_some() {
+                    allowed(WHY_KEY, item, report);
+                    continue;
+                }
+                let feed_fn = item
+                    .as_ref()
+                    .is_some_and(|it| NATIVE_FEED.contains(&(rel, it.as_str())));
+                if feed_fn && innermost(&rg.opt_words, at).is_some() {
+                    allowed(WHY_WORD, item, report);
                     continue;
                 }
                 let ok = innermost(&rg.stmts, at)
@@ -2201,6 +2259,37 @@ pub(crate) fn layout() -> ObjectFacts {
             super::CELL_OFFSET,
             [("crates/ep9_tier/src/t2_facts.rs", "layout")]
         );
+    }
+
+    /// The offset of a native-word field passes only as the whole value of its field in the second feed.
+    #[test]
+    fn the_word_offsets_of_the_optimizer() {
+        let text = |body: &str| format!("use ep9_vm::layout;\nfn layout() {{\n    {body};\n}}\n");
+        let feed = "crates/ep9_tier/src/t2_facts.rs";
+        for (rel, body, good) in [
+            (feed, "ViewFacts { data: layout::VIEW_DATA }", true),
+            (
+                feed,
+                "GetterFacts { info: layout::FUNCTION_INFO as u32 }",
+                true,
+            ),
+            (feed, "ViewFacts { length: layout::VIEW_DATA }", false),
+            (feed, "ViewFacts { data: rd(c, layout::VIEW_DATA) }", false),
+            (feed, "GetterFacts { info: layout::FEEDBACK_INFO }", false),
+            (feed, "let w = rd(c, layout::VIEW_DATA)", false),
+            (VM, "ViewFacts { data: layout::VIEW_DATA }", false),
+        ] {
+            let (f, _) = lint(rel, &text(body));
+            let want: &[(usize, &str)] = if good { &[] } else { &[(3, "field")] };
+            assert_eq!(f, want, "{rel}: {body}");
+        }
+        // The key of a unit, and another list in that file.
+        let list = "const LAYOUT: &[u64] = &[layout::VIEW_DATA as u64];\nconst OTHER: u64 = layout::VIEW_DATA as u64;\n";
+        assert_eq!(
+            lint("crates/ep9_unit/src/codegen.rs", list).0,
+            [(2, "field")]
+        );
+        assert_eq!(lint(VM, list).0, [(1, "field"), (2, "field")]);
     }
 
     /// A feed entry of a scanned file that no field init uses is a finding (`allow`).

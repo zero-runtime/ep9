@@ -93,6 +93,8 @@ struct Shape {
     claim: Option<Range>,
     add: Int32Op,
     inside: bool,
+    /// There is an element op.
+    load: bool,
 }
 
 const GOOD: Shape = Shape {
@@ -105,6 +107,7 @@ const GOOD: Shape = Shape {
     claim: Some(Range::LENGTH),
     add: Int32Op::AddIn,
     inside: true,
+    load: true,
 };
 
 fn count(s: Shape) -> Graph {
@@ -159,8 +162,11 @@ fn count(s: Shape) -> Graph {
     let load = Op::LoadElement {
         stores: Stores::Values,
         inside: s.inside,
+        kinds: ElementsKindSet::EMPTY,
     };
-    m.guard(load, &[array, i], f);
+    if s.load {
+        m.guard(load, &[array, i], f);
+    }
     if s.call == Some(false) {
         call(&mut m, 16, i);
     }
@@ -282,14 +288,15 @@ fn v12_an_operation_with_no_check() {
         })),
         []
     );
+    // Below an element op its index is below 2^31 - 1 (rule R8 of the ranges).
     for cond in [Cond::Le, Cond::Ge, Cond::Gt, Cond::Ne] {
-        assert_eq!(
-            rules(&count(Shape { cond, ..free })),
-            [Rule::Inside],
-            "{cond:?}"
-        );
+        for (load, want) in [(false, &[Rule::Inside][..]), (true, &[])] {
+            let shape = Shape { cond, load, ..free };
+            assert_eq!(rules(&count(shape)), want, "{cond:?} {load}");
+        }
     }
     assert_eq!(rules(&count(Shape { step: 2, ..free })), [Rule::Inside]);
+    assert_eq!(rules(&count(Shape { step: -2, ..free })), []);
 
     // `v = (x & left) op (y & right)` for these masks, and `v then right`; `None`: `v` is the result.
     let two = |op: Int32Op, left: i32, right: i32, then: Option<Int32Op>| {
@@ -362,6 +369,67 @@ fn v12_an_operation_with_no_check() {
     for then in [O::Sub, O::Mul, O::Div, O::Mod, O::Min, O::Max] {
         assert_eq!(two(O::MulWide, small, 3, Some(then)), inside, "{then:?}");
     }
+}
+
+/// V16: `v = (x & left) op (y & right)` with the low bits only, and what reads `v`.
+#[test]
+fn v16_an_operation_with_the_low_bits_only() {
+    use Int32Op as O;
+    let make = |op: O, left: i32, right: i32, then: O, named: bool| {
+        let mut m = Make::new(2, 1);
+        let (p, q) = (m.op(Op::Param(a(0)), &[]), m.op(Op::Param(a(1)), &[]));
+        let f = m.state(None, &[(a(0), p), (a(1), q)]);
+        let (x, y) = (
+            m.guard(Op::CheckInt32, &[p], f),
+            m.guard(Op::CheckInt32, &[q], f),
+        );
+        let (l, k) = (
+            m.op(Op::ConstInt32(left), &[]),
+            m.op(Op::ConstInt32(right), &[]),
+        );
+        let x = m.op(Op::Int32(O::And), &[x, l]);
+        let y = m.op(Op::Int32(O::And), &[y, k]);
+        let v = m.op(Op::Int32(op), &[x, y]);
+        let f = match named {
+            true => m.state(None, &[(a(0), p), (a(1), q), (r(0), v)]),
+            false => f,
+        };
+        let w = match Op::Int32(then) {
+            op if op.is_guard() => m.guard(op, &[v, k], f),
+            op => m.op(op, &[v, k]),
+        };
+        let z = m.guard(Op::CheckInt32, &[q], f);
+        let w = m.op(Op::Int32(O::And), &[w, z]);
+        let w = m.op(Op::BoxInt32, &[w]);
+        m.op(Op::Return, &[w]);
+        m.g.settle();
+        rules(&m.g)
+    };
+    let low = [Rule::Low];
+    for op in [O::AddLow, O::SubLow, O::MulLow] {
+        // A product of 2^31 and 2^22 is exact.
+        for then in [
+            O::And,
+            O::Or,
+            O::Xor,
+            O::Shl,
+            O::Sar,
+            O::Shr,
+            O::Imul,
+            O::AddLow,
+        ] {
+            assert_eq!(make(op, -1, 0x3f_ffff, then, false), [], "{op:?} {then:?}");
+        }
+        for then in [O::Add, O::Sub, O::Mul, O::Div, O::Mod, O::Min, O::Max] {
+            assert_eq!(make(op, -1, 0x3f_ffff, then, false), low, "{op:?} {then:?}");
+        }
+        assert_eq!(make(op, -1, 0x3f_ffff, O::And, true), low, "{op:?}");
+    }
+    assert_eq!(make(O::MulLow, -1, 0x7f_ffff, O::And, false), low);
+    assert_eq!(make(O::AddLow, -1, -1, O::And, false), []);
+    // The next product of a product: 2^31 * 2^16 * 2^16.
+    assert_eq!(make(O::MulLow, -1, 0xffff, O::MulLow, false), low);
+    assert_eq!(make(O::MulLow, 0xffff, 0xffff, O::MulLow, false), []);
 }
 
 #[test]

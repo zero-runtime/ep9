@@ -302,3 +302,70 @@ pub fn fmax(fd: Fp, fnn: Fp, fm: Fp) -> Word {
 pub fn clz_w(rd: Gp, rn: Gp) -> Word {
     Ok(0x5ac0_1000 | g(rn)? << 5 | g(rd)?)
 }
+
+/// A load or a store of one element of a typed array: `<op> <rt>, [xn, wm, uxtw #n]` with the size of the
+/// element as the scale.
+fn item(op: u32, rt: u32, rn: Gp, rm: Gp) -> Word {
+    Ok(op | g(rm)? << 16 | base(rn)? << 5 | rt)
+}
+
+/// `ldrb wt, [xn, wm, uxtw]`: the rest gets 0.
+pub fn ldrb_uxtw(rt: Gp, rn: Gp, rm: Gp) -> Word {
+    item(0x3860_4800, g(rt)?, rn, rm)
+}
+
+/// `ldrsb wt, [xn, wm, uxtw]`.
+pub fn ldrsb_uxtw(rt: Gp, rn: Gp, rm: Gp) -> Word {
+    item(0x38e0_4800, g(rt)?, rn, rm)
+}
+
+/// `ldrh wt, [xn, wm, uxtw #1]`: the rest gets 0.
+pub fn ldrh_uxtw(rt: Gp, rn: Gp, rm: Gp) -> Word {
+    item(0x7860_5800, g(rt)?, rn, rm)
+}
+
+/// `ldrsh wt, [xn, wm, uxtw #1]`.
+pub fn ldrsh_uxtw(rt: Gp, rn: Gp, rm: Gp) -> Word {
+    item(0x78e0_5800, g(rt)?, rn, rm)
+}
+
+/// `ldr wt, [xn, wm, uxtw #2]`: the high half gets 0.
+pub fn ldr_w_uxtw(rt: Gp, rn: Gp, rm: Gp) -> Word {
+    item(0xb860_5800, g(rt)?, rn, rm)
+}
+
+/// `ldr st, [xn, wm, uxtw #2]`.
+pub fn ldr_s_uxtw(ft: Fp, rn: Gp, rm: Gp) -> Word {
+    item(0xbc60_5800, f(ft)?, rn, rm)
+}
+
+/// `strb wt, [xn, wm, uxtw]`.
+pub fn strb_uxtw(rt: Gp, rn: Gp, rm: Gp) -> Word {
+    item(0x3820_4800, g(rt)?, rn, rm)
+}
+
+/// `strh wt, [xn, wm, uxtw #1]`.
+pub fn strh_uxtw(rt: Gp, rn: Gp, rm: Gp) -> Word {
+    item(0x7820_5800, g(rt)?, rn, rm)
+}
+
+/// `str wt, [xn, wm, uxtw #2]`.
+pub fn str_w_uxtw(rt: Gp, rn: Gp, rm: Gp) -> Word {
+    item(0xb820_5800, g(rt)?, rn, rm)
+}
+
+/// `str st, [xn, wm, uxtw #2]`.
+pub fn str_s_uxtw(ft: Fp, rn: Gp, rm: Gp) -> Word {
+    item(0xbc20_5800, f(ft)?, rn, rm)
+}
+
+/// `fcvtns wd, dn`: the nearest integer, a half to the even one; the nearest end for a value outside int32; 0
+/// for a NaN.
+pub fn fcvtns_w(rd: Gp, fnn: Fp) -> Word {
+    Ok(0x1e60_0000 | f(fnn)? << 5 | g(rd)?)
+}
+
+/// `ucvtf dd, wn`.
+pub fn ucvtf_dw(fd: Fp, rn: Gp) -> Word {
+    Ok(0x1e63_0000 | g(rn)? << 5 | f(fd)?)
+}

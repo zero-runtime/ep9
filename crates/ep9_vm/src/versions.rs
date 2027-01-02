@@ -95,7 +95,9 @@ pub const OBJECT_LAYOUT_VERSION: u32 = 9;
 /// bits 10-25 of a keyed slot's value half, one bit per elements kind value 0-15
 /// (`elements::KINDS_SET_MASK` no longer depends on the kinds built), so a new kind value moves
 /// no IC_LAYOUT; bit 26 is the LoadKeyed "ran" bit (`profile::keyed::RAN`; MODES-D15, D17,
-/// D18; declared, no writer yet); bits 27-30 are reserved; bits 0-9 keep their meaning. New
+/// D18; declared, no writer yet); bits 27-31 were reserved and have the
+/// element type of a typed array since FACT_SCHEMA 3 (`profile::keyed::view_code`: no text of a unit reads them);
+/// bits 0-9 keep their meaning. New
 /// IC_HANDLER handler kinds 9 GETTER, 10 SETTER and 11 PROTO_DICT_LOAD (`ic::hk`; declared,
 /// M6-P1 ACCIC fills them). No slot kind changes (the bytecode ABI 5 stays).
 pub const IC_LAYOUT_VERSION: u32 = 4;

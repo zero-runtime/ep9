@@ -1368,6 +1368,38 @@ impl FunctionRef<'_> {
             && (0..POLY_CASES).all(|i| one(crate::object::rd(crate::object::cell(h), handler(i))))
     }
 
+    /// True for a site that the code of T2 runs inline and T1 text does not: a keyed load or store whose keys
+    /// were indexes and whose receivers were typed arrays of 1 element type with a plain form, or a named load
+    /// whose one case is the `length` of typed arrays.
+    pub fn view_site(self, insn: &ep9_bytecode::Instruction<'_>) -> bool {
+        use crate::ic::{self, hk};
+        use crate::profile::keyed;
+        use ep9_bytecode::FeedbackSlotKind as K;
+        match self.site(insn) {
+            Some((K::LoadKeyed | K::StoreKeyed, _, value))
+                if value >= crate::frame::int32_bits(0) =>
+            {
+                let bits = int32_of(value) as u32;
+                let views = keyed::view_set(bits);
+                bits & !keyed::VIEW_MANY == keyed::INDEX | keyed::OBJECT
+                    && !views.is_empty()
+                    && views != ep9_facts::ViewSet::MANY
+            }
+            Some((K::LoadNamed, _, h)) if crate::kinds::is_cell_bits(h) && !is_poly(h) => {
+                let c = crate::object::cell(h);
+                let getter = crate::object::rd_i32(c, ic::hc::KIND) == hk::GETTER;
+                let id = getter.then(|| ic::holder_pair(c)).flatten();
+                let id = id.map(crate::accessor::getter);
+                let id = id.filter(|&f| crate::object::is_function(f));
+                let id = id.map(|f| crate::object::function_info(f).function_id);
+                id == Some(
+                    crate::layout::FUNCTION_ID_BUILTIN | crate::layout::BUILTIN_TYPED_ARRAY_LENGTH,
+                )
+            }
+            _ => false,
+        }
+    }
+
     /// True for a [`SiteUse::Step`] site of a keyed load, store or define whose keys were symbols on
     /// objects that are no Array, in a function inside a class with a private name: the access to a
     /// private name, which a routine of T1 text finds in the stub cache. (The symbol of a public key

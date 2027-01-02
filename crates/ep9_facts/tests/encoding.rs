@@ -268,6 +268,7 @@ fn an_unknown_open_value_drops_only_its_field() {
                 keys: KeySet::INDEX,
                 hint: KeyedHint::ARRAY | KeyedHint::HOLE,
                 kinds: ElementsKindSet::of(ElementsKind::HoleyDouble),
+                views: ViewSet::EMPTY,
             }),
         )
         .unwrap();

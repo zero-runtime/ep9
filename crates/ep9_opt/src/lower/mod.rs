@@ -25,8 +25,10 @@
 //! | W7 | The code of a `CheckShape`, a `CheckArray` and the element ops follows the meaning in `ir::eval` and the layout facts. A bound test is one unsigned compare ([`Mach::br_index`]) |
 //! | W8 | The stores of one safepoint are parallel, like moves (rule K7): a store must not write a slot that a later one still reads as a [`Loc::Home`]. [`moves::order`] orders them, and breaks a cycle (two locals that change places) with one more native slot. An exit record has no order: its reader reads every value before it writes one |
 //! | W9 | The accumulator of a slow arm is read below the stores of rule W1. If its only place is the slot of a register that gets another value there, it goes to a native slot first |
+//! | W10 | A jump back to a loop header that only tests is the code of the test once more: each value of the header is in the same place there. So a round has one jump that is taken |
 
 mod call;
+mod clean;
 pub mod deopt_meta;
 pub mod exit;
 mod memory;
@@ -34,6 +36,7 @@ pub mod moves;
 mod poison;
 mod prop;
 pub mod seams;
+mod view;
 
 use std::collections::BTreeSet;
 
@@ -41,7 +44,9 @@ use ep9_bytecode::Register;
 use ep9_masm::{Arch, Label};
 
 use crate::ir::eval::POISON;
-use crate::ir::{BlockId, Cond, FrameWord, Graph, NodeId, Op, Repr, Safepoint, Site, StepEntry};
+use crate::ir::{
+    BlockId, Cond, FrameWord, Graph, Int32Op, Mem, NodeId, Op, Repr, Safepoint, Site, StepEntry,
+};
 use crate::mach::a64::A64;
 use crate::mach::x64::X64;
 use crate::mach::{self, Bits, Fp, Gp, Mach, Machine, Place, RtArg, Src, Src64, This, machine};
@@ -115,6 +120,8 @@ struct Lower<'a, M> {
     exits: Vec<Option<Label>>,
     /// How often each value is read, by nodes and by states.
     reads: Vec<u32>,
+    /// The int32 nodes with a high half of 0 (`clean.rs`).
+    clean: Vec<bool>,
     /// Rule W5: the slots that each safepoint fills. Empty with no poison.
     free: Vec<Vec<Register>>,
     /// The slow arm of each store that has one, with the way back.
@@ -173,6 +180,10 @@ impl<'a, M: Mach> Lower<'a, M> {
             } else {
                 Vec::new()
             },
+            clean: match req.arch {
+                Arch::X64 => clean::clean(g),
+                Arch::A64 => vec![false; g.nodes.len()],
+            },
             slow: vec![None; g.nodes.len()],
             cold: Vec::new(),
             old_acc: Place::Spill(alloc.spills + cycles),
@@ -181,7 +192,7 @@ impl<'a, M: Mach> Lower<'a, M> {
             used: BTreeSet::new(),
         };
         this.m.bind(text)?;
-        let shapes = |n| matches!(g.node(n).op, Op::CheckShape { .. });
+        let shapes = |n| matches!(g.node(n).op, Op::CheckShape { .. } | Op::CheckGetter { .. });
         // The text of a construct reads its slot.
         let data = g.order().any(shapes)
             || g.sites.iter().any(|s| s.1.new.is_some())
@@ -445,10 +456,32 @@ impl<'a, M: Mach> Lower<'a, M> {
 
     fn block(&mut self, b: BlockId) -> Result<(), Refusal> {
         let g = self.g;
-        let block = g.block(b);
         self.m.bind(self.blocks[b.index()])?;
         self.moves(&self.alloc.at_start[b.index()])?;
         let next = Some(BlockId::at(b.index() + 1)).filter(|n| n.index() < g.blocks.len());
+        self.nodes(b, next)
+    }
+
+    /// Rule W10: the block `b`, a loop header, has at most 3 nodes above its `Branch`, and none of them leaves,
+    /// writes or is a safepoint.
+    fn is_short(&self, b: BlockId) -> bool {
+        let g = self.g;
+        let nodes = &g.block(b).nodes;
+        let mut rest = nodes
+            .iter()
+            .filter(|&&n| g.node(n).op != Op::Phi && !g.const_node(n));
+        let branch = rest.next_back().map(|&n| g.node(n).op) == Some(Op::Branch);
+        let ops: Vec<Op> = rest.map(|&n| g.node(n).op).collect();
+        let plain = |op: &Op| {
+            !op.is_guard() && op.safepoint() == Safepoint::None && op.writes() == Mem::NONE
+        };
+        branch && ops.len() <= 3 && ops.iter().all(plain)
+    }
+
+    /// The nodes of the block `b`, before the block `next`.
+    fn nodes(&mut self, b: BlockId, next: Option<BlockId>) -> Result<(), Refusal> {
+        let g = self.g;
+        let block = g.block(b);
         let mut fused = None;
         for (i, &n) in block.nodes.iter().enumerate() {
             let node = g.node(n);
@@ -463,7 +496,11 @@ impl<'a, M: Mach> Lower<'a, M> {
             match node.op {
                 Op::Jump => {
                     self.moves(&self.alloc.at_end[b.index()])?;
-                    self.goto(block.succs[0], next)?;
+                    let to = block.succs[0];
+                    match to <= b && self.is_short(to) {
+                        true => self.nodes(to, next)?,
+                        false => self.goto(to, next)?,
+                    }
                 }
                 Op::Branch => self.branch(n, fused, block.succs[0], block.succs[1], next)?,
                 Op::StepBranch { entry } => {
@@ -709,7 +746,15 @@ impl<'a, M: Mach> Lower<'a, M> {
                     Some(self.exit(n)?)
                 };
                 let (dst, a, b) = (self.out(n)?, self.gp(n, 0)?, self.src(n, 1)?);
-                self.m.int32(o, dst, a, b, exit)?;
+                match (o, b, exit) {
+                    (Int32Op::Mul | Int32Op::MulZero, Src::Reg(b), Some(exit)) => {
+                        let back = self.m.new_label();
+                        let zero = self.arm(Arm::Zero { a, b, exit, back });
+                        let wide = (o == Int32Op::Mul).then_some(exit);
+                        self.m.mul_zero(dst, a, b, wide, (zero, back))?;
+                    }
+                    _ => self.m.int32(o, dst, a, b, exit)?,
+                }
             }
             Op::Clz32 => {
                 let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
@@ -811,9 +856,11 @@ impl<'a, M: Mach> Lower<'a, M> {
                 let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
                 self.m.load32(dst, near(a, self.l.array.length)?)?;
             }
-            Op::DoubleElements => self.double_elements(n)?,
+            Op::Elements { kinds } => self.elements(n, kinds)?,
             Op::LoadElement { .. } => self.load_element(n)?,
             Op::StoreElement { .. } => self.store_element(n)?,
+            Op::CheckGrows => self.check_grows(n)?,
+            Op::GrowElement { stores } => self.grow_element(n, stores)?,
             Op::LoadContextSlot { depth, index } => self.context_slot(n, depth, index)?,
             Op::StoreContextSlot {
                 depth,
@@ -825,6 +872,35 @@ impl<'a, M: Mach> Lower<'a, M> {
                 let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
                 self.m.load32(dst, near(a, self.l.object.string_length)?)?;
             }
+            // typed arrays (build/view.rs)
+            Op::CheckView(ty) => self.check_view(n, ty)?,
+            Op::CheckGetter { .. } => self.check_getter(n)?,
+            Op::CheckIndex => {
+                let (dst, i, length, exit) =
+                    (self.out(n)?, self.gp(n, 0)?, self.gp(n, 1)?, self.exit(n)?);
+                self.m.br_index(i, length, exit)?;
+                self.m.mov(dst, i)?;
+            }
+            Op::CheckUint32 => {
+                let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+                self.m.br_int32(Cond::Lt, a, Src::Imm(0), exit)?;
+                self.m.mov(dst, a)?;
+            }
+            Op::Uint32ToFloat64 => {
+                let (dst, a) = (self.fout(n)?, self.gp(n, 0)?);
+                self.m.uint32_to_f64(dst, a)?;
+            }
+            Op::ClampToUint8 => {
+                let (dst, a) = (self.out(n)?, self.fp(n, 0)?);
+                self.m.clamp_to_uint8(dst, a)?;
+            }
+            Op::ViewLength => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.load32(dst, near(a, self.l.view.length)?)?;
+            }
+            Op::ViewData => self.view_data(n)?,
+            Op::LoadView { ty, .. } => self.load_view(n, ty)?,
+            Op::StoreView { ty, .. } => self.store_view(n, ty)?,
             Op::LoadCases(list) => self.load_cases(n, list)?,
             Op::StoreField { at, barrier } => self.store_field(n, at, barrier)?,
             Op::StoreCases { cases, barrier } => self.store_cases(n, cases, barrier)?,
@@ -892,6 +968,22 @@ impl<'a, M: Mach> Lower<'a, M> {
                 self.m.budget_dec(self.l.cx.budget, label)?;
                 self.m.bind(back)?;
                 self.cold.push(Cold::Poll { label, n, back });
+            }
+            // the budget in a register (pass/poll.rs)
+            Op::BudgetLoad => {
+                let dst = self.out(n)?;
+                self.m.load64(dst, Place::Cx(self.l.cx.budget))?;
+            }
+            Op::BudgetPoll { .. } => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                let (label, back) = (self.m.new_label(), self.m.new_label());
+                self.m.count_down(dst, a, label)?;
+                self.m.bind(back)?;
+                self.cold.push(Cold::Poll { label, n, back });
+            }
+            Op::BudgetStore => {
+                let a = self.gp(n, 0)?;
+                self.m.store64(a, Place::Cx(self.l.cx.budget))?;
             }
 
             Op::Return => self.seams.out(&mut self.m, Way::Return)?,
@@ -1016,9 +1108,15 @@ impl<'a, M: Mach> Lower<'a, M> {
             Cold::Poll { label, n, back } => {
                 self.m.bind(label)?;
                 let node = self.g.node(n);
-                let Op::Poll { slot } = node.op else {
-                    return Err(Refusal::Emit);
+                let (slot, held) = match node.op {
+                    Op::Poll { slot } => (slot, None),
+                    Op::BudgetPoll { slot } => (slot, Some(self.out(n)?)),
+                    _ => return Err(Refusal::Emit),
                 };
+                let budget = Place::Cx(self.l.cx.budget);
+                if let Some(held) = held {
+                    self.m.store64(held, budget)?;
+                }
                 self.moves(&self.alloc(n).saves)?;
                 self.sync(n)?;
                 let arg = RtArg::Imm(u64::from(slot) | self.l.runtime.poll_bit);
@@ -1033,6 +1131,9 @@ impl<'a, M: Mach> Lower<'a, M> {
                 });
                 self.leave_frames(n)?;
                 self.restore(n)?;
+                if let Some(held) = held {
+                    self.m.load64(held, budget)?;
+                }
                 Ok(self.m.jmp(back)?)
             }
             Cold::Site {

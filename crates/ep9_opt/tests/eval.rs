@@ -341,6 +341,7 @@ struct World {
     items: Vec<u64>,
     kind: Option<ElementsKind>,
     frozen: bool,
+    short: bool,
     seen: Vec<Slots>,
     steps: u32,
 }
@@ -357,6 +358,10 @@ impl Host for World {
 
     fn length(&mut self, _: u64) -> Option<i32> {
         Some(self.items.len() as i32)
+    }
+
+    fn elements(&mut self, _: u64, _: ElementsKindSet) -> Option<bool> {
+        Some(!self.short)
     }
 
     fn element(&mut self, _: u64, i: i32) -> Option<Option<u64>> {
@@ -407,11 +412,18 @@ fn element_graph(repr: Repr, stores: Stores, kinds: ElementsKindSet) -> Graph {
     let writable = true;
     let arr = m.guard(Op::CheckArray { kinds, writable }, &[p[0]], f);
     let i = m.guard(Op::CheckInt32, &[p[1]], f);
-    let cell = m.op(Op::DoubleElements, &[arr]);
+    let cell = m.guard(
+        Op::Elements {
+            kinds: Stores::Doubles.kinds(),
+        },
+        &[arr],
+        f,
+    );
     let old = m.guard(
         Op::LoadElement {
             stores,
             inside: false,
+            kinds: ElementsKindSet::EMPTY,
         },
         &[arr, i, cell],
         f,
@@ -423,6 +435,7 @@ fn element_graph(repr: Repr, stores: Stores, kinds: ElementsKindSet) -> Graph {
         Op::StoreElement {
             stores,
             inside: false,
+            kinds: ElementsKindSet::EMPTY,
         },
         &[arr, i, p[2], cell],
         f,
@@ -457,12 +470,19 @@ fn elements() {
             "{end:?}"
         );
     };
-    leaves(ARRAY, V.int32(3), 2);
-    leaves(ARRAY, V.int32(-1), 2);
-    leaves(ARRAY, V.int32(1), 2);
+    leaves(ARRAY, V.int32(3), 3);
+    leaves(ARRAY, V.int32(-1), 3);
+    leaves(ARRAY, V.int32(1), 3);
     leaves(V.null, V.int32(0), 0);
     leaves(0x6000, V.int32(0), 0);
     leaves(ARRAY, V.number(0.5), 1);
+    // An elements cell with less room than the length, or of the other form.
+    let mut w = World {
+        short: true,
+        ..world()
+    };
+    let end = js(&g, &[ARRAY, V.int32(0), V.int32(9)], &mut w);
+    assert!(matches!(end, End::Exit { index: 2, .. }));
     // A frozen array, and a kind that the check does not take.
     let mut w = World {
         frozen: true,
@@ -486,7 +506,7 @@ fn elements() {
     // A double result leaves on an element that is no number.
     let g = element_graph(Repr::Float64, Stores::Values, kinds);
     let end = js(&g, &[ARRAY, V.int32(2), V.int32(1)], &mut world());
-    assert!(matches!(end, End::Exit { index: 2, .. }));
+    assert!(matches!(end, End::Exit { index: 3, .. }));
     let end = js(&g, &[ARRAY, V.int32(0), V.int32(1)], &mut world());
     assert_eq!(end, End::Return(V.int32(7)));
 }

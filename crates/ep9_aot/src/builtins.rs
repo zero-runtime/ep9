@@ -183,6 +183,10 @@ pub(crate) static BUILTINS: &[Builtin] = &[
     is(O::Global, "Int16Array", ANY).id(0x520b),
     is(O::Global, "Uint16Array", ANY).id(0x520c),
     is(O::Global, "Int8Array", ANY).id(0x5208),
+    is(O::Global, "Uint8ClampedArray", ANY).id(0x520a),
+    is(O::Global, "BigInt64Array", ANY).id(0x520f),
+    is(O::Global, "BigUint64Array", ANY).id(0x5210),
+    is(O::Global, "Float16Array", ANY).id(0x5211),
     is(O::Global, "Uint8Array", ANY).id(0x5209),
     is(O::Global, "Uint8ClampedArray", ANY).id(0x520a),
     is(O::Global, "RegExp", OBJECT).id(0x2000),
@@ -423,6 +427,8 @@ pub(crate) const NEXT_STRING: u16 = 0x0015;
 pub(crate) const NEXT_MAP: u16 = 0x1a0d;
 pub(crate) const NEXT_SET: u16 = 0x1a1f;
 pub(crate) const NEXT_GENERATOR: u16 = 0x0017;
+/// `get %TypedArray%.prototype.length`.
+pub(crate) const VIEW_LENGTH: u16 = 0x5207;
 
 /// The numbers that a built-in object has: the object, the name, the kind.
 pub(crate) const NUMBERS: &[(Owner, &str, u32)] = &[

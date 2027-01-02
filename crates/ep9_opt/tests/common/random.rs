@@ -265,7 +265,7 @@ struct Gen {
     open: Vec<NodeId>,
     /// The counter of a loop that ends at the length of the array.
     index: Option<NodeId>,
-    /// An array with its `DoubleElements`, while no node could change the array, and if it may be
+    /// An array with its `Elements`, while no node could change the array, and if it may be
     /// written.
     cells: Vec<(NodeId, NodeId, bool)>,
     /// The object below a check of its shape, while no node could change it, and the shape if it is one.
@@ -566,7 +566,17 @@ impl Gen {
             None => {
                 let (array, stores, writable) = self.array();
                 let cell = self.rng.chance(40).then(|| {
-                    let cell = self.m.op(Op::DoubleElements, &[array]);
+                    let all: Vec<ElementsKind> = stores.kinds().kinds().collect();
+                    let mut some = ElementsKindSet::of(self.rng.pick(&all));
+                    for &k in &all {
+                        if self.rng.chance(60) {
+                            some = some.union(ElementsKindSet::of(k));
+                        }
+                    }
+                    let op = Op::Elements { kinds: some };
+                    let cell = self.guard(op, &[array]);
+                    // No Value, so no other node may take it.
+                    self.open.pop();
                     self.cells.push((array, cell, writable));
                     cell
                 });
@@ -590,11 +600,22 @@ impl Gen {
         }
         let mut ins = vec![array, index];
         ins.extend(cell);
-        let inside = false;
-        let n = self.guard(Op::LoadElement { stores, inside }, &ins);
-        if self.rng.chance(50) {
-            self.m.g.node_mut(n).repr = Repr::Float64;
-        }
+        let load = Op::LoadElement {
+            stores,
+            inside: false,
+            kinds: ElementsKindSet::EMPTY,
+        };
+        let n = self.guard(load, &ins);
+        let form = match self.rng.below(4) {
+            0 | 1 => Repr::Float64,
+            2 if stores == Stores::Values => Repr::Int32,
+            _ => Repr::Tagged,
+        };
+        let ty = {
+            self.m.g.node_mut(n).repr = form;
+            self.m.g.ty_of(n)
+        };
+        self.m.g.node_mut(n).ty = ty;
         Some(n)
     }
 
@@ -614,10 +635,27 @@ impl Gen {
             }
         };
         let (value, from) = self.stored()?;
-        let mut ins = vec![array, index, value];
-        ins.extend(cell);
-        let inside = false;
-        self.guard(Op::StoreElement { stores, inside }, &ins);
+        if self.rng.chance(35) {
+            let array = self.guard(Op::CheckGrows, &[array]);
+            self.guard(Op::GrowElement { stores }, &[array, index, value]);
+        } else {
+            let mut ins = vec![array, index, value];
+            let takes = |c: &NodeId| match self.m.g.node(*c).op {
+                Op::Elements { kinds } => match Stores::of(kinds) {
+                    Some(Stores::Doubles) => true,
+                    Some(Stores::Values) => self.m.g.node(value).repr == Repr::Int32,
+                    _ => false,
+                },
+                _ => false,
+            };
+            ins.extend(cell.filter(takes));
+            let store = Op::StoreElement {
+                stores,
+                inside: false,
+                kinds: ElementsKindSet::EMPTY,
+            };
+            self.guard(store, &ins);
+        }
         let bc = self.m.bc;
         self.stores.insert(bc, [Operand::Slot(a(2)), i, from]);
         // The slow arm can give the array another cell.

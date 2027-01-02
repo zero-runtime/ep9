@@ -33,7 +33,7 @@
 //! | A function has a row for its optimized code, one for each loop of it, and one for its baseline code, and `select()` picks optimized code first. All have the kind `AotBaseline` in the slot and in the registry: the call paths enter both by the form byte, since the entry contract is one. The rows know which is which. No slot has the code of a loop | [`HotCode::take`], [`HotCode::loop_at`] |
 //! | No code comes into a slot while a debugger is connected; the functions wait for the end of the session | [`HotCode::install`], [`session_ended`] |
 //! | The deopt records of optimized code are in the side table of the isolate before the slot has the code | [`HotCode::make_live`] |
-//! | The shapes and the cells that optimized code counts on are links behind the slots of the vector. An exit looks for them (`unit_links.rs`). An exit that finds one is no wrong guess. All codes of a function, also those of its loops, read one list of links: it is at the row of the whole function | [`HotCode::exited`] |
+//! | The shapes and the cells that optimized code counts on are links behind the slots of the vector. An exit looks for them (`unit_links.rs`). An exit that finds one, or that is at a link which has no value yet, is no wrong guess, and counts as the one of the next row. All codes of a function, also those of its loops, read one list of links: it is at the row of the whole function | [`HotCode::exited`] |
 //! | An exit whose record names an inline cache that T0 has not filled yet is no wrong guess. It has a bound of its own, for a site that T0 never fills; each major collection starts that count again. The exits of the code of a loop count for its function | [`HotCode::exited`] |
 //! | A run with no unit pays one load per loaded unit and one test per vector | [`attach`], [`vector_made`] |
 
@@ -411,8 +411,9 @@ pub(crate) fn polls_soon(rt: &Runtime) -> bool {
     }
 }
 
-/// Optimized code of `fi` left by the check at the feedback slot `slot`, and its frame is right again. No GC
-/// point.
+/// Optimized code of `fi` left by the check at the feedback slot `slot`, and its frame is right again. GC point, as
+/// [`feedback::count_call`](crate::feedback::count_call): a small function that runs only as a part of the code of
+/// its caller has no vector yet, and with none T0 records nothing that a link can be found by.
 #[cold]
 #[inline(never)]
 pub(crate) fn exited(cx: &mut Cx, fi: &FunctionInfo, slot: Option<u32>, fp: *mut u64) {
@@ -420,6 +421,13 @@ pub(crate) fn exited(cx: &mut Cx, fi: &FunctionInfo, slot: Option<u32>, fp: *mut
     if let Some(lu) = fi.loaded_unit()
         && let Some(hot) = lu.native.get()
     {
+        if let Some(words) = hot.links(fi.function_id) {
+            for id in crate::unit_links::functions(words) {
+                if let Some(of) = lu.infos.get(id as usize).filter(|of| !of.code.is_null()) {
+                    crate::feedback::ensure(rt, cx.feedback_threshold, of);
+                }
+            }
+        }
         hot.exited(rt, lu, fi, slot, fp);
         rt.look_soon.set(LOOKS);
         cx.budget = cx.budget.min(1);
@@ -464,12 +472,14 @@ impl HotCode {
         fp: *mut u64,
     ) {
         let slots = &lu.unit.functions[fi.function_id as usize].feedback_slots;
-        let linked = self
+        let found = self
             .links(fi.function_id)
-            .is_some_and(|words| crate::unit_links::link(rt, lu, fi, words, slots.len(), slot, fp));
+            .map_or_else(Default::default, |words| {
+                crate::unit_links::link(rt, lu, fi, words, slots.len(), slot, fp)
+            });
         let mut all = self.exits.borrow_mut();
         let e = all.entry(fi.function_id).or_default();
-        if linked || slot.is_some_and(|s| not_filled(fi, s)) {
+        if found.changed || found.waits || slot.is_some_and(|s| not_filled(fi, s)) {
             e.unfilled = e.unfilled.saturating_add(1);
             let now = rt.heap.major_collections();
             if e.collection != now {

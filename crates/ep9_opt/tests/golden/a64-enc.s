@@ -60,3 +60,17 @@ fmin d0, d1, d2
 fmax d16, d23, d7
 clz w0, w1
 clz w15, w16
+ldrb w0, [x1, w2, uxtw]
+ldrsb w15, [x9, w3, uxtw]
+ldrh w0, [x1, w2, uxtw #1]
+ldrsh w15, [x9, w3, uxtw #1]
+ldr w0, [x1, w2, uxtw #2]
+ldr s1, [x15, w14, uxtw #2]
+strb w0, [x1, w2, uxtw]
+strh w15, [x9, w3, uxtw #1]
+str w0, [x1, w2, uxtw #2]
+str s31, [x15, w14, uxtw #2]
+fcvtns w0, d1
+fcvtns w15, d23
+ucvtf d0, w1
+ucvtf d23, w15

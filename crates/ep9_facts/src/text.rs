@@ -15,7 +15,7 @@ use ep9_bytecode::FeedbackSlotKind;
 use crate::bits::{
     BinaryHint, BindingSet, ClosureCount, CompareHint, ElementsKind, ElementsKindSet, FactSource,
     FieldHint, FieldRep, ForInHint, IcState, KeySet, KeyedHint, ObjectKind, PropAttrs, RecordFlags,
-    ShapeFlags, TypeSet, WellKnownSymbol, bit_names,
+    ShapeFlags, TypeSet, ViewSet, WellKnownSymbol, bit_names,
 };
 use crate::codec::HEADER_SIZE;
 use crate::facts::{
@@ -176,11 +176,12 @@ impl Dump<'_> {
             | SlotFacts::DefineKeyedOwn(k)
             | SlotFacts::HasKeyed(k)
             | SlotFacts::StoreInArrayLiteral(k) => format!(
-                "{} keys={} hint={} kinds={}",
+                "{} keys={} hint={} kinds={} views={}",
                 self.property(&k.property),
                 bits_text!(k.keys, KeySet),
                 bits_text!(k.hint, KeyedHint),
-                kinds_text(k.kinds)
+                kinds_text(k.kinds),
+                bits_text!(k.views, ViewSet)
             ),
             SlotFacts::LoadGlobal(g)
             | SlotFacts::LoadGlobalInsideTypeof(g)
@@ -358,7 +359,7 @@ pub fn schema_format_text() -> String {
         "PropertyFacts = state u8 IcState, count u32, (receiver ShapeIndex, Access)[count], \
          values u16 TypeSet",
         "KeyedFacts = PropertyFacts, keys u8 KeySet, hint u8 KeyedHint, kinds u16 \
-         ElementsKindSet",
+         ElementsKindSet, views u16 ViewSet",
         "GlobalFacts = bindings u8 BindingSet, place FieldPlace, values u16 TypeSet",
         "LiteralFacts = count u32, shape u32 (ShapeIndex + 1), elements u8 (ElementsKind + 1)",
         "CloneFacts = state u8 IcState, count u32, (source ShapeIndex, result ShapeIndex)[count]",
@@ -436,6 +437,7 @@ pub fn schema_format_text() -> String {
         ForInHint,
         KeySet,
         KeyedHint,
+        ViewSet,
         BindingSet,
         PropAttrs,
         RecordFlags

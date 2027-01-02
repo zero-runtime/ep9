@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 
 use ep9_bytecode::Register;
-use ep9_facts::ElementsKind;
+use ep9_facts::{ElementsKind, ElementsKindSet};
 use ep9_opt::ir::eval::{Args, ArrayInfo, Host, Slots, Stored, T0};
-use ep9_opt::ir::{FieldAt, FloatCall, FrameWord, Get, Graph, NodeId, Op, RealmCell, Safepoint};
+use ep9_opt::ir::{
+    FieldAt, FloatCall, FrameWord, Get, Graph, NodeId, Op, RealmCell, Safepoint, Stores,
+};
 use ep9_opt::request::{Control, ObjectFacts, OptLayout};
 
 use super::Arena;
@@ -31,6 +33,9 @@ pub const BUDGET: i64 = 3;
 pub const THRESHOLD: u8 = 4;
 /// The REALM cell.
 const REALM: usize = 0x1_7f00;
+/// The root table, and the FUSE cell.
+const ROOTS: usize = 0x1_7d00;
+const FUSES: usize = 0x1_7e00;
 /// The live cells, by their index: they are the first cells of each world.
 const VALID: usize = Arena::CELLS;
 const HOLDER: usize = VALID + 32;
@@ -41,6 +46,15 @@ pub enum Event {
     /// An instruction or a call: its accumulator, and the registers of its state.
     Step(u32, u64, Vec<(Register, u64)>),
     Poll(u32),
+}
+
+/// Writes the root table and the FUSE cell.
+pub fn set_roots(arena: &Arena, intact: bool) {
+    let l = &LAYOUT.array;
+    let word = if intact { l.intact } else { l.intact + 1 };
+    arena.set_half(FUSES + l.no_elements as usize, word);
+    arena.set_word(ROOTS + l.fuses as usize, arena.base() + FUSES as u64);
+    arena.set_cx(LAYOUT.cx.roots, arena.base() + ROOTS as u64);
 }
 
 pub struct World<'r> {
@@ -152,12 +166,15 @@ impl<'r> World<'r> {
         let mut rng = Rng(mix(seed));
         self.frozen = rng.chance(8);
         let flags = if self.frozen { l.object.frozen } else { 0 } as u32;
+        let extensible = u32::from(rng.chance(93)) << l.array.extensible_bit;
+        set_roots(&self.arena, rng.chance(95));
         for (i, k) in KINDS.iter().enumerate() {
             let shape = Arena::SHAPES + 128 * (i + 1);
             let counts = (*k as u32) << l.object.shape_kind_shift | 0x5;
             let at = |o: u32| shape + o as usize;
             self.arena.set_half(at(l.object.shape_counts), counts);
-            self.arena.set_half(at(l.object.shape_flags), flags | 0x1);
+            self.arena
+                .set_half(at(l.object.shape_flags), flags | extensible);
         }
         for k in 0..2 {
             let at = self.cell(16, 0, 14, 0);
@@ -421,6 +438,11 @@ impl<'r> World<'r> {
         };
         let state = rng.pick(&[0, THRESHOLD, THRESHOLD + 1, 9]);
         let array = self.cell(48, 0, l.kind, 0);
+        let (byte, bit) = l.prototype;
+        if rng.chance(7) {
+            let at = array + byte as usize;
+            self.arena.set_byte(at, self.arena.byte(at) | 1 << bit);
+        }
         self.arena
             .set_word(array + l.length as usize, V.int32(length));
         if length == 0 && rng.chance(50) {
@@ -521,6 +543,24 @@ impl<'r> World<'r> {
             .then(|| (cell + l.data as usize + 8 * i as usize, kind))
     }
 
+    /// The elements cell `c` has the kind `kind` and room for `count` elements.
+    fn fits(&self, c: usize, kind: u8, count: i32) -> bool {
+        self.arena.byte(c + LAYOUT.object.kind as usize) == kind
+            && self.arena.half(c + LAYOUT.array.capacity as usize) as i32 >= count
+    }
+
+    /// A store of `value` into the cell `cell` of an array of the kind `kind` goes through T0.
+    fn is_slow(&self, kind: ElementsKind, cell: usize, value: u64) -> bool {
+        match kind {
+            ElementsKind::PackedDouble | ElementsKind::HoleyDouble => !V.is_number(value),
+            ElementsKind::PackedInt32 | ElementsKind::HoleyInt32 => !V.is_int32(value),
+            _ => {
+                let state = self.arena.byte(cell + LAYOUT.object.gc_state as usize);
+                V.is_cell(value) && state <= THRESHOLD
+            }
+        }
+    }
+
     fn read_element(&self, v: u64, i: i32) -> Option<u64> {
         let (at, kind) = self.element_at(v, i)?;
         let bits = self.arena.word(at);
@@ -528,6 +568,57 @@ impl<'r> World<'r> {
             (bits != LAYOUT.array.double_hole).then(|| V.number(f64::from_bits(bits)))
         } else {
             (bits != V.hole).then_some(bits)
+        }
+    }
+
+    /// Element `i` of the array is there after this, with `value` or 0 in it. An index far away stays out.
+    fn make_element(&mut self, array: u64, i: i32, value: u64) {
+        let (at, kind, length, old) = self.array_at(array).expect("an array");
+        if self.read_element(array, i).is_some() || !(0..length + 20).contains(&i) {
+            return;
+        }
+        let l = &LAYOUT.array;
+        let capacity = old.map_or(0, |c| self.arena.half(c + l.capacity as usize));
+        let doubles = is_double(kind);
+        let data = |c: usize, k: usize| c + l.data as usize + 8 * k;
+        let hole = if doubles { l.double_hole } else { V.hole };
+        let cell = match old {
+            Some(c) if i < capacity as i32 => c,
+            _ => {
+                let new = self.elements(i as u32 + 3, doubles, THRESHOLD + 1);
+                for k in 0..i as usize + 3 {
+                    let bits = match old {
+                        Some(c) if k < capacity as usize => self.arena.word(data(c, k)),
+                        _ => hole,
+                    };
+                    self.arena.set_word(data(new, k), bits);
+                }
+                self.arena
+                    .set_word(at + l.elements as usize, self.address(new));
+                new
+            }
+        };
+        self.arena.set_word(
+            data(cell, i as usize),
+            match doubles {
+                true => 0,
+                false => V.int32(0),
+            },
+        );
+        if i >= length {
+            self.arena.set_word(at + l.length as usize, V.int32(i + 1));
+        }
+        let ints = matches!(kind, ElementsKind::PackedInt32 | ElementsKind::HoleyInt32);
+        if i > length && !is_holey(kind) {
+            self.set_kind(
+                at,
+                match kind {
+                    _ if ints && !V.is_int32(value) => ElementsKind::HoleyElements,
+                    ElementsKind::PackedInt32 => ElementsKind::HoleyInt32,
+                    ElementsKind::PackedDouble => ElementsKind::HoleyDouble,
+                    _ => ElementsKind::HoleyElements,
+                },
+            );
         }
     }
 
@@ -613,6 +704,7 @@ impl<'r> World<'r> {
         self.events.push(Event::Step(bc, canonical(acc), regs));
         let op = self.graph.node(n).op;
         if let Op::StoreElement { .. }
+        | Op::GrowElement { .. }
         | Op::StoreField { .. }
         | Op::StoreCases { .. }
         | Op::AddField { .. } = op
@@ -644,6 +736,10 @@ impl<'r> World<'r> {
                         self.graph.ids_of(to)[0]
                     };
                     self.arena.set_half(self.shape_at(cell), id);
+                }
+                Op::GrowElement { .. } => {
+                    self.make_element(cell, i as i32, value);
+                    self.store_in_t0(cell, i as i32, value);
                 }
                 _ => self.store_in_t0(cell, i as i32, value),
             }
@@ -824,20 +920,55 @@ impl Host for World<'_> {
         Some(self.read_element(array, index))
     }
 
+    fn elements(&mut self, array: u64, kinds: ElementsKindSet) -> Option<bool> {
+        let (_, form, length, cell) = self.array_at(array)?;
+        let l = &LAYOUT.array;
+        let kind = if is_double(form) {
+            l.kind_doubles
+        } else {
+            l.kind_values
+        };
+        let fits = cell.is_some_and(|c| self.fits(c, kind, length));
+        Some(length == 0 || kinds.contains(form) && fits)
+    }
+
+    fn grows(&mut self, array: u64) -> Option<bool> {
+        let l = &LAYOUT.array;
+        let at = self.arena.offset(array);
+        let shape = self.arena.half(at + LAYOUT.object.shape_id as usize) as usize;
+        let flags = self.arena.half(shape + LAYOUT.object.shape_flags as usize);
+        let (byte, bit) = l.prototype;
+        let prototype = self.arena.byte(at + byte as usize) >> bit & 1 == 1;
+        let fuse = self.arena.half(FUSES + l.no_elements as usize);
+        Some(flags >> l.extensible_bit & 1 == 1 && !prototype && fuse == l.intact)
+    }
+
+    fn grow(&mut self, array: u64, index: i32, value: u64, stores: Stores) -> Option<Stored> {
+        let (_, kind, length, cell) = self.array_at(array)?;
+        let l = &LAYOUT.array;
+        let has = |c, form| self.fits(c, form, index + 1);
+        let Some(cell) = cell.filter(|&c| {
+            index <= length
+                && (stores != Stores::Doubles && has(c, l.kind_values)
+                    || stores != Stores::Values && has(c, l.kind_doubles))
+        }) else {
+            return Some(Stored::Slow);
+        };
+        if self.is_slow(kind, cell, value) {
+            return Some(Stored::Slow);
+        }
+        self.make_element(array, index, value);
+        self.store_in_t0(array, index, value);
+        Some(Stored::Done)
+    }
+
     fn store(&mut self, array: u64, index: i32, value: u64) -> Option<Stored> {
         if self.read_element(array, index).is_none() {
             return Some(Stored::Leaves);
         }
         let (at, kind) = self.element_at(array, index)?;
         let cell = at - LAYOUT.array.data as usize - 8 * index as usize;
-        let slow = match kind {
-            ElementsKind::PackedDouble | ElementsKind::HoleyDouble => !V.is_number(value),
-            ElementsKind::PackedInt32 | ElementsKind::HoleyInt32 => !V.is_int32(value),
-            _ => {
-                let state = self.arena.byte(cell + LAYOUT.object.gc_state as usize);
-                V.is_cell(value) && state <= THRESHOLD
-            }
-        };
+        let slow = self.is_slow(kind, cell, value);
         if slow {
             return Some(Stored::Slow);
         }
