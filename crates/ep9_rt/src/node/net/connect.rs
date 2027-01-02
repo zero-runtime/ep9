@@ -1041,6 +1041,10 @@ fn attempt<'s>(cx: &mut Cx<'s>, n: N<'s>, c: Attempts<'s>, canceled: bool) -> Js
 /// `socket[kReinitializeHandle](new TCP(..))`: a new handle for the next address.
 fn reinitialize<'s>(cx: &mut Cx<'s>, n: N<'s>, socket: Local<'s>) -> JsResult<()> {
     let made = handle::fresh(cx, n, SockKind::Tcp)?;
+    let k = n.keep(cx)?;
+    if crate::node::tls::reinitialize(cx, k, socket, made)? {
+        return socket::init_handle(cx, n, socket);
+    }
     if let Some(h) = handle_of(cx, socket)? {
         call_m(cx, h, "close", &[])?;
     }

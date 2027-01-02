@@ -24,10 +24,12 @@
 
 #[cfg(test)]
 mod tests;
+mod tls;
 
 use std::collections::VecDeque;
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
+use std::ops::ControlFlow;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -44,6 +46,9 @@ use tokio::{
 use super::room::{self, Room};
 use super::{Net, ReadyList, SCRATCH, Slot, Source, index};
 use crate::loop_::{Rt, Task};
+pub(super) use tls::Pool;
+use tls::Tls;
+pub(crate) use tls::{Setup, start_client};
 
 /// The most reads of one socket in one turn of POLL (libuv: 32).
 const READS: u32 = 32;
@@ -81,6 +86,12 @@ pub(crate) enum SockEvent {
     Written(io::Result<()>),
     /// The write side has ended ([`Net::sock_shutdown`]).
     Shut(io::Result<()>),
+    /// An event of the TLS engine of the socket ([`tls`]).
+    Tls(Box<Option<ep9_tls::Event>>),
+    /// Records of a socket whose bytes the program moves ([`Net::sock_program`]): they are for its stream.
+    Wire(Vec<u8>),
+    /// A [`SockEvent::Written`] or [`SockEvent::Writable`] of the socket below a TLS connection.
+    Raw(Box<SockEvent>),
 }
 
 /// The share of one [`Task::Net`].
@@ -333,6 +344,8 @@ enum State {
     Dialing(Dial),
     Door(Door),
     Stream(Stream),
+    /// It has no descriptor: a TLS connection over a stream of the program, which moves its records.
+    Program,
     /// It is closed; the callback of the close did not run yet.
     Closed,
 }
@@ -359,6 +372,8 @@ struct Out {
     /// So many of them are out.
     at: usize,
     more: More,
+    /// A write of the socket below a TLS connection: it goes out as it is ([`Net::sock_raw`]).
+    is_raw: bool,
 }
 
 /// Does the next [`Out`] belong to the same write? Only the last one tells the program that the write is over.
@@ -419,6 +434,8 @@ pub(super) struct Sock {
     keep_alive: Option<KeepAlive>,
     read: u64,
     written: u64,
+    /// The engine of a TLS connection: then `out` has plain bytes, and what the system gets are records.
+    tls: Option<Box<Tls>>,
     /// The file of the local socket that this listener made: its close removes it.
     #[cfg(unix)]
     path: Option<Vec<u8>>,
@@ -462,6 +479,14 @@ fn borrow(s: &Owned) -> Borrowed<'_> {
     return std::os::windows::io::AsSocket::as_socket(s);
 }
 
+/// `event`, for the socket below a TLS connection if `is_raw`.
+fn raw(is_raw: bool, event: SockEvent) -> SockEvent {
+    match is_raw {
+        true => SockEvent::Raw(Box::new(event)),
+        false => event,
+    }
+}
+
 impl OutBytes {
     fn len(&self) -> usize {
         match self {
@@ -495,10 +520,25 @@ impl Sock {
             keep_alive: None,
             read: 0,
             written: 0,
+            tls: None,
             #[cfg(unix)]
             path: None,
             #[cfg(windows)]
             eof_at: None,
+        }
+    }
+
+    /// The writes of the socket below a TLS connection that wait: they are the first ones.
+    fn raw_count(&self) -> usize {
+        self.out.iter().take_while(|o| o.is_raw).count()
+    }
+
+    /// Does a write of now have to wait for another one?
+    #[inline]
+    fn has_out_before(&self) -> bool {
+        match &self.tls {
+            Some(tls) if tls.is_raw_call => self.raw_count() > 0,
+            _ => !self.out.is_empty(),
         }
     }
 
@@ -510,14 +550,35 @@ impl Sock {
         }
     }
 
+    /// Has a connection whose records the program moves something to do now?
+    fn has_step(&self) -> bool {
+        self.tls.as_ref().is_some_and(|tls| {
+            let goes = match self.out.is_empty() {
+                true => self.ending && !tls.holds_end(),
+                false => tls.takes(),
+            };
+            tls.has_news() || tls.has_records() || goes && !tls.has_wire()
+        })
+    }
+
     /// Does it keep the loop alive?
     fn holds(&self) -> bool {
         if matches!(self.state, State::Closed) {
             return false;
         }
+        // (while the stream of the program has the next step, it keeps the loop alive or does not)
+        if matches!(self.state, State::Program) {
+            return !self.done.is_empty() || self.has_step();
+        }
         let asks = self.reading || matches!(self.state, State::Door(_));
-        let requests =
-            self.connect.is_some() || !self.out.is_empty() || !self.done.is_empty() || self.ending;
+        // (a write or an end that waits for the peer's part of the handshake is no request of the system, as in node)
+        let tls = self.tls.as_ref();
+        let requests = self.connect.is_some()
+            || !self.out.is_empty()
+                && (tls.is_none_or(|t| t.takes()) || self.out.front().is_some_and(|o| o.is_raw))
+            || !self.done.is_empty()
+            || self.ending && tls.is_none_or(|t| !t.holds_end())
+            || tls.is_some_and(|t| t.has_wire());
         asks && self.refed || requests
     }
 
@@ -563,9 +624,20 @@ impl Sock {
                 }
                 // (both: each one that is not ready has its source set)
                 let reads = self.reading && s.poll_readable(cx);
-                let writes = !self.out.is_empty() && s.poll_writable(cx);
-                reads || writes || self.ending && self.out.is_empty() && self.fed != Fed::Waits
+                let (has_writes, has_news) = match &self.tls {
+                    None => (!self.out.is_empty(), false),
+                    Some(tls) => {
+                        let front = self.out.front();
+                        let goes = front.is_some_and(|o| o.is_raw || tls.takes());
+                        (tls.has_records() || goes, tls.has_news())
+                    }
+                };
+                let writes = has_writes && s.poll_writable(cx);
+                let waits = self.tls.as_ref().is_some_and(|t| t.holds_end());
+                let ends = self.ending && self.out.is_empty() && self.fed != Fed::Waits && !waits;
+                reads || writes || ends || has_news
             }
+            (State::Program, None) => self.has_step(),
             _ => false,
         }
     }
@@ -574,6 +646,9 @@ impl Sock {
     /// buffer of bytes that are out.
     fn flush(&mut self, spare: &mut Vec<u8>) -> Option<SockEvent> {
         loop {
+            if self.tls.is_some() && !self.out.front().is_some_and(|o| o.is_raw) {
+                return self.flush_tls(spare);
+            }
             let State::Stream(s) = &mut self.state else {
                 return None;
             };
@@ -582,9 +657,10 @@ impl Sock {
             let r = match &o.bytes {
                 OutBytes::Held { view, .. } => {
                     let view = *view;
+                    let is_raw = o.is_raw;
                     return s
                         .poll_writable(&mut cx)
-                        .then_some(SockEvent::Writable(view));
+                        .then(|| raw(is_raw, SockEvent::Writable(view)));
                 }
                 OutBytes::Own(bytes) => match bytes.get(o.at..).filter(|rest| !rest.is_empty()) {
                     None => Ok(()),
@@ -619,7 +695,7 @@ impl Sock {
             }
             self.out_len = self.out_len.saturating_sub(len.saturating_sub(o.at));
             if o.more == More::No {
-                return Some(SockEvent::Written(r));
+                return Some(raw(o.is_raw, SockEvent::Written(r)));
             }
             if r.is_ok() {
                 return None;
@@ -1093,8 +1169,15 @@ impl Net {
             self.scratch = Room::zeroed(SCRATCH);
         }
         let s = self.sock(id)?;
+        if s.tls.as_ref().is_some_and(|t| t.is_off) {
+            return Err(invalid());
+        }
         if let Some(rt) = rt {
             Net::as_stream(s, rt)?;
+        }
+        if matches!(s.state, State::Program) {
+            (s.direct, s.reading) = (direct, true);
+            return Ok(());
         }
         if !matches!(s.state, State::Stream(_)) || matches!(s.connect, Some(Connect::Runs)) {
             return Err(not_connected());
@@ -1125,11 +1208,14 @@ impl Net {
     fn write_first(
         s: &mut Sock,
         parts: &[IoSlice<'_>],
-        total: usize,
+        (total, more): (usize, More),
         rt: Option<&Rt>,
     ) -> io::Result<usize> {
         if let Some(rt) = rt {
             Net::as_stream(s, rt)?;
+        }
+        if s.tls.as_ref().is_some_and(|t| !t.is_raw_call) {
+            return s.write_tls(parts, total, more);
         }
         let State::Stream(stream) = &s.state else {
             return Err(no_socket());
@@ -1138,7 +1224,7 @@ impl Net {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         s.written += total as u64;
-        if !s.out.is_empty() || s.connect.is_some() || total == 0 {
+        if s.has_out_before() || s.connect.is_some() || total == 0 {
             return Ok(0);
         }
         let n = match stream.write_now(parts) {
@@ -1158,7 +1244,7 @@ impl Net {
         let total = parts.iter().map(|p| p.len()).sum::<usize>();
         let first = self
             .sock(id)
-            .and_then(|s| Net::write_first(s, parts, total, rt));
+            .and_then(|s| Net::write_first(s, parts, (total, More::No), rt));
         let mut n = match first {
             Ok(n) if n == total => return self.all_written(id, total, More::No),
             Ok(n) => n,
@@ -1181,7 +1267,7 @@ impl Net {
         let total = room.len();
         let first = self
             .sock(id)
-            .and_then(|s| Net::write_first(s, &[IoSlice::new(room.get())], total, rt));
+            .and_then(|s| Net::write_first(s, &[IoSlice::new(room.get())], (total, more), rt));
         match first {
             Ok(n) if n == total => {
                 let wrote = self.all_written(id, total, more);
@@ -1211,7 +1297,7 @@ impl Net {
         let total = bytes.len();
         let first = self
             .sock(id)
-            .and_then(|s| Net::write_first(s, &[IoSlice::new(bytes)], total, rt));
+            .and_then(|s| Net::write_first(s, &[IoSlice::new(bytes)], (total, more), rt));
         match (first, view) {
             (Ok(n), _) if n == total => self.all_written(id, total, more),
             (Ok(n), Some(view)) if total - n >= HOLD => {
@@ -1234,6 +1320,14 @@ impl Net {
         let Some(Slot::Sock(s)) = self.slots.get_mut(index(id)) else {
             return;
         };
+        if s.tls.is_some() && !s.out.front().is_some_and(|o| o.is_raw) {
+            if let Some(r) = s.seal_held(bytes)
+                && let Some(event) = s.end_front(r, &mut self.room)
+            {
+                s.done.push_back(event);
+            }
+            return;
+        }
         let State::Stream(stream) = &mut s.state else {
             return;
         };
@@ -1275,11 +1369,21 @@ impl Net {
     /// The system took all of a write, or of a part of it. One of no bytes waits for those before it. After a part
     /// with [`More::NextTurn`] an empty one waits, so the next parts of the write are for the next turn.
     fn all_written(&mut self, id: u32, total: usize, more: More) -> Wrote {
-        let waits = self
-            .sock_ref(id)
-            .is_some_and(|s| !s.out.is_empty() || s.connect.is_some());
+        let waits = self.sock_ref(id).is_some_and(|s| {
+            // (an empty write waits for the handshake too)
+            let shakes = |t: &tls::Tls| t.is_shaking() && !t.is_raw_call;
+            s.has_out_before() || s.connect.is_some() || s.tls.as_deref().is_some_and(shakes)
+        });
         if more == More::NextTurn && !waits {
             return self.wait_out(id, OutBytes::Own(Vec::new()), 0, More::NextTurn);
+        }
+        // (the system did not take all records: the write is over when it has them)
+        let has_wire = self
+            .sock_ref(id)
+            .and_then(|s| s.tls.as_ref())
+            .is_some_and(|t| t.has_wire() && !t.is_raw_call);
+        if has_wire && more == More::No {
+            return self.wait_out(id, OutBytes::Own(Vec::new()), 0, More::No);
         }
         match total == 0 && waits {
             true => self.wait_out(id, OutBytes::Own(Vec::new()), 0, more),
@@ -1290,7 +1394,18 @@ impl Net {
     fn wait_out(&mut self, id: u32, bytes: OutBytes, at: usize, more: More) -> Wrote {
         if let Ok(s) = self.sock(id) {
             s.out_len += bytes.len().saturating_sub(at);
-            s.out.push_back(Out { bytes, at, more });
+            let is_raw = s.tls.as_ref().is_some_and(|t| t.is_raw_call);
+            let out = Out {
+                bytes,
+                at,
+                more,
+                is_raw,
+            };
+            match is_raw {
+                // (in front of what the TLS connection has to say)
+                true => s.out.insert(s.raw_count(), out),
+                false => s.out.push_back(out),
+            }
             self.await_write(id);
         }
         Wrote::Waits
@@ -1303,22 +1418,33 @@ impl Net {
             _ => false,
         };
         match is_ready {
-            true => self.look_at(id),
+            true => self.wake(id),
             false => self.recount(id),
+        }
+    }
+
+    /// The socket `id` has something to do: its turn comes soon. No event of the system wakes one with no descriptor.
+    fn wake(&mut self, id: u32) {
+        let is_program = self
+            .sock_ref(id)
+            .is_some_and(|s| matches!(s.state, State::Program));
+        match is_program {
+            true => self.feed(id),
+            false => self.look_at(id),
         }
     }
 
     /// `uv_shutdown`: a [`SockEvent::Shut`] comes behind the writes.
     pub(crate) fn sock_shutdown(&mut self, id: u32) -> io::Result<()> {
         let s = self.sock(id)?;
-        if !matches!(s.state, State::Stream(_)) || s.ended {
+        if !matches!(s.state, State::Stream(_) | State::Program) || s.ended {
             return Err(not_connected());
         }
         s.ending = true;
         s.ended = true;
         match s.out.is_empty() && s.connect.is_none() {
             true => self.feed(id),
-            false => self.look_at(id),
+            false => self.wake(id),
         }
         Ok(())
     }
@@ -1341,6 +1467,7 @@ impl Net {
         }
         s.out = VecDeque::new();
         s.done = VecDeque::new();
+        s.tls = None;
         self.recount(id);
     }
 
@@ -1447,7 +1574,10 @@ impl Net {
 
     /// Would a read of the connection `id` give something now? The system knows of bytes that no event of the loop told
     /// yet. Nothing is read.
-    pub(crate) fn sock_has_pending(&self, id: u32) -> bool {
+    pub(crate) fn sock_has_pending(&mut self, id: u32) -> bool {
+        if self.sock_ref(id).is_some_and(|s| s.tls.is_some()) {
+            return self.has_tls_news(id);
+        }
         self.sock_ref(id).is_some_and(|s| match &s.state {
             State::Stream(stream) if s.connect.is_none() => {
                 stream.os().is_some_and(ep9_os::socket::has_pending)
@@ -1548,6 +1678,10 @@ impl Net {
 
     /// The bytes of the last [`SockEvent::Read`].
     pub(crate) fn sock_bytes(&self, n: usize) -> &[u8] {
+        if let Some(id) = self.of_tls {
+            let tls = self.sock_ref(id).and_then(|s| s.tls.as_ref());
+            return tls.map_or(&[], |t| t.last(n));
+        }
         self.scratch.get().get(..n).unwrap_or_default()
     }
 
@@ -1556,6 +1690,9 @@ impl Net {
         let Some(Slot::Sock(s)) = self.slots.get_mut(index(id)) else {
             return None;
         };
+        if let Some(tls) = &mut s.tls {
+            return Some(SockEvent::Read(tls.take_into(to)));
+        }
         let State::Stream(stream) = &mut s.state else {
             return None;
         };
@@ -1606,19 +1743,39 @@ impl Net {
     /// The next event of the socket `id` in the turn of POLL with the share `pass`. After `None` its source is
     /// woken when there is more.
     pub(crate) fn sock_next(&mut self, id: u32, pass: &mut Pass) -> Option<SockEvent> {
-        let event = self.sock_step(id, pass);
+        let is_tls = self.sock_ref(id).is_some_and(|s| s.tls.is_some());
+        self.of_tls = is_tls.then_some(id);
+        let event = match is_tls {
+            true => self.tls_step(id, pass),
+            false => self.sock_step(id, pass),
+        };
         // (a program that hears of the end of its last request can be the last thing that runs)
         self.recount(id);
         event
     }
 
     fn sock_step(&mut self, id: u32, pass: &mut Pass) -> Option<SockEvent> {
-        let scratch = self.scratch.get_mut();
+        if let ControlFlow::Break(event) = self.sock_begin(id, pass) {
+            return event;
+        }
+        if let Some(Slot::Sock(s)) = self.slots.get_mut(index(id)) {
+            let direct = s.direct;
+            let event = Net::read_stream(s, pass, self.scratch.get_mut(), direct);
+            if event.is_some() {
+                return event;
+            }
+        }
+        self.sock_end(id)
+    }
+
+    /// The connect and the new clients. `Break`: that is the answer.
+    #[inline]
+    fn sock_begin(&mut self, id: u32, pass: &mut Pass) -> ControlFlow<Option<SockEvent>> {
         let Some(Slot::Sock(s)) = self.slots.get_mut(index(id)) else {
-            return None;
+            return ControlFlow::Break(None);
         };
         if matches!(s.state, State::Closed) {
-            return None;
+            return ControlFlow::Break(None);
         }
         match s.fed {
             Fed::No => {}
@@ -1627,14 +1784,14 @@ impl Net {
                 s.fed = Fed::No;
                 pass.read_all = true;
             }
-            Fed::Waits if s.connect.is_some() => return None,
+            Fed::Waits if s.connect.is_some() => return ControlFlow::Break(None),
             Fed::Waits => {}
         }
         if let Some(c) = &s.connect {
             let r = match c {
                 Connect::Done(_) => match s.connect.take() {
                     Some(Connect::Done(r)) => r,
-                    _ => return None,
+                    _ => return ControlFlow::Break(None),
                 },
                 Connect::Runs => {
                     #[cfg(windows)]
@@ -1643,41 +1800,52 @@ impl Net {
                         match r {
                             None => {
                                 s.src.requeue();
-                                return None;
+                                return ControlFlow::Break(None);
                             }
                             Some(Ok(stream)) => s.state = State::Stream(stream),
                             Some(Err(e)) => {
                                 s.state = State::Fresh;
                                 s.connect = None;
-                                return Some(SockEvent::Connected(Err(e)));
+                                return ControlFlow::Break(Some(SockEvent::Connected(Err(e))));
                             }
                         }
                     }
                     let mut cx = Context::from_waker(&s.src.waker);
                     match &s.state {
                         State::Stream(t) if t.poll_writable(&mut cx) => {}
-                        _ => return None,
+                        _ => return ControlFlow::Break(None),
                     }
                     s.connect = None;
                     s.connected()
                 }
             };
-            return Some(SockEvent::Connected(r));
+            return ControlFlow::Break(Some(SockEvent::Connected(r)));
         }
         if matches!(s.state, State::Door(_)) {
-            return self.next_client(id, pass);
+            return ControlFlow::Break(self.next_client(id, pass));
         }
+        ControlFlow::Continue(())
+    }
+
+    /// One read of the system into `to`, if the socket reads and its share is not used up. `direct`: only asks.
+    #[inline]
+    fn read_stream(
+        s: &mut Sock,
+        pass: &mut Pass,
+        to: &mut [u8],
+        direct: bool,
+    ) -> Option<SockEvent> {
         if s.reading && !pass.read_all {
             if pass.reads >= READS {
                 s.src.requeue();
             } else if let State::Stream(t) = &mut s.state {
                 let mut cx = Context::from_waker(&s.src.waker);
                 pass.reads += 1;
-                if s.direct {
+                if direct {
                     if t.poll_readable(&mut cx) {
                         return Some(SockEvent::Readable);
                     }
-                } else if let Poll::Ready(r) = t.poll_read(&mut cx, scratch) {
+                } else if let Poll::Ready(r) = t.poll_read(&mut cx, to) {
                     let event = Net::after_read(&mut s.reading, &mut s.read, r);
                     if let SockEvent::Read(n) = &event
                         && *n < SCRATCH
@@ -1701,6 +1869,15 @@ impl Net {
                 }
             }
         }
+        None
+    }
+
+    /// The writes that are over, those that wait, and the end of the write side.
+    #[inline]
+    fn sock_end(&mut self, id: u32) -> Option<SockEvent> {
+        let Some(Slot::Sock(s)) = self.slots.get_mut(index(id)) else {
+            return None;
+        };
         if let Some(e) = s.done.pop_front() {
             return Some(e);
         }
@@ -1708,6 +1885,10 @@ impl Net {
             return Some(e);
         }
         if s.ending && s.out.is_empty() && s.fed == Fed::No {
+            if !s.end_tls() {
+                // (its last records wait)
+                return s.flush(&mut self.room);
+            }
             s.ending = false;
             return Some(SockEvent::Shut(s.end_writes()));
         }
@@ -1793,8 +1974,10 @@ fn is_full(e: &io::Error) -> bool {
 impl Sock {
     /// Ends the write side of the stream.
     fn end_writes(&mut self) -> io::Result<()> {
-        let State::Stream(s) = &self.state else {
-            return Err(not_connected());
+        let s = match &self.state {
+            State::Stream(s) => s,
+            State::Program => return Ok(()),
+            _ => return Err(not_connected()),
         };
         #[cfg(windows)]
         if s.os().is_none() {

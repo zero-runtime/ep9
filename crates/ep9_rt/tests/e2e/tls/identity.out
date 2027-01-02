@@ -1,0 +1,83 @@
+a.com undefined undefined
+a.com undefined undefined
+a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: a.com. is not cert's CN: b.com | true | true | Hostname/IP does not match certificate's altnames: Host: a.com. is not cert's CN: b.com
+a.com undefined undefined
+a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: a.com. is not cert's CN: .a.com | true | true | Hostname/IP does not match certificate's altnames: Host: a.com. is not cert's CN: .a.com
+a.com. undefined undefined
+a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: a.com. is not cert's CN: b.a.com | true | true | Hostname/IP does not match certificate's altnames: Host: a.com. is not cert's CN: b.a.com
+a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Cert does not contain a DNS name | true | true | Hostname/IP does not match certificate's altnames: Cert does not contain a DNS name
+a.com undefined undefined
+x.a.com undefined undefined
+b.a.com undefined undefined
+a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: a.com. is not cert's CN: *.a.com | true | true | Hostname/IP does not match certificate's altnames: Host: a.com. is not cert's CN: *.a.com
+a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: a.com. is not cert's CN: *.com | true | true | Hostname/IP does not match certificate's altnames: Host: a.com. is not cert's CN: *.com
+a.co.uk undefined undefined
+foo.a.com undefined undefined
+bar.a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: bar.a.com. is not cert's CN: f*.a.com | true | true | Hostname/IP does not match certificate's altnames: Host: bar.a.com. is not cert's CN: f*.a.com
+foo.a.com undefined undefined
+foo.a.com undefined undefined
+f.a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: f.a.com. is not cert's CN: f*f.a.com | true | true | Hostname/IP does not match certificate's altnames: Host: f.a.com. is not cert's CN: f*f.a.com
+x.b.a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: x.b.a.com. is not cert's CN: *.a.com | true | true | Hostname/IP does not match certificate's altnames: Host: x.b.a.com. is not cert's CN: *.a.com
+b.a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: b.a.com. is not cert's CN: b.*.com | true | true | Hostname/IP does not match certificate's altnames: Host: b.a.com. is not cert's CN: b.*.com
+xn--b.a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: xn--b.a.com. is not cert's CN: xn--*.a.com | true | true | Hostname/IP does not match certificate's altnames: Host: xn--b.a.com. is not cert's CN: xn--*.a.com
+b.a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: b.a.com. is not cert's CN: **.a.com | true | true | Hostname/IP does not match certificate's altnames: Host: b.a.com. is not cert's CN: **.a.com
+b.a.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: b.a.com. is not cert's CN: *.a.* | true | true | Hostname/IP does not match certificate's altnames: Host: b.a.com. is not cert's CN: *.a.*
+aé.com undefined ERR_TLS_CERT_ALTNAME_INVALID | Host: aé.com. is not cert's CN: *.com | true | true | Hostname/IP does not match certificate's altnames: Host: aé.com. is not cert's CN: *.com
+a.com "DNS:b.com" ERR_TLS_CERT_ALTNAME_INVALID | Host: a.com. is not in the cert's altnames: DNS:b.com | true | true | Hostname/IP does not match certificate's altnames: Host: a.com. is not in the cert's altnames: DNS:b.com
+b.com "DNS:b.com" undefined
+a.com "URI:http://b.com/" undefined
+a.com "IP Address:1.2.3.4" undefined
+x.b.com "DNS:*.b.com, DNS:c.com" undefined
+c.com "DNS:*.b.com, DNS:c.com" undefined
+d.com "DNS:*.b.com, DNS:c.com" ERR_TLS_CERT_ALTNAME_INVALID | Host: d.com. is not in the cert's altnames: DNS:*.b.com, DNS:c.com | true | true | Hostname/IP does not match certificate's altnames: Host: d.com. is not in the cert's altnames: DNS:*.b.com, DNS:c.com
+8.8.8.8 undefined ERR_TLS_CERT_ALTNAME_INVALID | IP: 8.8.8.8 is not in the cert's list:  | true | true | Hostname/IP does not match certificate's altnames: IP: 8.8.8.8 is not in the cert's list: 
+8.8.8.8 "IP Address:8.8.8.8" undefined
+8.8.8.8 "IP Address:8.8.4.4" ERR_TLS_CERT_ALTNAME_INVALID | IP: 8.8.8.8 is not in the cert's list: 8.8.4.4 | true | true | Hostname/IP does not match certificate's altnames: IP: 8.8.8.8 is not in the cert's list: 8.8.4.4
+8.8.8.8 "DNS:8.8.8.8" ERR_TLS_CERT_ALTNAME_INVALID | IP: 8.8.8.8 is not in the cert's list:  | true | true | Hostname/IP does not match certificate's altnames: IP: 8.8.8.8 is not in the cert's list: 
+::1 "IP Address:0:0:0:0:0:0:0:1" undefined
+::1 "IP Address:::2" ERR_TLS_CERT_ALTNAME_INVALID | IP: ::1 is not in the cert's list: ::2 | true | true | Hostname/IP does not match certificate's altnames: IP: ::1 is not in the cert's list: ::2
+::ffff:1.2.3.4 "IP Address:0:0:0:0:0:FFFF:102:304" undefined
+a.com "DNS:\"a.com\"" undefined
+evil.com "DNS:\"evil.com, DNS:a.com\"" ERR_TLS_CERT_ALTNAME_INVALID | Host: evil.com. is not in the cert's altnames: DNS:"evil.com, DNS:a.com" | true | true | Hostname/IP does not match certificate's altnames: Host: evil.com. is not in the cert's altnames: DNS:"evil.com, DNS:a.com"
+a.com "DNS:\"x\\u002c DNS:y\", DNS:a.com" undefined
+localhost "" undefined
+a.com "othername:<unsupported>" undefined
+undefined undefined undefined
+5 undefined ERR_TLS_CERT_ALTNAME_INVALID | Host is a non-canonical IP address | true | true | Hostname/IP does not match certificate's altnames: Host is a non-canonical IP address
+ undefined ERR_TLS_CERT_ALTNAME_INVALID | Cert does not contain a DNS name | true | true | Hostname/IP does not match certificate's altnames: Cert does not contain a DNS name
+SyntaxError ERR_TLS_CERT_ALTNAME_FORMAT Invalid subject alternative name string
+Hostname/IP does not match certificate's altnames: Cert does not contain a DNS name
+Hostname/IP does not match certificate's altnames: Cert does not contain a DNS name
+<Buffer 02 68 32 08 68 74 74 70 2f 31 2e 31>
+<Buffer >
+<Buffer 02 c3 a9>
+<Buffer 01 61>
+ERR_INVALID_ARG_VALUE The argument 'ALPNProtocols' contains truncated protocol. Received <Buffer 01 00 02 00>
+ERR_INVALID_ARG_VALUE The argument 'ALPNProtocols' must not contain zero-length protocol. Received <Buffer 00 00 00>
+undefined
+undefined
+undefined
+RangeError ERR_OUT_OF_RANGE The byte length of the protocol at index 0 exceeds the maximum length. It must be <= 255. Received 256
+TypeError ERR_INVALID_ARG_TYPE The "string" argument must be of type string or an instance of Buffer or ArrayBuffer. Received type number (1)
+a
+true true true true
+true true true true true
+118 -126423137 true true
+true true [] true true
+ERR_INVALID_ARG_VALUE The argument 'type' is invalid. Received 'x'
+ERR_INVALID_ARG_TYPE The "type" argument must be of type string. Received type number (1)
+1 true true
+[]
+TypeError ERR_INVALID_ARG_TYPE The "certs" argument must be an instance of Array. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "certs" argument must be an instance of Array. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "certs[0]" argument must be of type string or an instance of ArrayBufferView. Received type number (1)
+Error ERR_CRYPTO_OPERATION_FAILED No valid certificates found in the provided array
+ERR_OSSL 0
+ERR_OSSL 0
+ERR_OSSL 0
+taken 1
+taken 2
+ERR_OSSL 2
+ERR_CRYPTO_OPERATION_FAILED 2
+SecureContext,createSecureContext,translatePeerCertificate TLSSocket,Server,createServer,connect true true
+true true true true

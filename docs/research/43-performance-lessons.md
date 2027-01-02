@@ -211,6 +211,8 @@ The 12 rules with the largest effect:
 | N23 | **T1 does not repair a slow host function.** Repair the Rust body | T1 / T0 over 2,547 rows: median 1.00. Forced T1 takes the low x64 rows from 0.65 to 0.67 | #393 | 84 rows wait for the loop entry (J11), 2% of the gap |
 | N24 | **The first random byte of aws-lc costs 15 to 20 ms in each process:** it measures the jitter of the clock for its seed. `AWS_LC_SYS_NO_JITTER_ENTROPY` in `.cargo/config.toml` turns that off at the build, and seeds come from the operating system, as in OpenSSL | First use of a private key: 17 ms to none (M5) | `.cargo/config.toml`, `ep9_crypto` | A build that does not read that file gets the old cost back |
 | N25 | **SHA-512 on x86-64: the order of the additions in a round counts,** and a compiler does not keep it, so each round is one `asm!` | 1 MB on Zen 5: aws-lc 1,110 us (no body for AVX2), ours 902 to 958, node 815 | `ep9_platform/src/digest.rs` | On aarch64 aws-lc is the fastest: 796 us, node 810 |
+| N26 | **A small write over TLS costs a record and a system call.** Let the small writes of one turn go out together | Rows of `benchmark/tls`: 0.08 to 2.5 of node | `ep9_rt/src/net/sock/tls.rs` | A large write has its own call at once |
+| N27 | **rustls takes P-384 before X25519 when the provider has both.** Give it the one group that you chose | A handshake with P-384 is slower and often has one round trip more | `ep9_tls` | - |
 
 ## 6. How to measure
 

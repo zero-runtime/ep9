@@ -49,7 +49,7 @@ fn v6_of(text: &str) -> Option<Ipv6Addr> {
 }
 
 /// 4, 6 or 0: `net.isIP(text)`. A zone (`fe80::1%eth0`) belongs to an IPv6 address.
-fn ip_version(text: &str) -> i32 {
+pub(in crate::node) fn ip_version(text: &str) -> i32 {
     let bytes = text.as_bytes();
     if !bytes.contains(&b':') {
         return if text.parse::<Ipv4Addr>().is_ok() {

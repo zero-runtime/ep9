@@ -113,6 +113,18 @@ impl OsslError {
         OsslError::of(code, message)
     }
 
+    /// The error that came last, with no stack.
+    pub(crate) fn newest(message: &str) -> OsslError {
+        let mut newest = 0;
+        loop {
+            // SAFETY: a plain call.
+            match unsafe { c::ERR_get_error() } {
+                0 => return OsslError::of(newest, message),
+                code => newest = code,
+            }
+        }
+    }
+
     /// The error `code` with the rest of the queue. 0: the text alone.
     fn of(code: u32, message: &str) -> OsslError {
         let mut stack = Vec::new();

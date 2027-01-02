@@ -821,13 +821,22 @@ else
 fi
 
 # 45) ep9_crypto (what is below node:crypto) has no normal or build dependency but aws-lc-sys and the 2 crates of ep9
-#     with block functions, and aws-lc-sys is the only package with a linked library below it: 1 C library in ep9.
+#     with block functions. One C library is built below the runtime for it, aws-lc: of all packages that link one (`links`
+#     in the manifest), only the two of aws-lc are in a build of ep9_crypto and ep9_tls, on any system. `ring` is in the
+#     lock file only, as an option of rustls that is off. Control: a crate that has no such package gives an empty list.
 #     The pin: .github/scripts/rt-guards.mjs CRYPTOCRATE.
-# 46) ep9_crypto is reached only from ep9_rt: the check 32 rule and controls.
+# 46) ep9_crypto is reached only from ep9_rt and from ep9_tls, which is below ep9_rt (checks 47 and 48).
+# linked_below <package name>: the packages in a build of it that link a library, without the system crates of Windows.
+linked_below() {
+  local built
+  built="$(cargo tree --locked -p "$1" --target all -e normal,build --prefix none --format '{p}' | cut -d' ' -f1 | sort -u)"
+  cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.links != null) | .name' | sort -u | { grep -vE '^windows' || true; } | { grep -xF -f <(printf '%s\n' "$built") || true; } | paste -sd ' ' -
+}
 if member_exists ep9_crypto; then
   deps_within 45 ep9_crypto aws-lc-sys ep9_bytecode ep9_platform
-  linked45="$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.links != null) | .name + " " + .links' | grep -E 'aws_lc|aws-lc|ssl|crypto|sodium|ring' | cut -d' ' -f1 | sort -u | paste -sd ' ' -)"
-  if [ "$linked45" = aws-lc-sys ]; then ok "(45) one C library for crypto: $linked45"; else bad "(45) the packages that link a crypto library must be aws-lc-sys alone; they are: ${linked45:-none}"; fi
+  linked45="$(linked_below ep9_crypto)"
+  if [ "$linked45" = aws-lc-sys ]; then ok "(45) the C library below ep9_crypto: $linked45"; else bad "(45) the C library below ep9_crypto must be aws-lc-sys alone; they are: ${linked45:-none}"; fi
+  if [ -n "$(linked_below ep9_url)" ]; then bad "(45) control: ep9_url links a library"; fi
   cargo_env_val() {
     awk -v k="$1" '
       /^[ \t]*#/ { next }
@@ -880,6 +889,28 @@ if member_exists ep9_crypto; then
 else
   bad "(45) ep9_crypto is no root member"
 fi
-rt_only 46 ep9_crypto
+users46="$(dependents_of ep9_crypto "$meta" | paste -sd ' ' -)"
+if [ "$users46" = "ep9_rt ep9_tls" ]; then ok "(46) ep9_crypto has no dependent but ep9_rt and ep9_tls"; else bad "(46) the dependents of ep9_crypto must be ep9_rt and ep9_tls; they are: ${users46:-none}"; fi
+
+# 47) ep9_tls (TLS of node:tls) has no normal or build dependency but its 4 (the pins: .github/scripts/rt-guards.mjs TLSCRATE),
+#     and no C library below it but that of check 45. Only ep9_tls directly depends on rustls or rustls-native-certs,
+#     and rustls feature `logging` and crate `ring` stay off in -p ep9_cli.
+# 48) ep9_tls is reached only from ep9_rt: the check 32 rule and controls.
+if member_exists ep9_tls; then deps_within 47 ep9_tls aws-lc-rs ep9_crypto rustls rustls-native-certs; else bad "(47) ep9_tls is no root member"; fi
+linked47="$(linked_below ep9_tls)"
+if [ "$linked47" = "aws-lc-rs aws-lc-sys" ]; then ok "(47) the C library below ep9_tls: aws-lc"; else bad "(47) the C libraries below ep9_tls must be aws-lc-rs and aws-lc-sys; they are: $linked47"; fi
+for c in rustls rustls-native-certs; do
+  users47="$(dependents_of "$c" "$meta" | paste -sd ' ' -)"
+  if [ "$users47" = ep9_tls ]; then ok "(47) only ep9_tls depends on $c"; else bad "(47) $c must have ep9_tls as its only dependent; it has: ${users47:-none}"; fi
+done
+if grep -q "ep9_cli" <<< "$members"; then
+  tree47="$(cargo tree --locked -p ep9_cli --target all -e normal,build --prefix none -f '{p} [{f}]')" || { bad "(47) cargo tree -p ep9_cli failed"; tree47=""; }
+  if [ -n "$tree47" ]; then
+    if grep -qE '^rustls v[^ ]+ \[([^]]*,)?aws-lc-rs(,|\])' <<< "$tree47"; then ok "(47) control: -p ep9_cli has rustls feature aws-lc-rs"; else bad "(47) control: -p ep9_cli does not show rustls feature aws-lc-rs"; fi
+    if grep -qE '^rustls v[^ ]+ \[([^]]*,)?logging(,|\])' <<< "$tree47"; then bad "(47) -p ep9_cli turns on rustls feature logging"; else ok "(47) -p ep9_cli has no rustls feature logging"; fi
+    if grep -qE '^ring v' <<< "$tree47"; then bad "(47) -p ep9_cli enables ring"; else ok "(47) -p ep9_cli has no ring"; fi
+  fi
+fi
+rt_only 48 ep9_tls
 
 exit "$fail"

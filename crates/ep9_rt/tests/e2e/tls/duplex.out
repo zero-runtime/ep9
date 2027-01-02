@@ -1,0 +1,15 @@
+undefined 0 0 undefined
+duplex <onetwothree>bye true null true
+duplex true true
+true true
+ERR_STREAM_WRAP Stream has StringDecoder set or is in objectMode
+the wire broke
+ECONNRESET
+READY 1 <hi>bye true true false
+READY 400001 <hi>bye true true false
+not connected yet <hi>bye true
+connect later <hi>bye true
+TLSSocket.connect <hi>bye false
+inside <hi> true
+true
+path pipe true

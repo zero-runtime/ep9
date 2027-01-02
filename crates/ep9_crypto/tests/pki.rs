@@ -5,7 +5,8 @@ use ep9_crypto::digest::Alg;
 use ep9_crypto::key::{Encoding, KeyData, KeyType, Pss, ReadError};
 use ep9_crypto::new_key::{NewKey, generate};
 use ep9_crypto::pki::{
-    Cert, Purpose, Store, certs_from_pem, crls_from_pem, pkcs12, private_key_pkcs8, verify,
+    Cert, Purpose, Store, certs_from_pem, chain_from_pem, crls_from_pem, pkcs12, private_key_pkcs8,
+    verify,
 };
 use ep9_crypto::sign::{self, How};
 use ep9_crypto::x509::Match;
@@ -42,7 +43,7 @@ fn a_chain_is_checked() {
     let mut store = Store::new();
     let name = |store: &Store, rest: &[Cert], now: i64| {
         let (verdict, chain) = verify(store, &leaf, rest, now, Purpose::Server);
-        assert_eq!(verdict.code == 0, verdict.name.is_empty());
+        assert_eq!(verdict.code == 0, verdict.name == "OK");
         assert!(chain[0].same(&leaf));
         (verdict.name, chain.len())
     };
@@ -57,8 +58,8 @@ fn a_chain_is_checked() {
         ("SELF_SIGNED_CERT_IN_CHAIN", 2)
     );
     store.add(&ca);
-    assert_eq!(name(&store, &[], now), ("", 2));
-    assert_eq!(name(&store, std::slice::from_ref(&ca), now), ("", 2));
+    assert_eq!(name(&store, &[], now), ("OK", 2));
+    assert_eq!(name(&store, std::slice::from_ref(&ca), now), ("OK", 2));
     assert_eq!(name(&store, &[], to + 1).0, "CERT_HAS_EXPIRED");
     assert_eq!(name(&store, &[], from - 1000).0, "CERT_NOT_YET_VALID");
     assert!(store.issuer_of(&leaf).unwrap().same(&ca));
@@ -233,11 +234,7 @@ fn each_chain_gets_the_answer_of_node() {
             store.add_crl(&crls_from_pem(pem.as_bytes()).unwrap()[0]);
         }
         let (verdict, _) = verify(&store, &certs(leaf)[0], &certs(rest), now, Purpose::Server);
-        let name = if verdict.code == 0 {
-            "OK"
-        } else {
-            verdict.name
-        };
+        let name = verdict.name;
         // (aws-lc does not look at an issuer that may not sign certificates; OpenSSL names that)
         let want = match leaf {
             "leafnosign" => "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
@@ -340,10 +337,14 @@ fn certs_from_pem_reads_multiple_and_rejects_broken_trailing_block() {
     assert!(parsed[0].same(&cert("agent1")));
     assert!(parsed[1].same(&cert("ca1")));
 
-    // A valid first block followed by a malformed second block must fail, not silently truncate.
+    // A valid first block followed by a malformed second block: `chain_from_pem` (used by `cert`)
+    // rejects the broken block, while `certs_from_pem` (used by `ca`) keeps the valid prefix.
     let broken =
         format!("{a}-----BEGIN CERTIFICATE-----\n!!!!not-base64!!!!\n-----END CERTIFICATE-----\n");
-    assert!(certs_from_pem(broken.as_bytes()).is_err());
+    assert!(chain_from_pem(broken.as_bytes()).is_err());
+    let prefix = certs_from_pem(broken.as_bytes()).unwrap();
+    assert_eq!(prefix.len(), 1);
+    assert!(prefix[0].same(&cert("agent1")));
 }
 
 #[test]

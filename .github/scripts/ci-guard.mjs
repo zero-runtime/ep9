@@ -52,6 +52,7 @@ export const LEVEL0 = {
   ep9_os: "no engine in its graph",
   ep9_zlib: "no engine in its graph",
   ep9_crypto: "no engine in its graph",
+  ep9_tls: "no engine in its graph",
   ep9_napi: "host code; the engine below it is in the profile",
   ep9_inspector: "its own workspace",
   ep9c: "its own workspace",
@@ -84,7 +85,7 @@ const ALWAYS = "if: ${{ !cancelled() }}";
 const FAST = `cargo --config ${PROFILE}`;
 const T_A = "probe::measure_forms -- --ignored --exact --nocapture probe::parse_stack_at_the_cap 2>&1 | tee t-a.log || rc=$?";
 /** The packages that `build + test` leaves out. */
-const OUT = ["ep9_builtins", "xtask", "ep9_frontend", "ep9_intl", "ep9_temporal", "ep9_bigint", "ep9_rx1", "ep9_rt", "ep9_url", "ep9_http", "ep9_os", "ep9_napi", "ep9_zlib", "ep9_crypto"]
+const OUT = ["ep9_builtins", "xtask", "ep9_frontend", "ep9_intl", "ep9_temporal", "ep9_bigint", "ep9_rx1", "ep9_rt", "ep9_url", "ep9_http", "ep9_os", "ep9_napi", "ep9_zlib", "ep9_crypto", "ep9_tls"]
   .map((p) => `--exclude ${p}`)
   .join(" ");
 /** A set-up step of a split job, which each of its rows runs: only these may have no part in `if`. */
@@ -326,6 +327,7 @@ export const JOBS = {
         "ep9_zlib (fmt, clippy, rustdoc, tests in debug and release)",
         "Sync third_party/wycheproof",
         "ep9_crypto (fmt, clippy, rustdoc, tests in debug and release, the vectors of Wycheproof)",
+        "ep9_tls (fmt, clippy, rustdoc, tests in debug and release)",
       ],
       "matrix.leg == 'debug' && matrix.target.name == 'linux-x64'": ["ep9_url wasm32 builds and twin tests (simd128 off and on)"],
       "matrix.target.name == 'linux-x64' && matrix.leg == 'debug'": ["rt-guards.mjs and hono-vendor.mjs (self-test, then the checks)", "gc-lint of crates/ep9_rt/src"],

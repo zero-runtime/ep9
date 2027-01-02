@@ -1,5 +1,5 @@
-//! The names of `node:https`, `node:http2` and `node:tls`, from the sources of node v24.22.1 (MIT). No body is built: a
-//! call throws an error with the name of the function. A program that only imports them starts.
+//! The names of `node:http2`, from the sources of node v24.22.1 (MIT). No body is built: a call throws an error with
+//! the name of the function. A program that only imports them starts.
 //!
 //! ```text
 //!  make(id) ─► a record: K, the name of the module, then the value of each name that is no function
@@ -29,22 +29,17 @@ use super::crypto::lists::{define_numbers, numbers, words};
 use super::crypto::webcrypto::no_call;
 
 /// The modules, in the order of [`LISTS`].
-const MODULES: [&str; 3] = ["https", "http2", "tls"];
+const MODULES: [&str; 1] = ["http2"];
 
 /// The names that a program can import from each module: made at the first use of the module.
-static LISTS: [OnceLock<Box<[&str]>>; 3] = [const { OnceLock::new() }; 3];
+static LISTS: [OnceLock<Box<[&str]>>; 1] = [const { OnceLock::new() }; 1];
 
 /// [`LISTS`] as they are written.
-const NAMES: [&str; 3] = [HTTPS, HTTP2, TLS];
+const NAMES: [&str; 1] = [HTTP2];
 
-const HTTPS: &str = "Agent Server createServer get request";
 const HTTP2: &str = "connect constants createServer createSecureServer getDefaultSettings \
      getPackedSettings getUnpackedSettings performServerHandshake sensitiveHeaders \
      Http2ServerRequest Http2ServerResponse";
-const TLS: &str = "CLIENT_RENEG_LIMIT CLIENT_RENEG_WINDOW DEFAULT_ECDH_CURVE DEFAULT_MIN_VERSION \
-     DEFAULT_MAX_VERSION getCiphers getCertificateCompressionAlgorithms getCACertificates \
-     setDefaultCACertificates convertALPNProtocols checkServerIdentity createSecureContext \
-     SecureContext TLSSocket Server createServer connect";
 /// The first part of `http2.constants`.
 const HTTP2_NUMBERS: &str = "NGHTTP2_ERR_FRAME_SIZE_ERROR=-522 NGHTTP2_SESSION_SERVER=0 NGHTTP2_SESSION_CLIENT=1 \
      NGHTTP2_STREAM_STATE_IDLE=1 NGHTTP2_STREAM_STATE_OPEN=2 NGHTTP2_STREAM_STATE_RESERVED_LOCAL=3 \
@@ -123,7 +118,7 @@ pub(super) fn make<'s>(
     id: &str,
     names: &[&'static str],
 ) -> JsResult<Local<'s>> {
-    let tables: [HostTableFn; 3] = [https, http2, tls];
+    let tables: [HostTableFn; 1] = [http2];
     let place = place_of(id);
     let (Some(module), Some(table)) = (
         place.and_then(|i| MODULES.get(i)),
@@ -198,19 +193,8 @@ fn members(t: &mut HostTable, file: &'static str, names: &mut dyn Iterator<Item 
     }
 }
 
-fn https(t: &mut HostTable) {
-    members(t, "node:https", &mut words(HTTPS));
-    t.getter("globalAgent", no_global_agent).named("get");
-}
-
 fn http2(t: &mut HostTable) {
     members(t, "node:http2", &mut words(HTTP2));
-}
-
-fn tls(t: &mut HostTable) {
-    members(t, "node:tls", &mut words(TLS));
-    t.getter("rootCertificates", no_certificates).named("get");
-    t.getter("DEFAULT_CIPHERS", no_ciphers).named("get");
 }
 
 /// The table of each class: a table has its own function, whose address names it.
@@ -233,9 +217,7 @@ macro_rules! classes {
 }
 
 classes! {
-    "https" "node:https": "Agent" "Server";
     "http2" "node:http2": "Http2ServerRequest" "Http2ServerResponse";
-    "tls" "node:tls": "SecureContext" "TLSSocket" "Server";
 }
 
 // ---- the values -------------------------------------------------------------------------------------
@@ -264,25 +246,17 @@ fn http2_constants<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
 
 /// The value of the name `name` of `module`, which is no function and no class.
 fn value_of<'s>(cx: &mut Cx<'s>, module: &str, name: &str) -> JsResult<Local<'s>> {
-    let text = match (module, name) {
+    match (module, name) {
         ("http2", "sensitiveHeaders") => {
             let text = calls::text(cx, name)?;
-            return Ok(cx.new_symbol(text)?.into());
+            Ok(cx.new_symbol(text)?.into())
         }
-        ("http2", "constants") => return Ok(http2_constants(cx)?.into()),
-        ("tls", "CLIENT_RENEG_LIMIT") => return Ok(Local::int32(3)),
-        ("tls", "CLIENT_RENEG_WINDOW") => return Ok(Local::int32(600)),
-        ("tls", "DEFAULT_ECDH_CURVE") => "auto",
-        ("tls", "DEFAULT_MIN_VERSION") => "TLSv1.2",
-        ("tls", "DEFAULT_MAX_VERSION") => "TLSv1.3",
-        _ => {
-            return Err(calls::type_error(
-                cx,
-                "ep9_rt: a name of a module with no value",
-            ));
-        }
-    };
-    calls::text(cx, text)
+        ("http2", "constants") => Ok(http2_constants(cx)?.into()),
+        _ => Err(calls::type_error(
+            cx,
+            "ep9_rt: a name of a module with no value",
+        )),
+    }
 }
 
 // ---- what is not built ------------------------------------------------------------------------------
@@ -325,28 +299,6 @@ fn no_class<'s>(
     missing(cx, data, "class ", &name, "")
 }
 
-/// A getter for a value with work behind it: no named export, and not enumerable (node: it is), so a copy of
-/// the module does not read it.
-macro_rules! no_value {
-    ($($f:ident $name:literal;)*) => {$(
-        fn $f<'s>(
-            cx: &mut Cx<'s>,
-            _this: Local<'s>,
-            args: Args<'s>,
-            _nt: Local<'s>,
-        ) -> JsResult<Local<'s>> {
-            let data = Data::of(cx, &args)?;
-            missing(cx, data, "", $name, "")
-        }
-    )*};
-}
-
-no_value! {
-    no_global_agent "globalAgent";
-    no_certificates "rootCertificates";
-    no_ciphers "DEFAULT_CIPHERS";
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -369,11 +321,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            values.join(" "),
-            "http2.constants http2.sensitiveHeaders tls.CLIENT_RENEG_LIMIT tls.CLIENT_RENEG_WINDOW tls.DEFAULT_ECDH_CURVE \
-             tls.DEFAULT_MIN_VERSION tls.DEFAULT_MAX_VERSION"
-        );
+        assert_eq!(values.join(" "), "http2.constants http2.sensitiveHeaders");
         assert!(names("node:dgram").is_none() && names("https").is_none());
     }
 }

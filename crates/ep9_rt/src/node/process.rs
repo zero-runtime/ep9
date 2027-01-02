@@ -448,10 +448,10 @@ fn features_table(t: &mut HostTable) {
     t.boolean("debug", false).attrs(all);
     t.boolean("uv", true).attrs(all);
     t.boolean("ipv6", true).attrs(all);
-    t.boolean("tls_alpn", false).attrs(all);
-    t.boolean("tls_sni", false).attrs(all);
-    t.boolean("tls_ocsp", false).attrs(all);
-    t.boolean("tls", false).attrs(all);
+    t.boolean("tls_alpn", true).attrs(all);
+    t.boolean("tls_sni", true).attrs(all);
+    t.boolean("tls_ocsp", true).attrs(all);
+    t.boolean("tls", true).attrs(all);
     t.boolean("openssl_is_boringssl", true).attrs(all);
     t.getter("cached_builtins", feature_true).enumerable();
     t.getter("require_module", feature_true).enumerable();

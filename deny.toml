@@ -48,7 +48,7 @@ crate = "foldhash"
 allow = ["Zlib"]
 crate = "zlib-rs"
 
-# The cryptography of node:crypto (crates/ep9_crypto): aws-lc, a fork of BoringSSL.
+# The cryptography of node:crypto (crates/ep9_crypto) and node:tls: aws-lc, a fork of BoringSSL.
 [[licenses.exceptions]]
 allow = ["ISC", "BSD-3-Clause"]
 crate = "aws-lc-sys"
@@ -68,3 +68,21 @@ crate = "alloc-no-stdlib"
 [[licenses.exceptions]]
 allow = ["BSD-3-Clause"]
 crate = "alloc-stdlib"
+
+# TLS of node:tls and node:https (crates/ep9_tls): rustls is Apache-2.0, ISC or MIT; what is below it is not. ISC asks for
+# the notice, as BSD-3-Clause does (THIRD-PARTY-LICENSE).
+[[licenses.exceptions]]
+allow = ["ISC"]
+crate = "aws-lc-rs"
+
+[[licenses.exceptions]]
+allow = ["ISC"]
+crate = "rustls-webpki"
+
+[[licenses.exceptions]]
+allow = ["ISC"]
+crate = "untrusted"
+
+[[licenses.exceptions]]
+allow = ["BSD-3-Clause"]
+crate = "subtle"

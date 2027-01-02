@@ -73,7 +73,7 @@ pub(super) const ON_TIMEOUT: u64 = 6;
 /// The most headers that one callback gets.
 const MOST_FIELDS: usize = 32;
 /// `--max-http-header-size` with no flag.
-const MAX_HEAD: u64 = 16 * 1024;
+pub(super) const MAX_HEAD: u64 = 16 * 1024;
 /// A copy buffer above this size is not kept for the next call.
 const KEPT_BYTES: usize = 256 * 1024;
 /// What a parser says after a throw in a part of a body or in a list of headers.

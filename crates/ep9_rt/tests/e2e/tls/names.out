@@ -1,0 +1,62 @@
+callback
+  server secure false null localhost false
+  client prime256v1 256 secure true null false bye
+[ 'localhost', 'localhost', true ]
+callback later
+  server secure false null localhost false
+  client prime256v1 256 secure true null false bye
+callback, native context
+  server secure false null localhost false
+  client prime256v1 256 secure true null false bye
+callback, none
+  server secure false null localhost false
+  client rsa 2048 secure true null false bye
+callback and protocols
+  server secure false null localhost h2
+  client prime256v1 256 secure true null h2 bye
+no name
+  server secure false null false false
+  client rsa 2048 secure true null false bye
+3
+protocols
+  server secure false null localhost http/1.1
+  client secure true null http/1.1 bye
+protocols of the server alone
+  server secure false null localhost false
+  client secure true null false bye
+protocols of the client alone
+  server secure false null localhost false
+  client secure true null false bye
+protocols as bytes
+  server secure false null localhost x
+  client secure true null x bye
+protocol callback
+  server secure false null localhost b
+  client secure true null b bye
+[ 'localhost', 'a,b' ]
+TLSv1.2 localhost localhost 2048
+TLSv1.2 x.ep9.example ec.ep9.example 256
+TLSv1.2 X.EP9.example ec.ep9.example 256
+TLSv1.2 a.ep9.example localhost 256
+TLSv1.2 x.y.ep9.example localhost 2048
+TLSv1.2 ep9.example localhost 2048
+localhost ec.ep9.example 256
+localhost localhost 2048
+ERR_INVALID_ARG_TYPE
+TLSv1.3 localhost localhost 2048
+TLSv1.3 x.ep9.example ec.ep9.example 256
+TLSv1.3 X.EP9.example ec.ep9.example 256
+TLSv1.3 a.ep9.example localhost 256
+TLSv1.3 x.y.ep9.example localhost 2048
+TLSv1.3 ep9.example localhost 2048
+localhost ec.ep9.example 256
+localhost localhost 2048
+ERR_INVALID_ARG_TYPE
+ERR_INVALID_ARG_TYPE The "name" argument must be of type string. Received type number (1)
+ERR_TLS_SNI_FROM_SERVER Cannot issue SNI from a TLS server-side socket
+an address secure true null false bye
+DeprecationWarning DEP0123 Setting the TLS ServerName to an IP address is not permitted by RFC 6066. This will be ignored in a future version.
+[Object: null prototype] { C: 'XX', O: 'ep9 tests', CN: 'a client' } [Object: null prototype] { C: 'XX', O: 'ep9 tests', CN: 'ep9 test CA' } [Object: null prototype] { C: 'XX', O: 'ep9 tests', CN: 'localhost' } undefined true
+client
+  server secure true null localhost false
+  client secure true null false bye

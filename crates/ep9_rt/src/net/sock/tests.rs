@@ -9,8 +9,9 @@
 //! | `a_full_run_that_the_system_takes_ends_the_turn_too` | the same, on a socket with room |
 //! | `what_keeps_the_loop_alive` | an `unref` listener, a socket that does not read, a request with no reference |
 //! | `an_id_is_free_after_its_close_was_heard` | the slot of a closed socket |
+//! | `a_server_that_thinks_takes_no_more` | TLS: the bytes that come before the program has answered a ClientHello |
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -391,4 +392,133 @@ fn an_id_is_free_after_its_close_was_heard() {
         send(&lp, c, b"x", None, More::No),
         Wrote::Failed(_)
     ));
+}
+
+/// A client may send as much as it likes behind its ClientHello, while `SNICallback` of the server waits for a file. The
+/// server takes a part of it, and the system keeps the rest.
+#[test]
+fn a_server_that_thinks_takes_no_more() {
+    use ep9_tls::{Answer, ClientOpts, Event, Sealed, Sink, Spec, TlsEngine};
+    const BIG: usize = 32 << 20;
+    let mut hello = Sealed::default();
+    let mut sink = Sink {
+        plain: &mut Vec::new(),
+        out: &mut hello,
+        events: &mut VecDeque::new(),
+    };
+    let context = ep9_tls::Context::new(Spec::default());
+    TlsEngine::client().start(&context, ClientOpts::default(), &mut sink);
+    let bytes = Rc::new([hello.filled(), &vec![b'x'; BIG]].concat());
+
+    let lp = new_loop();
+    let (_, client) = two(&lp);
+    let server: Rc<Cell<u32>> = Rc::default();
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let (to, out) = (Rc::clone(&server), Rc::clone(&log));
+    let mut h = host(
+        &lp,
+        "a_server_that_thinks",
+        Box::new(move |lp, id, e| match e {
+            SockEvent::Connected(_) => {
+                // (Windows takes all of a large write at once, and keeps what the server does not read)
+                match send(lp, id, &bytes, None, More::No) {
+                    Wrote::Failed(e) => panic!("{e}"),
+                    Wrote::All if !cfg!(windows) => panic!("the system took all of it"),
+                    Wrote::All | Wrote::Waits => {}
+                }
+            }
+            SockEvent::Accepted(r) => {
+                lp.sock_close(id);
+                let new = *r.as_ref().unwrap();
+                to.set(new);
+                let setup = Setup::new(ep9_tls::Context::new(Spec::default()));
+                lp.socks(|net| net.sock_secure(new, (TlsEngine::server(), setup), false))
+                    .unwrap();
+                lp.sock_read_start(new, false).unwrap();
+            }
+            SockEvent::Tls(event) => {
+                if let Some(Event::Failed(_)) = &**event {
+                    lp.sock_close(id);
+                }
+                let name = format!("{event:?}");
+                let name = name.split(['(', ' ', ')']).nth(1).unwrap_or_default();
+                out.borrow_mut().push(name.to_owned());
+            }
+            // (the server has gone)
+            SockEvent::Written(_) => lp.sock_close(id),
+            e => panic!("{e:?}"),
+        }),
+    );
+    let (mut last, mut same) = ((0, 0), 0);
+    while same < 500 {
+        lp.run(&mut h, RunMode::NoWait);
+        let id = server.get();
+        let held = lp.socks(|net| net.sock_look(id, |e, _| e.rest().len()));
+        let now = (held.unwrap_or(0), lp.socks(|net| net.sock_counts(client)).2);
+        assert!(now.0 <= 2 << 16, "{now:?}");
+        same = if now == last && now.0 > 0 {
+            same + 1
+        } else {
+            0
+        };
+        last = now;
+    }
+    assert!(cfg!(windows) || last.1 > 0, "the client has sent all");
+    assert_eq!(*log.borrow(), ["Hello"]);
+    lp.socks(|net| {
+        net.sock_engine(server.get(), |engine, s, sink| {
+            let a = Answer {
+                first: &s.context,
+                context: &s.context,
+                protocol: None,
+                session: None,
+                keeps_sessions: false,
+                ocsp: None,
+                asks_cert: false,
+                needs_cert: false,
+                wants_keylog: false,
+            };
+            engine.answer(a, sink);
+        })
+    });
+    run(&mut h);
+    assert_eq!(*log.borrow(), ["Hello", "Failed"]);
+}
+
+/// `destroySSL` of a connection that is read: the read fails, so the program closes the socket. (node 24.22.1 ends with a failed
+/// assertion there, so no program can compare it.)
+#[test]
+fn a_connection_that_the_program_let_go() {
+    let lp = new_loop();
+    let (_, client) = two(&lp);
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let out = Rc::clone(&log);
+    let mut h = host(
+        &lp,
+        "a_connection_that_the_program_let_go",
+        Box::new(move |lp, id, e| match e {
+            SockEvent::Connected(_) => {}
+            SockEvent::Accepted(r) => {
+                lp.sock_close(id);
+                let new = *r.as_ref().unwrap();
+                let setup = Setup::new(ep9_tls::Context::new(ep9_tls::Spec::default()));
+                let engine = ep9_tls::TlsEngine::server();
+                lp.socks(|net| net.sock_secure(new, (engine, setup), false))
+                    .unwrap();
+                lp.sock_read_start(new, false).unwrap();
+                lp.socks(|net| net.sock_end_tls(new));
+            }
+            SockEvent::ReadFailed(e) => {
+                let again = lp.sock_read_start(id, false).unwrap_err();
+                let codes = [e.raw_os_error(), again.raw_os_error()];
+                out.borrow_mut()
+                    .push(format!("{}", codes == [super::invalid().raw_os_error(); 2]));
+                lp.sock_close(id);
+                lp.sock_close(client);
+            }
+            e => panic!("{e:?}"),
+        }),
+    );
+    run(&mut h);
+    assert_eq!(*log.borrow(), ["true"]);
 }

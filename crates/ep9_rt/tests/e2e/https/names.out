@@ -1,0 +1,20 @@
+localhost::::::::::::::::::::::
+localhost::::::::::::::::::::::
+a:1:::1:6:/x::::::::::::::::::::
+0.0.0.0:443:192.168.1.1:ca:cert:dynamic:ciphers:key:pfx:false:localhost:TLSv1.2:TLSv1.3:secureProtocol:c1,c2:false:ecdhCurve:dhparam:0:sessionIdContext:"sigalgs":privateKeyIdentifier:privateKeyEngine
+a::::::::::::::::::::::
+a::::::::::b::::::::::::
+a::::::::::::::::::::::
+localhost:::::::::x:p:y:z:w:p::::::::::::::
+localhost::::::::::::::::::::["a","b"]::
+localhost::::::::::::::::::::::
+a::
+{ map: { b: 'B', c: 'C' }, list: [ 'b', 'c' ] } undefined C
+{ map: { c: 'C' }, list: [ 'c' ] }
+c,d
+true 1 x: 100
+true 443 https: 100
+true 443 https: 100
+mine 127.0.0.1 1 name.example function
+true
+ECONNREFUSED 1

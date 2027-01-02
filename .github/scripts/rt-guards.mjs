@@ -24,7 +24,7 @@
 //               URL-CRATE), ep9_http (DL RT-NET-DEPS), ep9_inspector (the protocol of the
 //               debugger, M4 exit 5; no dependency), ep9_napi (native addons; optional), ep9_os and
 //               ep9_platform (calls of the system), ep9_zlib (the codecs of node:zlib), ep9_crypto (what is
-//               below node:crypto), and the
+//               below node:crypto), ep9_tls (TLS of node:tls), and the
 //               exact registry pins oxc_resolver = "=11.25.1" (plan 07:20; stage 2), tokio = { version =
 //               "=1.55.0", features = ["net", "rt", "time"] } (plan 07:18; DL RT-NET-DEPS: the
 //               feature list of that row) and mio = { version = "=1.2.6", default-features = false,
@@ -73,6 +73,8 @@
 //   CRYPTOCRATE crates/ep9_crypto (what is below node:crypto): the ZLIBCRATE rule with the dependencies of CRYPTO_DEPS
 //               (aws-lc-sys at its exact pin, the only C code of ep9), but #![deny(unsafe_code)] and `unsafe` only in
 //               src/ffi. dep-guards.sh checks 45 and 46 read the graph
+//   TLSCRATE    crates/ep9_tls (TLS of node:tls): the ZLIBCRATE rule with the dependencies and exact pins of TLS_DEPS. Its C
+//               code is the one of ep9_crypto. dep-guards.sh checks 47 and 48 read the graph
 //   OSCRATE     crates/ep9_os (the calls of the system that ep9_rt, which has no unsafe code, needs) has
 //               #![deny(unsafe_code)] in src/lib.rs, and `unsafe` only in src/unix.rs, src/windows.rs,
 //               src/random.rs and files of src/pipe, src/files, src/folder and src/watch (OS_UNSAFE). dep-guards.sh
@@ -126,11 +128,19 @@ const CRYPTO_DEPS = {
   ep9_bytecode: { path: '../ep9_bytecode' },
   ep9_platform: { path: '../ep9_platform' },
 };
+// TLS: rustls with aws-lc, which is C code and assembler. No logging, no `prefer-post-quantum` (the groups are ours).
+const TLS_CRATE = 'crates/ep9_tls';
+const TLS_DEPS = {
+  'aws-lc-rs': { version: '=1.20.0', 'default-features': false, features: ['aws-lc-sys'] },
+  ep9_crypto: { path: '../ep9_crypto' },
+  rustls: { version: '=0.23.49', 'default-features': false, features: ['std', 'tls12', 'aws-lc-rs'] },
+  'rustls-native-certs': '=0.8.5',
+};
 // The calls of the system: the only crate of the runtime with unsafe code but ep9_crypto, in these files.
 const OS_CRATE = 'crates/ep9_os';
 const OS_UNSAFE = ['unix', 'windows', 'random', 'pipe/unix', 'pipe/windows', 'socket/unix', 'socket/windows', 'socket/udp/unix', 'socket/udp/windows', 'dns/macos', 'dns/windows', 'files/linux', 'files/macos', 'files/windows', 'folder/windows', 'watch/linux', 'watch/macos', 'watch/windows'].map((f) => `${OS_CRATE}/src/${f}.rs`);
 // The crates of the join (MEMBER), and the lock files that they had before it: none may come back.
-const JOINED = [RT, URL_CRATE, HTTP_CRATE, OS_CRATE, ZLIB_CRATE, CRYPTO_CRATE];
+const JOINED = [RT, URL_CRATE, HTTP_CRATE, OS_CRATE, ZLIB_CRATE, CRYPTO_CRATE, TLS_CRATE];
 const OWN_LOCK_FILES = [...JOINED.map((c) => `${c}/Cargo.lock`), `${RT}/lock-extra.txt`];
 // H40 rule A-2 and DL URL-CRATE: the 5 engine crates and ep9_url (the URL class of research 38 phase U4);
 // DL RT-NET-DEPS: ep9_http (the request bridge of R40 W4-4). ep9_inspector: the protocol of the
@@ -138,8 +148,8 @@ const OWN_LOCK_FILES = [...JOINED.map((c) => `${c}/Cargo.lock`), `${RT}/lock-ext
 // (libc and windows-sys only: dep-guards.sh checks 36 and 37). ep9_platform: signals, child
 // processes and the time zone, which H28 keeps there. ep9_napi: native addons, optional (feature `napi`;
 // dep-guards.sh checks 39 to 41). ep9_zlib: the codecs of node:zlib. ep9_crypto: what is below node:crypto
-// (dep-guards.sh checks 45 and 46).
-const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_crypto', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector', 'ep9_napi', 'ep9_os', 'ep9_platform', 'ep9_zlib'];
+// (dep-guards.sh checks 45 and 46). ep9_tls: TLS of node:tls (47 and 48).
+const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_crypto', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector', 'ep9_napi', 'ep9_os', 'ep9_platform', 'ep9_tls', 'ep9_zlib'];
 const OPTIONAL = ['ep9_napi'];
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
 // one exact form each: a string pin, or the exact table with this key order (show() compares).
@@ -386,8 +396,8 @@ export function load(root) {
       rust.set(rel, read(rel));
     }
   }
-  // crates/ep9_http (HTTPCRATE), crates/ep9_zlib (ZLIBCRATE) and crates/ep9_crypto (CRYPTOCRATE) are read when they are there, as crates/ep9c below.
-  for (const dir of [HTTP_CRATE, ZLIB_CRATE, CRYPTO_CRATE].flatMap((c) => [join(root, c, 'src'), join(root, c, 'tests')])) {
+  // crates/ep9_http (HTTPCRATE), ep9_zlib (ZLIBCRATE), ep9_crypto (CRYPTOCRATE) and ep9_tls (TLSCRATE) are read when they are there, as crates/ep9c below.
+  for (const dir of [HTTP_CRATE, ZLIB_CRATE, CRYPTO_CRATE, TLS_CRATE].flatMap((c) => [join(root, c, 'src'), join(root, c, 'tests')])) {
     if (!existsSync(dir)) continue;
     for (const p of walk(dir, '.rs', [])) {
       const rel = relative(root, p).split(sep).join('/');
@@ -419,13 +429,15 @@ export function load(root) {
     zlibBuildRs: existsSync(join(root, ZLIB_CRATE, 'build.rs')),
     cryptoToml: maybe(`${CRYPTO_CRATE}/Cargo.toml`),
     cryptoBuildRs: existsSync(join(root, CRYPTO_CRATE, 'build.rs')),
+    tlsToml: maybe(`${TLS_CRATE}/Cargo.toml`),
+    tlsBuildRs: existsSync(join(root, TLS_CRATE, 'build.rs')),
     rust,
   };
 }
 
 // ---- the checks ----------------------------------------------------------------------------
 
-/** HTTPCRATE, ZLIBCRATE and CRYPTOCRATE: `crate` has exactly the dependencies `pins`, and no build script of its own. Unsafe code: none, or only below `unsafeIn`. */
+/** HTTPCRATE, ZLIBCRATE, CRYPTOCRATE and TLSCRATE: `crate` has exactly the dependencies `pins`, and no build script of its own. Unsafe code: none, or only below `unsafeIn`. */
 function pinned(input, crate, toml, hasBuildRs, pins, unsafeIn) {
   if (toml === null) return { errs: [`${crate}/Cargo.toml is missing`] };
   const tables = parseToml(toml);
@@ -620,7 +632,7 @@ export const CHECKS = {
     const local = new Set(lockPackages(input.rootLock).packages.filter((p) => p.source === undefined).map((p) => p.name));
     // The text of a name with no quotes and no spaces: `[profile . "release"]` is profile.release.
     const plain = (n) => n.replace(/["'\s]/g, '');
-    const tomls = { [RT]: input.rtToml, [URL_CRATE]: input.urlToml, [HTTP_CRATE]: input.httpToml, [OS_CRATE]: input.osToml, [ZLIB_CRATE]: input.zlibToml, [CRYPTO_CRATE]: input.cryptoToml };
+    const tomls = { [RT]: input.rtToml, [URL_CRATE]: input.urlToml, [HTTP_CRATE]: input.httpToml, [OS_CRATE]: input.osToml, [ZLIB_CRATE]: input.zlibToml, [CRYPTO_CRATE]: input.cryptoToml, [TLS_CRATE]: input.tlsToml };
     for (const crate of JOINED) {
       if (Array.isArray(ex) && ex.includes(crate)) errs.push(`the root [workspace] exclude has "${crate}"`);
       if (!local.has(crate.slice('crates/'.length))) errs.push(`the root Cargo.lock has no path package of ${crate}`);
@@ -936,6 +948,10 @@ export const CHECKS = {
     return pinned(input, CRYPTO_CRATE, input.cryptoToml, input.cryptoBuildRs, CRYPTO_DEPS, `${CRYPTO_CRATE}/src/ffi/`);
   },
 
+  TLSCRATE(input) {
+    return pinned(input, TLS_CRATE, input.tlsToml, input.tlsBuildRs, TLS_DEPS);
+  },
+
   OSCRATE(input) {
     const errs = [];
     const lib = input.rust.get(`${OS_CRATE}/src/lib.rs`);
@@ -1043,7 +1059,7 @@ export function runChecks(input) {
 // ---- the self-test -------------------------------------------------------------------------
 
 /** A field name that is a Rust file (a key of `input.rust`). */
-const isRustField = (field) => field.startsWith(`${RT}/`) || field.startsWith(`${HTTP_CRATE}/`) || field.startsWith(`${OS_CRATE}/`) || field.startsWith(`${ZLIB_CRATE}/`) || field.startsWith(`${CRYPTO_CRATE}/`);
+const isRustField = (field) => field.startsWith(`${RT}/`) || field.startsWith(`${HTTP_CRATE}/`) || field.startsWith(`${OS_CRATE}/`) || field.startsWith(`${ZLIB_CRATE}/`) || field.startsWith(`${CRYPTO_CRATE}/`) || field.startsWith(`${TLS_CRATE}/`);
 
 /** A copy of `input` with `f` applied to one field or one Rust file. */
 function mutate(input, field, f) {
@@ -1182,6 +1198,14 @@ const MUTANTS = [
   ['CRYPTOCRATE', `${CRYPTO_CRATE}/src/lib.rs`, sub(/^#!\[deny\(unsafe_code\)\]$/m, ''), 'no deny in src/lib.rs'],
   ['CRYPTOCRATE', `${CRYPTO_CRATE}/src/key.rs`, add('fn f() { unsafe {} }'), 'an unsafe block outside src/ffi'],
   ['CRYPTOCRATE', 'cryptoBuildRs', () => true, 'a build.rs'],
+  // crates/ep9_tls: the same rule with its 4 dependencies, and no unsafe code.
+  ['MEMBER', 'tlsToml', add('[profile.release]\nlto = false'), 'an ep9_tls profile table'],
+  ['TLSCRATE', 'tlsToml', sub('rustls-native-certs = "=0.8.5"', 'rustls-native-certs = "=0.8.5"\nring = "=0.17.14"'), 'another crypto library'],
+  ['TLSCRATE', 'tlsToml', sub('"std", "tls12", "aws-lc-rs"', '"std", "tls12", "aws-lc-rs", "logging"'), 'another feature of rustls'],
+  ['TLSCRATE', 'tlsToml', sub('"=0.23.49"', '"0.23.49"'), 'a pin that is not exact'],
+  ['TLSCRATE', `${TLS_CRATE}/src/lib.rs`, sub(/^#!\[forbid\(unsafe_code\)\]$/m, ''), 'no forbid in src/lib.rs'],
+  ['TLSCRATE', `${TLS_CRATE}/src/engine.rs`, add('fn f() { unsafe {} }'), 'an unsafe block'],
+  ['TLSCRATE', 'tlsBuildRs', () => true, 'a build.rs'],
   // crates/ep9_os: unsafe code in the files of OS_UNSAFE.
   ['OSCRATE', `${OS_CRATE}/src/lib.rs`, sub(/^#!\[deny\(unsafe_code\)\]$/m, ''), 'no deny in src/lib.rs'],
   ['OSCRATE', `${OS_CRATE}/src/linux.rs`, add('fn f() { unsafe {} }'), 'an unsafe block outside OS_UNSAFE'],

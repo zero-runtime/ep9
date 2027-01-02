@@ -1,0 +1,27 @@
+200 hi /1 false
+200 hi /2 true
+200 hi /1 false
+200 hi /2 true
+200 hi /1 false
+200 hi /2 true
+200 hi / false
+3
+ERR_TLS_CERT_ALTNAME_INVALID Hostname/IP does not match certificate's altnames: Host: example.org. is not in the cert's altnames: DNS:localhost, DNS:*.ep9.example, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1, URI:https://ep9.example/a undefined 0
+ERR_PROXY_TUNNEL Failed to establish tunnel to localhost:N via http://127.0.0.1:N: HTTP/1.1 403 Forbidden 403 0
+ERR_PROXY_TUNNEL Connection to establish proxy tunnel ended unexpectedly undefined 0
+ERR_PROXY_TUNNEL Proxy response headers exceeded N bytes undefined 0
+ERR_PROXY_TUNNEL Failed to establish tunnel to localhost:N via http://127.0.0.1:N: garbage NaN 0
+ERR_PROXY_TUNNEL Connection to establish proxy tunnel timed out after ms undefined 1
+ECONNREFUSED connect ECONNREFUSED 127.0.0.1:1 undefined 0
+200 hi / false
+Warning Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variabl
+proxied http://localhost:81/x
+CONNECT localhost:PORT undefined keep-alive
+CONNECT localhost:PORT Basic bWU6YSBi keep-alive
+CONNECT localhost:PORT undefined keep-alive
+CONNECT localhost:PORT undefined undefined
+CONNECT localhost:PORT undefined undefined
+CONNECT localhost:PORT undefined undefined
+CONNECT localhost:PORT undefined undefined
+CONNECT localhost:PORT undefined undefined
+CONNECT localhost:PORT undefined undefined

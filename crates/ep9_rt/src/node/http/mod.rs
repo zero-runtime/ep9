@@ -43,6 +43,7 @@
 //! | `client.rs` | `ClientRequest`, `request`, `get`; `WebSocket` and `CloseEvent` are names that throw |
 //! | `agent.rs` | `Agent`, `globalAgent`: the pool of the sockets of a client |
 //! | `proxy.rs` | the option `proxyEnv` of an agent |
+//! | `https/` | `node:https` |
 //!
 //! All JS values live in one record ([`H`], items [`It`]), the closure data of each function here (H40 rule 4),
 //! kept as `K.mods["ep9:http"]`. The state of a parser is Rust data by its id ([`State`]); no borrow of it lives
@@ -58,6 +59,7 @@
 mod agent;
 mod client;
 mod common;
+mod https;
 mod incoming;
 mod outgoing;
 mod parser;
@@ -164,6 +166,8 @@ items! {
     EmitFreeNt EmitAbortNt OnSocketNt ParserIncoming FreeSocketError EnableKeylog
     // the last name of a pool, as a key
     PoolName
+    // --- of https/ only ---
+    Tls TlsServer HttpsServer HttpsAgent HttpsExports HttpsPoolName KCheckIdentity CheckCount OnTlsClientError
 }
 
 names! {
@@ -247,7 +251,7 @@ names! {
     // events
     Response "response" Close "close" Error "error" Drain "drain" Free "free" AgentRemove "agentRemove"
     Connect "connect" Abort "abort" Continue "continue" Information "information" NewListener "newListener"
-    Keylog "keylog"
+    Keylog "keylog" Session "session"
 }
 
 // ---- small helpers: one copy of the code for this folder ----------------------------------------------------
@@ -657,6 +661,7 @@ fn exports(t: &mut HostTable) {
 pub(super) fn names(id: &str) -> Option<&'static [&'static str]> {
     Some(match id {
         "node:http" => NAMES,
+        "node:https" => https::NAMES,
         "node:_http_common" => common::NAMES,
         "node:_http_incoming" => incoming::NAMES,
         "node:_http_outgoing" => outgoing::NAMES,
@@ -681,6 +686,7 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: &str) -> JsR
         _ => {
             make_module_values(cx, h)?;
             match id {
+                "node:https" => return https::make(cx, h),
                 "node:_http_server" => server::exports,
                 "node:_http_client" => client::exports,
                 "node:_http_agent" => agent::exports,

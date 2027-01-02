@@ -1,0 +1,9 @@
+missing tls 0 0 true 118 1 true true
+missing https 0 undefined undefined undefined 1 true true
+missing _tls_common 0 undefined undefined undefined 1 true true
+empty tls 0 0 true 118 0 true true
+words tls 0 0 true 118 0 true true
+good tls 0 1 true 119 0 true true
+two tls 0 2 true 120 0 true true
+broken tls 0 0 true 118 1 true true
+half-good tls 0 1 true 119 1 true true

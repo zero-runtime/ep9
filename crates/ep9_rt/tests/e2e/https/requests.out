@@ -1,0 +1,53 @@
+Agent,globalAgent,Server,createServer,get,request Server Agent 443 https: 100 true true true
+true 0 5000 60000 null <Buffer 08 68 74 74 70 2f 31 2e 31> false
+get {"status":200,"t":"GET /a?b=c 0 true false false ","reused":false,"session":false,"authorized":true,"protocol":"https:","host":"127.0.0.1:PORT"}
+post {"status":200,"t":"POST /p 100000 true false false ","reused":true,"session":false,"authorized":true,"protocol":"https:","host":"127.0.0.1:PORT"}
+no ca {"error":"SELF_SIGNED_CERT_IN_CHAIN","message":"self-signed certificate in certificate chain"}
+wrong name {"error":"ERR_TLS_CERT_ALTNAME_INVALID","message":"Hostname/IP does not match certificate's altnames: Host: example.org. is not in the cert's altnames: DNS:localhost, DNS:*.ep9.example, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1, URI:https://ep9.example/a"}
+loose {"status":200,"t":"GET / 0 true false false ","reused":false,"session":false,"authorized":false,"protocol":"https:","host":"127.0.0.1:PORT"}
+client certificate {"status":200,"t":"GET / 0 true true false yes","reused":false,"session":false,"authorized":true,"protocol":"https:","host":"127.0.0.1:PORT"}
+kept {"status":200,"t":"GET /1 0 true false false ","reused":false,"session":false,"authorized":true,"protocol":"https:","host":"127.0.0.1:PORT"}
+kept {"status":200,"t":"GET /2 0 true false false ","reused":false,"session":false,"authorized":true,"protocol":"https:","host":"127.0.0.1:PORT"}
+kept {"status":200,"t":"GET /3 0 true false false ","reused":false,"session":false,"authorized":true,"protocol":"https:","host":"127.0.0.1:PORT"}
+[
+  '127.0.0.1:PORT::-----BEGIN CERTIFICATE-----\n' +
+    'MIIDQDCCAiigAwIBAgIUNcVs3a41bCbzZn6EVqX5NsdkP9owDQYJKoZIhvcNAQEL\n' +
+    'BQAwNzELMAkGA1UEBhMCWFgxEjAQBgNVBAoMCWVwOSB0ZXN0czEUMBIGA1UEAwwL\n' +
+    'ZXA5IHRlc3QgQ0EwIBcNMjcwMTAxMTMyMjMwWhgPMjEyNjEyMDgxMzIyMzBaMDcx\n' +
+    'CzAJBgNVBAYTAlhYMRIwEAYDVQQKDAllcDkgdGVzdHMxFDASBgNVBAMMC2VwOSB0\n' +
+    'ZXN0IENBMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmzrEZSSqEXMv\n' +
+    'BUm/9IYt3JDhVmqoD/XNVVsoU5tb+hZgmDaM9unZsBrIGfbnDc2MURPuJupFIoMx\n' +
+    'YEQmMUyZDsFHOlPouoIFl6pHe2rqEqyUGvl0xrzkUf0uhQqvJMBt2sSE59lzQ4VE\n' +
+    'DPUO5Us5q6d3aYXBqoITbEEhEF7HVYXHevHIZzXLXLjC/4TzvRJxgjB6JK9fVXAH\n' +
+    'zSN30mK8gNIYfdJv0btnvBJMNOy4JeMdI8Gsu3rB8NSuuWWEu24fynIudjReqnnq\n' +
+    '/ZRMBhu7EQz7X7rYKQy27qJbb3Xunvnk7oiA8zoCMRtbCD0MavGvLDJBQJOThrEV\n' +
+    'kePX+1diOwIDAQABo0IwQDAdBgNVHQ4EFgQU0mGW03nYNY5qUKW3EVhR9Gr3gy8w\n' +
+    'DwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwDQYJKoZIhvcNAQELBQAD\n' +
+    'ggEBAHTv43adJwiDgeS3fh5pL3LgYxztpBZbqNcnwZdKgFjfG6E4A2Aukyhug/yD\n' +
+    'mV6e8VGRLqCnVcatcRc/u3IuUgcLSd5PwOmF+eXa8cZU6Y4JpybHG56WagykqqgN\n' +
+    'RsN/9m26Dz2ZkELjP4PY/f/hq/12w5jLtdq2irIHwF5R7iwA0hhp6msF6V9MHBja\n' +
+    '63HPz1JF1Po4mL3xswOs7v/AONiGYcYgNCMGnEhANrr3Q0DVAQfm6c59i38PkFmE\n' +
+    'kyQdlLP5Pc5gw6NpWue9zePiJPHXsHbgMhbSl8d/cRIxgU/ln5AmLFfcdpWh/rSE\n' +
+    'rhJMOptoEFz5w5sqLB6zR2dzUB8=\n' +
+    '-----END CERTIFICATE-----\n' +
+    ':::::::localhost::::::::::::'
+] 1
+first {"status":200,"t":"GET / 0 true false false ","reused":false,"session":false,"authorized":true,"protocol":"https:","host":"127.0.0.1:PORT"}
+second: the session {"status":200,"t":"GET / 0 true false false ","reused":false,"session":true,"authorized":true,"protocol":"https:","host":"127.0.0.1:PORT"}
+1 true
+no sessions {"status":200,"t":"GET / 0 true false false ","reused":false,"session":false,"authorized":true,"protocol":"https:","host":"127.0.0.1:PORT"}
+0
+own check {"status":200,"t":"GET / 0 true false false ","reused":false,"session":null,"authorized":true,"protocol":"https:","host":"127.0.0.1:PORT"}
+own check again {"status":200,"t":"GET / 0 true false false ","reused":false,"session":null,"authorized":true,"protocol":"https:","host":"127.0.0.1:PORT"}
+own check, no {"error":"not example.org localhost","message":"not example.org localhost"}
+3 0
+200 undefined GET /from/url 0 true false false 
+GET /u 0 true false false 
+ERR_INVALID_PROTOCOL Protocol "http:" not supported. Expected "https:"
+ERR_INVALID_PROTOCOL Protocol "http:" not supported. Expected "https:"
+ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS The ALPNCallback and ALPNProtocols TLS options are mutually exclusive
+ERR_SSL_HTTP_REQUEST,HPE_INVALID_METHOD
+a server without TLS "EPROTO"
+false
+ERR_SERVER_NOT_RUNNING

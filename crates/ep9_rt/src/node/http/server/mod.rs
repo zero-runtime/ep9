@@ -191,7 +191,7 @@ pub(super) fn make_classes<'s>(cx: &mut Cx<'s>, h: H<'s>) -> JsResult<()> {
 // ---- small helpers ------------------------------------------------------------------------------------------
 
 /// `v.on(event, f)`.
-fn on_listener<'s>(
+pub(super) fn on_listener<'s>(
     cx: &mut Cx<'s>,
     h: H<'s>,
     v: Local<'s>,
@@ -336,7 +336,12 @@ fn store_options_steps<'s>(
 const MOST: f64 = 9_007_199_254_740_991.0;
 
 /// `storeHTTPOptions.call(this, options)`.
-fn store<'s>(cx: &mut Cx<'s>, h: H<'s>, this: Local<'s>, options: Local<'s>) -> JsResult<()> {
+pub(super) fn store<'s>(
+    cx: &mut Cx<'s>,
+    h: H<'s>,
+    this: Local<'s>,
+    options: Local<'s>,
+) -> JsResult<()> {
     let (no, none) = (Local::boolean(false), Local::undefined());
     for (name, key, own) in [
         ("IncomingMessage", It::KIncomingMessage, It::Incoming),
@@ -515,7 +520,7 @@ fn pre_close_steps<'s>(
 }
 
 /// `httpServerPreClose(server)`.
-fn end_tracking<'s>(cx: &mut Cx<'s>, h: H<'s>, server: Local<'s>) -> JsResult<()> {
+pub(super) fn end_tracking<'s>(cx: &mut Cx<'s>, h: H<'s>, server: Local<'s>) -> JsResult<()> {
     let f = read(cx, server, "closeIdleConnections")?;
     if !f.is_callable() {
         return Err(cx.throw_type_error("server.closeIdleConnections is not a function"));
@@ -676,7 +681,7 @@ fn settle<'s>(
     Ok(Local::undefined())
 }
 
-fn async_dispose<'s>(
+pub(super) fn async_dispose<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     args: Args<'s>,

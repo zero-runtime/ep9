@@ -131,15 +131,20 @@ pub(super) fn make_classes<'s>(cx: &mut Cx<'s>, h: H<'s>) -> JsResult<()> {
         "defaultMaxSockets",
         Local::number(f64::INFINITY),
     )?;
-    // `getGlobalAgent(undefined, Agent)`
+    let options = global_options(cx)?;
+    let agent = cx.construct(class, &[options.into()], class)?;
+    h.put(cx, It::GlobalAgent, agent)
+}
+
+/// The options of `getGlobalAgent(undefined, Agent)`.
+pub(super) fn global_options<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     let options = cx.new_object();
     define(cx, options, "keepAlive", Local::boolean(true))?;
     let lifo = cx.key("lifo").value();
     define(cx, options, "scheduling", lifo)?;
     define(cx, options, "timeout", Local::int32(5000))?;
     define(cx, options, "proxyEnv", Local::undefined())?;
-    let agent = cx.construct(class, &[options.into()], class)?;
-    h.put(cx, It::GlobalAgent, agent)
+    Ok(options)
 }
 
 fn get_global_agent<'s>(
@@ -198,7 +203,12 @@ fn or<'s>(
     Ok(if cx.to_boolean(v) { v } else { other })
 }
 
-fn init<'s>(cx: &mut Cx<'s>, h: H<'s>, this: Local<'s>, given: Local<'s>) -> JsResult<()> {
+pub(super) fn init<'s>(
+    cx: &mut Cx<'s>,
+    h: H<'s>,
+    this: Local<'s>,
+    given: Local<'s>,
+) -> JsResult<()> {
     let emitter = h.item(cx, It::Emitter);
     cx.call(emitter, this, &[])?;
     let own = cx.new_object_with_proto(Local::null());
@@ -469,7 +479,7 @@ fn get_name_steps<'s>(
 }
 
 /// `'host:port:localAddress'`, with `:family` and `:socketPath` if they are there.
-fn pool_name<'s>(cx: &mut Cx<'s>, h: H<'s>, options: Local<'s>) -> JsResult<Local<'s>> {
+pub(super) fn pool_name<'s>(cx: &mut Cx<'s>, h: H<'s>, options: Local<'s>) -> JsResult<Local<'s>> {
     let mut host = at(cx, h, options, Nm::Host)?;
     if !cx.to_boolean(host) {
         host = cx.key("localhost").value();
@@ -872,8 +882,12 @@ fn create_connection_steps<'s>(
     let module = net_module(cx, h)?;
     let config = at(cx, h, this, It::KProxyConfig)?;
     if config.is_object()
-        && let Some(to) = proxy::connection(cx, h, config, &args)?
+        && let Some((is_tls, to)) = proxy::connection(cx, h, config, &args)?
     {
+        if is_tls {
+            let (k, none, [options, done]) = (keep_of(cx, h)?, Local::undefined(), to);
+            return super::super::tls::connect(cx, k, [options, done, none, none], 2);
+        }
         return send(cx, h, module, Nm::Connect, &to);
     }
     let f = at(cx, h, module, Nm::CreateConnection)?;
@@ -1294,7 +1308,7 @@ fn hint_of<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<f64>> {
     })
 }
 
-fn keep_socket_alive_steps<'s>(
+pub(super) fn keep_socket_alive_steps<'s>(
     cx: &mut Cx<'s>,
     h: H<'s>,
     this: Local<'s>,

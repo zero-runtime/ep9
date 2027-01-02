@@ -2,24 +2,26 @@
 
 use ep9_crypto::error::OsslError;
 use ep9_crypto::x509::Cert;
-use ep9_vm::{Cx, JsObject, JsResult, Local, Throw};
+use ep9_vm::{Cx, JsResult, Local, Throw};
 
 use super::{args, calls, data_of_realm, x509};
 
-/// An `X509Certificate`.
-#[expect(dead_code, reason = "node:tls calls it")]
-pub(in crate::node) fn x509_object<'s>(
-    cx: &mut Cx<'s>,
-    cert: &Cert,
-) -> JsResult<Local<'s, JsObject>> {
+/// The `X509Certificate` of the first one of `chain`: undefined if there is none. Each one has the next as its
+/// `issuerCertificate` (node: `X509Certificate::NewWithIssuers`).
+pub(in crate::node) fn x509_object<'s>(cx: &mut Cx<'s>, chain: &[Cert]) -> JsResult<Local<'s>> {
     let data = data_of_realm(cx)?;
-    x509::object(cx, data, Local::undefined(), cert.clone())
+    let mut last = Local::undefined();
+    for cert in chain.iter().rev() {
+        last = x509::with_issuer(cx, data, cert.clone(), last)?.into();
+    }
+    Ok(last)
 }
+
+pub(in crate::node) use super::x509::info_object;
 
 /// The object of `tlsSocket.getPeerCertificate(detailed)` for the chain that the peer sent, its own certificate first:
 /// undefined if there is none. With `detailed` each one has its issuer as `issuerCertificate`, and the last one, if it
 /// signed itself, has itself.
-#[expect(dead_code, reason = "node:tls calls it")]
 pub(in crate::node) fn legacy_cert<'s>(
     cx: &mut Cx<'s>,
     chain: &[Cert],
@@ -49,7 +51,6 @@ pub(in crate::node) fn legacy_cert<'s>(
 }
 
 /// The error of node for an error of the library.
-#[expect(dead_code, reason = "node:tls calls it")]
 pub(in crate::node) fn ossl_error<'s>(cx: &mut Cx<'s>, e: &OsslError) -> Throw {
     args::ossl(cx, e, "")
 }

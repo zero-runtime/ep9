@@ -920,7 +920,9 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 | `node:stream/promises`, `stream.pipeline`, `Readable.from` | `stream/pipeline.rs` (Rust), lazy strict-TS `lib/stream_from.ts` | all (`pipeline`, `Readable.from`, `stream/promises.{finished,pipeline}`, `pumpToNode`, and `pumpToWeb` are Rust on `HostTable` + `crate::flow`; `fromReadable` for legacy streams stays `async function*` in lazy strict-TS, R2) except the parts of a pipeline that need `Duplex.from`, which throw |
 | `node:zlib` | `zlib/` (Rust only) on the crate `ep9_zlib`, and the threads of `pool.rs` | everything of node 24: the 11 classes and their `create` functions, the 22 functions that take all data at once, `crc32`, `codes`, `constants`. The section "node:zlib" below has the differences |
 | `node:http`, `node:_http_common`, `node:_http_incoming`, `node:_http_outgoing`, `node:_http_server`, `node:_http_client`, `node:_http_agent` | `http/` (Rust only; the parser is `ep9_http::node`) | the server (`http/server/`): `createServer`, `Server`, `ServerResponse`, `_connectionListener`, `setupConnectionsTracking`, `storeHTTPOptions`; the messages: `IncomingMessage`, `OutgoingMessage`, `HTTPParser`, the pool of parsers, `METHODS`, `STATUS_CODES`, `validateHeaderName`, `validateHeaderValue`, `maxHeaderSize`, `setMaxIdleHTTPParsers`; the client: `ClientRequest`, `request`, `get`, `Agent`, `globalAgent`. `WebSocket` and `CloseEvent` are names that throw `ERR_METHOD_NOT_IMPLEMENTED`. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
-| `node:https`, `node:http2`, `node:tls` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data are real |
+| `node:https` | `http/https/` (Rust only), on `node:http` and `node:tls` | all: `createServer`, `Server`, `request`, `get`, `Agent`, `globalAgent` (also with the option `proxyEnv`) |
+| `node:tls`, `node:_tls_common`, `node:_tls_wrap` | `tls/` (Rust only) on the crate `ep9_tls` | all names. The section "node:tls and node:https" below has the differences |
+| `node:http2` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data are real |
 
 `node:http`, from the bytes to the program and back:
 
@@ -1573,6 +1575,61 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   read yet, only the new socket has it.
 - Tests: `tests/e2e/net/dgram.js` and `dns_resolver.js` (a name server in the program itself), the unit tests of
   `net/dns/`, `ep9_os::dns` and `ep9_os::socket::udp`.
+
+## node:tls and node:https
+
+```text
+ TLSSocket, Server (node/tls/)      one more net.Socket; its _handle has the methods of TLS too
+   │ bytes of the system ─► net/sock/tls.rs ─► ep9_tls::TlsEngine (rustls, aws-lc) ─► plain bytes ─► 'data'
+   │ socket.write        ─► the same engine ─► records ─► the system, in the same call
+   │ what JS must decide ─► SockEvent::Tls(event) ─► tls/wrap.rs: SNICallback, 'resumeSession', 'OCSPRequest', 'session', ..
+   └ a Duplex of the program in the place of a socket: tls/duplex.rs moves the records
+ https.Server, https.Agent (node/http/https/) ─► the server and the client of node:http; a connection is a TLSSocket
+```
+
+- The protocol is that of rustls: TLS 1.2 with ECDHE and AES-GCM or ChaCha20, and TLS 1.3. Its keys, signatures and the checks of
+  certificate chains are aws-lc (C and assembler; its build needs a C compiler, as Rust itself does on Linux).
+- A record is opened in the buffer of the read, and its plain bytes go to the program as one chunk, as in node; full records
+  (16 KiB) that come together are one chunk of up to 64 KiB. A write is packed and sent in its own call. A connection that waits has
+  no buffer: the connections of a loop share them.
+- rustls asks no certificate check: the chain is checked after the handshake with the rules of node (`checkServerIdentity`,
+  `authorizationError`), and a client holds its last flight back until the program took the server.
+- A server with contexts for names (`addContext`, `SNICallback`): the one for the name gives the certificate and its authorities.
+  The versions, suites, curves, signature algorithms and tickets stay those of the server, so a name makes no server weaker. The
+  curve is the choice of OpenSSL (X25519 where a client has it), not that of rustls.
+- While the program of a server thinks (`SNICallback`, 'resumeSession', 'OCSPRequest'), the connection takes 64 KiB, and the rest
+  waits in the system.
+- The small writes of one turn go out together: the first at once, the next ones as one record.
+- The sessions: a server of TLS 1.2 or 1.3 gives tickets (two for TLS 1.3, as in node); `ticketKeys`, `setTicketKeys`,
+  `sessionTimeout` and the events 'newSession' and 'resumeSession' are there. The buffer that a client gets from `getSession()` is
+  a token of this process (rustls has no bytes for a session): it cannot be stored in a file or sent to another process.
+- The certificates that a program trusts with no `ca`: the list of node 24.22.1 (`ep9_tls/data/roots.der`,
+  `scripts/sync-node-roots.sh`), with `NODE_EXTRA_CA_CERTS` and `tls.setDefaultCACertificates`. Those of the system
+  (`getCACertificates('system')`) are read only if a program asks. A file of `NODE_EXTRA_CA_CERTS` that cannot be read to its
+  end is told when the module is loaded.
+- The code and the text of an error are those of a node that is built with BoringSSL, because aws-lc is one
+  (`ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION`, `error:1000042e:SSL routines:OPENSSL_internal:..`).
+- What rustls does not have, and what happens then:
+
+| Asked for | Here |
+|---|---|
+| TLS 1.0 and 1.1 | the handshake fails (`UNSUPPORTED_PROTOCOL`, or the alert of the peer) |
+| suites with static RSA, CBC, finite fields, PSK | the names are known. They choose nothing: with TLS 1.3 the connection works, with TLS 1.2 alone the handshake fails (`NO_SHARED_CIPHER`, `NO_CIPHERS_AVAILABLE`) |
+| `pskCallback` | no effect and a warning of the process, as node on BoringSSL has no effect |
+| `renegotiate()` | false and `ERR_TLS_RENEGOTIATION_UNSUPPORTED`; a peer that asks gets `no_renegotiation` |
+| `getFinished()`, `getPeerFinished()`, `getTLSTicket()` | `undefined` |
+| `dhparam` | checked (at least 1,024 bits), and not used |
+| `@SECLEVEL=0` and `1` in `ciphers` | they let shorter keys and SHA-1 into a chain, as in node (the level is 2 without them). A peer that signs with an RSA key below 2,048 bits is refused at every level. `3` to `5`: `ERR_SSL_INVALID_COMMAND` |
+| an engine (`clientCertEngine`, `privateKeyEngine`) | `ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED` |
+| `certificateCompression` | refused |
+| `enableTrace()` | no text |
+
+- Other differences: a name that ends in a number (`sni.0`) or is an address is not sent to the server, and a dot at the end of
+  a name is cut off; a client always asks for an OCSP answer, so a server hears 'OCSPRequest' also from a client that did not
+  set `requestOCSP`; a client that goes on with a session of TLS 1.2 gets a new 'session' event; a record with no bytes in the
+  handshake ends the connection (node allows 32 in a row); after a record that is no record the alert is `decode_error`.
+- Tests: `tests/e2e/tls/` and `tests/e2e/https/` (each program gives the bytes of node), `crates/ep9_tls/tests/engine.rs`, the unit
+  tests of `net/sock.rs`.
 
 ## node:zlib
 

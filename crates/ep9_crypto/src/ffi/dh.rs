@@ -6,7 +6,7 @@ use std::ffi::c_int;
 
 use super::bn::{self, Bn};
 use super::pkey::{Dh, Pkey};
-use super::{c, err};
+use super::{Bio, Passphrase, c, err, give_passphrase};
 use crate::key::KeyType;
 use crate::wiped::Wiped;
 
@@ -249,6 +249,22 @@ pub const NAMES: [&str; 8] = [
 
 const _: () = assert!(c::EVP_PKEY_DH == 28, "the number of KeyType::Dh");
 const _: KeyType = KeyType::Dh;
+
+/// The size of the prime of `text`, a PEM block of DH parameters. `None`: it has no such block.
+pub fn bits_of_pem(text: &[u8]) -> Option<u32> {
+    err::clear();
+    let bio = Bio::of_bytes(text)?;
+    let pass = Passphrase(None);
+    let none = std::ptr::null_mut();
+    // SAFETY: live objects; the result is ours.
+    let bits = unsafe {
+        let give = Some(give_passphrase as _);
+        Dh::of(c::PEM_read_bio_DHparams(bio.ptr(), none, give, pass.ptr()))
+            .map(|dh| c::DH_bits(dh.ptr()))
+    };
+    err::clear();
+    bits
+}
 
 #[cfg(test)]
 mod tests {
