@@ -1,0 +1,77 @@
+aes-128-cbc cbc 16 c3e9642f26363af0f03ed120c0a931a10a8dc5cc1c9bf3dba7b68ff7f441c894adfcc685f3a6039842e972d7a1f5e5f3b7204f6dc733a1b0ad50374dec0d4a01aee90b10a04939e74ca1e84642c1a443 true
+aes-192-cbc cbc 16 c65e4cdf47e7ee4e89a820fd84ffad03b72583f514d88434d6146fb466bbd67ada463940bfa3c79d0aaa9b9a1a1d380003f28196a9a3e290a27c674374b2ba5b4d42589db59fe7a58c02fdb2a805167b true
+aes-256-cbc cbc 16 3f343b674978055f8b2a31db3b967c1734a026b0d718be1a468bad540847e8f144b12218a9e648215462734324467be24afaaea230fc8b01817e99875a78b4a62ebeae6b12bf45342553e51eef58c1ab true
+aes-128-ctr ctr 1 525ce9a54671b71639f2962fae64e42404c0a105479dc7fd6e3ff652a2f712d95b5ebe289576c6b5bb93fcdc87afcfea8a46d667233184a54ff6a7ddca6f427bb3a508530c772c6ca63b150a6f true
+aes-256-ctr ctr 1 560c37952d5b50286ee43044c50f1c3c5207b401dc776eba433af5f6ae44a13bcb080962013edf3d2b32c531ba466bc2dcf3b6c4767aaa1ad5f7454c1039ac1099268b04a9d593fefa65ec7b12 true
+aes-128-ecb ecb 16 605787f92e25c3fd7555e2c6a8b6a7202c268b49898bf6a9bfe81a66f9b91de065320b12ce1785f9c1974d6f53b4a41b733125b1f02dbb35231fdbaa3b9d34a39232464f313970873690a64b36bf3c54 true
+aes-256-ecb ecb 16 fb8fae5f53636b7082432af2bccb78de1a940240015e3ec998903d7c2539612d8cf5cbfd9485864ea5df045585650af4d1a07a925da467410f0f9fdacfd37c0c07a9bd967fad7239b7aac53edc3a7005 true
+aes-128-cfb cfb 1 525ce9a54671b71639f2962fae64e424ad01a916bce24d43a5e2adfbad6f16aca86a0f9c74365c98b363d8c63974b34b7a695ec99c952c629606fa6d781c43bcf62211c6d322973f684f7177e3 true
+aes-256-cfb8 cfb 1 564f65ae99d4581482e9bcbf3aea1d02596b63be4af4c945c96bdf03c2f09fcdc774bf2d21718037830ad321575d37bda418c33eaa64824df09b9633351952569c8b9b13e069cc62fb4f2ea008 true
+aes-128-ofb ofb 1 525ce9a54671b71639f2962fae64e424d552816fd8d50e9571ce3d2fbce768f9669b7492eb60e5131dee12859ce8734a95f012eaf4191580a8c1639b4ba9c74ccb0a15bc401618c0a1444d9bc1 true
+des-ede3-cbc cbc 8 94a209bb1383330ae1aefa427a033f0b278fe4891d0a6a2608bcb8002aefe132fe2eb259bf16117fefc1ea2b221d36af077d7d3ffbc2e759bcad78f04243700b695f211c19389074ffbf369940c51760 true
+aes-256-xts xts 1 34fba34641ac832477d460e386fa9b2a1eda811603f026b933b0028afa06257cb6c2d381eaa5713ab158611d2824426bd54ee4d698fcca678ca3c55c6f57611d1d5b4094e6a9709539a98a34ee true
+chacha20 stream  67f902a8648afd57740c26abd6c8111fd82b86c166081e4761f4ff1eef4b5541e96e822d1a06539fea38731b6a1408c6f4431ddc95690a86cfb8b508f843485ddf64b437af8c67e58b086e21d2 true
+aes-128-gcm dbe8a912b8687bd2a54838e3d086843b52b23d600f648a3cf44976947d52fec470a8e1dd889e71fe33ca76cbceb9e53d1e79f4edc9605c4a7e970c80779d6ab2f6971afbd44a5b198b36a7fae9 db328a917dea6ff0df1fe6cdbabb1ccf true Unsupported state or unable to authenticate data
+aes-256-gcm 6869520105e772175406c2b792f8074789c8c4bb185b7897692a6edc76813116cd7f0d3427b8085a45e3c43275091a73a86fbe58ad32b591c9696c2b47048ec267ae0b01fe22c84f4ba553b06e 17c706a7eefc3f01b45d16753f5c7c9f true Unsupported state or unable to authenticate data
+aes-128-gcm dbe8a912b8687bd2a54838e3d086843b52b23d600f648a3cf44976947d52fec470a8e1dd889e71fe33ca76cbceb9e53d1e79f4edc9605c4a7e970c80779d6ab2f6971afbd44a5b198b36a7fae9 db328a917dea6ff0df1fe6cd true Unsupported state or unable to authenticate data
+aes-128-ccm 31a32a387dc354c26f4a4c7d965156a80d431993241f9bc532cb2267dbbc7ea099cc9894f0f7a2dfa1493848e9076e70790bd76aa36415124079774bd4b9346d18f8784b5e71606d1448fc0875 ddaa826fdd1b6114 true Unsupported state or unable to authenticate data
+aes-256-ccm 8d8e552f8e78f089b5c2330c4fb0172365a21f435b48106784e0a3cdf4a464956e1d7587924c112d58fabe3f1c2e167ac515f4aad2ef161cb6ce835ee23ed01206502162974d2b0ac8bf1eb984 493914bd3237cd79e5431799877dea55 true Unsupported state or unable to authenticate data
+chacha20-poly1305 f53db4ba65e05006c5225bd9c1705e115b46a31b779bea91f36aa1502686eb16aace6898aa84e85f0d644c871e47ed3e4d90543f8db4bcc3009758d99bf040408863d83274779fad1cd792a569 dbb9284d3472fc1fead986250b76b9be true Unsupported state or unable to authenticate data
+id-aes128-wrap b6a5c745feb13db06a923353f6b0c55823feada4f45f3e7d2c0753a02c2d00d1 true
+aes256-wrap b7b917992aa29f5b064c61af46a8f4b0454bbd003204cc93ba582267b50c685a true
+id-aes128-wrap-pad 1e3486f661adf8eabe63bd83ef5df5c0b68895d85f8ab67bfcee0acd69fa0f80 true
+id-aes256-wrap-pad f1d1d11624cfb3fda65799033c2ab4e742a24b3002a9aa4d6915b9ba5e79704e true
+encodings pbhuZZJhiv9RAyLpXUcSb5LyU+fEZrMbg5ly53yxQeBzC9GbYk+U2wnl9+OnpNiwA0BzKwKlLncbkpIp4orjeIdtRusoCzw6x6ESZT2H9Pk= häß€€€€€€€€€€€€€€€€€€€€
+no padding d32e0cdc2141c79e7b0cc0cc25061cf503e4054618fbf8c03668d1161985ad8e
+name ! Error ERR_CRYPTO_UNKNOWN_CIPHER
+key length ! RangeError ERR_CRYPTO_INVALID_KEYLEN
+iv length ! TypeError ERR_CRYPTO_INVALID_IV
+iv null ! TypeError ERR_CRYPTO_INVALID_IV
+iv type ! TypeError ERR_INVALID_ARG_TYPE
+key type ! TypeError ERR_INVALID_ARG_TYPE
+name type ! TypeError ERR_INVALID_ARG_TYPE
+tag length ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG
+tag length 2 ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG
+tag early ! Error ERR_CRYPTO_INVALID_STATE
+tag on encrypt undefined
+aad late ! Error ERR_CRYPTO_INVALID_STATE
+update late ! Error undefined
+final twice ! Error ERR_CRYPTO_INVALID_STATE
+update type ! TypeError ERR_INVALID_ARG_TYPE
+encoding ! TypeError ERR_UNKNOWN_ENCODING
+encoding change ! TypeError ERR_INVALID_ARG_VALUE
+tag size ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG
+tag twice ! Error ERR_CRYPTO_INVALID_STATE
+info [{"mode":"gcm","name":"id-aes128-gcm","nid":895,"blockSize":1,"ivLength":12,"keyLength":16},{"mode":"cbc","name":"aes-256-cbc","nid":427,"blockSize":16,"ivLength":16,"keyLength":32},null,{"mode":"gcm","name":"id-aes128-gcm","nid":895,"blockSize":1,"ivLength":20,"keyLength":16},null]
+aes-128-cbc 0 true 0/true 300000/true 16/true 8d72bd39d822e69b 0/true 300000/true 0/true true
+aes-128-cbc 0 false 0/true 300000/true 0/true 577837757a640881 0/true 300000/true 0/true true
+aes-128-cbc 5 true 0/true 300000/true 16/true 8d72bd39d822e69b 0/true 300000/true 0/true true
+aes-128-cbc 5 false 0/true 300000/true 0/true 577837757a640881 0/true 300000/true 0/true true
+aes-128-cbc 16 true 16/true 299984/true 16/true 8d72bd39d822e69b 0/true 300000/true 0/true true
+aes-128-cbc 16 false 16/true 299984/true 0/true 577837757a640881 16/true 299984/true 0/true true
+aes-192-ecb 0 true 0/true 300000/true 16/true 65987ad4e925e551 0/true 300000/true 0/true true
+aes-192-ecb 0 false 0/true 300000/true 0/true af8056dfdb46211b 0/true 300000/true 0/true true
+aes-192-ecb 5 true 0/true 300000/true 16/true 65987ad4e925e551 0/true 300000/true 0/true true
+aes-192-ecb 5 false 0/true 300000/true 0/true af8056dfdb46211b 0/true 300000/true 0/true true
+aes-192-ecb 16 true 16/true 299984/true 16/true 65987ad4e925e551 0/true 300000/true 0/true true
+aes-192-ecb 16 false 16/true 299984/true 0/true af8056dfdb46211b 16/true 299984/true 0/true true
+aes-256-ctr 0 true 0/true 300000/true 0/true 924607f6e5491529 0/true 300000/true 0/true true
+aes-256-ctr 0 false 0/true 300000/true 0/true 924607f6e5491529 0/true 300000/true 0/true true
+aes-256-ctr 5 true 5/true 299995/true 0/true 924607f6e5491529 5/true 299995/true 0/true true
+aes-256-ctr 5 false 5/true 299995/true 0/true 924607f6e5491529 5/true 299995/true 0/true true
+aes-256-ctr 16 true 16/true 299984/true 0/true 924607f6e5491529 16/true 299984/true 0/true true
+aes-256-ctr 16 false 16/true 299984/true 0/true 924607f6e5491529 16/true 299984/true 0/true true
+aes-128-gcm 0 true 0/true 300000/true 0/true afaaad23e3468637 0/true 300000/true 0/true true
+aes-128-gcm 0 false 0/true 300000/true 0/true afaaad23e3468637 0/true 300000/true 0/true true
+aes-128-gcm 5 true 5/true 299995/true 0/true afaaad23e3468637 5/true 299995/true 0/true true
+aes-128-gcm 5 false 5/true 299995/true 0/true afaaad23e3468637 5/true 299995/true 0/true true
+aes-128-gcm 16 true 16/true 299984/true 0/true afaaad23e3468637 16/true 299984/true 0/true true
+aes-128-gcm 16 false 16/true 299984/true 0/true afaaad23e3468637 16/true 299984/true 0/true true
+chacha20-poly1305 0 true 0/true 300000/true 0/true dd251cc499142436 0/true 300000/true 0/true true
+chacha20-poly1305 0 false 0/true 300000/true 0/true dd251cc499142436 0/true 300000/true 0/true true
+chacha20-poly1305 5 true 5/true 299995/true 0/true dd251cc499142436 5/true 299995/true 0/true true
+chacha20-poly1305 5 false 5/true 299995/true 0/true dd251cc499142436 5/true 299995/true 0/true true
+chacha20-poly1305 16 true 16/true 299984/true 0/true dd251cc499142436 16/true 299984/true 0/true true
+chacha20-poly1305 16 false 16/true 299984/true 0/true dd251cc499142436 16/true 299984/true 0/true true
+stream error Error
+stream true

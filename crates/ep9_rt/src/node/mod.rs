@@ -16,7 +16,7 @@
 //! | `node:assert`, `node:assert/strict` | Rust (`assert/`, a port of node's, MIT) on `errors/`, `inspect.rs`, and `crate::flow` | first use |
 //! | `node:stream`, `node:stream/consumers` | Rust (`stream.rs`, `stream/`: ports of node's, MIT) + lazy strict-TS `lib/stream_iter.ts` (R2) | first use |
 //! | `node:readline`, `node:readline/promises` | Rust (`readline.rs`, `readline/`: a port of node's, MIT) | first use |
-//! | `node:crypto` and the global `crypto` | Rust (`crypto.rs`, `crypto/`: argon2, hash functions, random values; a port of parts of node's, MIT) | first use |
+//! | `node:crypto`, the globals `crypto`, `Crypto`, `CryptoKey`, `SubtleCrypto` | Rust (`crypto.rs`, `crypto/`, a port of node's, MIT) on the crate `ep9_crypto` (aws-lc) | first use |
 //! | `node:child_process` | Rust (`child.rs`, `child/`: `ep9_platform::child`, threads that wait, a handle of the loop; a port of node's, MIT) | first use |
 //! | `node:string_decoder` | Rust (`string_decoder.rs`, a port of node's, MIT) | first use |
 //! | `node:async_hooks` | Rust (`async_hooks.rs` and its parts, a port of node's, MIT) | first use |
@@ -71,7 +71,7 @@ pub(crate) mod child;
 mod console;
 pub(crate) mod console_state;
 mod constants;
-mod crypto;
+pub(crate) mod crypto;
 pub(crate) mod dgram;
 pub(crate) mod diagnostics_channel;
 pub(crate) mod dns;

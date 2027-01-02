@@ -1,0 +1,296 @@
+== cert
+subject 'C=US\nST=CA\nL=SF\nO=Joyent\nOU=Node.js\nCN=agent1\nemailAddress=..'
+issuer 'C=US\nST=CA\nL=SF\nO=Joyent\nOU=Node.js\nCN=ca1\nemailAddress=..'
+subjectAltName undefined
+infoAccess 'OCSP - URI:http://ocsp.nodejs.org/\n' +
+  'CA Issuers - URI:http://ca.nodejs.org/ca.cert'
+validFrom 'Sep  3 21:40:37 2022 GMT'
+validTo 'Jun 17 21:40:37 2296 GMT'
+serialNumber '147D36C1C2F74206DE9FAB5F2226D78ADB00A426'
+fingerprint '8B:89:16:C4:99:87:D2:13:1A:64:94:36:38:A5:32:01:F0:95:3B:53'
+fingerprint256 '2C:62:59:16:91:89:AB:90:6A:3E:98:88:A6:D3:C5:58:58:6C:AE:FF:9C:33:22:7C:B6:77:D3:34:E7:53:4B:05'
+fingerprint512 '0B:6F:D0:4D:6B:22:53:99:66:62:51:2D:2C:96:F2:58:3F:95:1C:CC:4C:44:9D:B5:59:AA:AD:A8:F6:2A:24:8A:BB:06:A5:26:42:52:30:A3:37:61:30:A9:5A:42:63:E0:21:2F:D6:70:63:07:96:6F:27:A7:78:12:08:02:7A:8B'
+keyUsage undefined
+ca false
+signatureAlgorithm 'sha256WithRSAEncryption'
+signatureAlgorithmOid '1.2.840.113549.1.1.11'
+dates 2022-09-03T21:40:37.000Z 2296-06-17T21:40:37.000Z
+raw true
+pem true
+key rsa,true
+self false,false
+old {
+  subject: [Object: null prototype] {
+    C: 'US',
+    ST: 'CA',
+    L: 'SF',
+    O: 'Joyent',
+    OU: 'Node.js',
+    CN: 'agent1',
+    emailAddress: '..'
+  },
+  issuer: [Object: null prototype] {
+    C: 'US',
+    ST: 'CA',
+    L: 'SF',
+    O: 'Joyent',
+    OU: 'Node.js',
+    CN: 'ca1',
+    emailAddress: '..'
+  },
+  subjectaltname: undefined,
+  infoAccess: [Object: null prototype] {
+    'OCSP - URI': [ 'http://ocsp.nodejs.org/' ],
+    'CA Issuers - URI': [ 'http://ca.nodejs.org/ca.cert' ]
+  },
+  ca: false,
+  modulus: 'D456320AFB20D3827093DC2C4284ED04DFBABD56E1DDAE529E28B790CD4256DB273349F3735FFD337C7A6363ECCA5A27B7F73DC7089A96C6D886DB0C62388F1CDD6A963AFCD599D5800E587A11F908960F84ED50BA25A28303ECDA6E684FBE7BAEDC9CE8801327B1697AF25097CEE3F175E400984C0DB6A8EB87BE03B4CF94774BA56FFFC8C63C68D6ADEB60ABBE69A7B14AB6A6B9E7BAA89B5ADAB8EB07897C07F6D4FA3D660DFF574107D28E8F63467A788624C574197693E959CEA1362FFAE1BBA10C8C0D88840ABFEF103631B2E8F5C39B5548A7EA57E8A39F89291813F45A76C448033A2B7ED8403F4BAA147CF35E2D2554AA65CE49695797095BF4DC6B',
+  exponent: '0x10001',
+  pubkey: <Buffer 30 82 01 22 30 0d 06 09 2a 86 48 86 f7 0d 01 01 01 05 00 03 82 01 0f 00 30 82 01 0a 02 82 01 01 00 d4 56 32 0a fb 20 d3 82 70 93 dc 2c 42 84 ed 04 df ... 244 more bytes>,
+  bits: 2048,
+  valid_from: 'Sep  3 21:40:37 2022 GMT',
+  valid_to: 'Jun 17 21:40:37 2296 GMT',
+  fingerprint: '8B:89:16:C4:99:87:D2:13:1A:64:94:36:38:A5:32:01:F0:95:3B:53',
+  fingerprint256: '2C:62:59:16:91:89:AB:90:6A:3E:98:88:A6:D3:C5:58:58:6C:AE:FF:9C:33:22:7C:B6:77:D3:34:E7:53:4B:05',
+  fingerprint512: '0B:6F:D0:4D:6B:22:53:99:66:62:51:2D:2C:96:F2:58:3F:95:1C:CC:4C:44:9D:B5:59:AA:AD:A8:F6:2A:24:8A:BB:06:A5:26:42:52:30:A3:37:61:30:A9:5A:42:63:E0:21:2F:D6:70:63:07:96:6F:27:A7:78:12:08:02:7A:8B',
+  ext_key_usage: undefined,
+  serialNumber: '147D36C1C2F74206DE9FAB5F2226D78ADB00A426',
+  raw: <Buffer 30 82 03 e8 30 82 02 d0 a0 03 02 01 02 02 14 14 7d 36 c1 c2 f7 42 06 de 9f ab 5f 22 26 d7 8a db 00 a4 26 30 0d 06 09 2a 86 48 86 f7 0d 01 01 0b 05 00 ... 954 more bytes>,
+  asn1Curve: undefined,
+  nistCurve: undefined
+}
+== caCert
+subject 'C=US\nST=CA\nL=SF\nO=Joyent\nOU=Node.js\nCN=ca1\nemailAddress=..'
+issuer 'C=US\nST=CA\nL=SF\nO=Joyent\nOU=Node.js\nCN=ca1\nemailAddress=..'
+subjectAltName undefined
+infoAccess undefined
+validFrom 'Sep  3 21:40:37 2022 GMT'
+validTo 'Jun 17 21:40:37 2296 GMT'
+serialNumber '4AB16C8DFD6A7D0D2DFCABDF9C4B0E92C6AD0229'
+fingerprint '0C:80:C0:8F:2B:EB:EA:C0:2C:2A:26:75:83:75:DE:91:46:83:F6:DF'
+fingerprint256 'CC:1F:C7:42:61:81:D1:7E:F4:CF:AC:E5:9C:61:A4:29:9B:AC:62:BC:34:9B:1C:03:1C:B2:AA:3B:09:00:3A:BB'
+fingerprint512 'BD:72:03:34:41:39:24:4A:CE:72:65:C6:95:DA:86:8B:18:8D:E7:46:11:41:7A:72:91:7B:32:C3:14:E2:AE:5D:45:F4:F6:B8:CB:09:04:27:47:42:FB:58:12:85:10:2F:A0:3A:9E:CD:69:2C:54:7C:BC:43:BB:B8:01:D8:20:6D'
+keyUsage undefined
+ca true
+signatureAlgorithm 'sha256WithRSAEncryption'
+signatureAlgorithmOid '1.2.840.113549.1.1.11'
+dates 2022-09-03T21:40:37.000Z 2296-06-17T21:40:37.000Z
+raw true
+pem true
+key rsa,true
+self true,true
+old {
+  subject: [Object: null prototype] {
+    C: 'US',
+    ST: 'CA',
+    L: 'SF',
+    O: 'Joyent',
+    OU: 'Node.js',
+    CN: 'ca1',
+    emailAddress: '..'
+  },
+  issuer: [Object: null prototype] {
+    C: 'US',
+    ST: 'CA',
+    L: 'SF',
+    O: 'Joyent',
+    OU: 'Node.js',
+    CN: 'ca1',
+    emailAddress: '..'
+  },
+  subjectaltname: undefined,
+  infoAccess: undefined,
+  ca: true,
+  modulus: 'CDBDFE0E1867A9F9A93EE033636EE360CB44BF0193F16A1105A788296DCBEC8BD60B38F677D6AA629507907FB776EEC708674D90C75601033963C442C1F07FD9C6E6127102B4B3E0CD3F6DB1866830316CE73BB4DECE41CFE6E8CDD9491B7DB5297D4C461609DC5DE65FF7047BC855A9A5E1E24563413A0B2F63BB13AD2D769178D61A3AA7B45EF17040C773B87E2B217A6635496490A73FAA49110FAB523779D5E0995EDE168E8C0B9D08824B554ACD788FF376BEF8C6B504A2A4522B53475D76FD4C1DE5E1A8881CA198BCDBFC18719C724DD3B1978E194C22D6519BF8DF6D9B31D66C2734E3B7B71E2BD3C97E0DAAA48A721A76F6B3B3ED6E80268A427F31',
+  exponent: '0x10001',
+  pubkey: <Buffer 30 82 01 22 30 0d 06 09 2a 86 48 86 f7 0d 01 01 01 05 00 03 82 01 0f 00 30 82 01 0a 02 82 01 01 00 cd bd fe 0e 18 67 a9 f9 a9 3e e0 33 63 6e e3 60 cb ... 244 more bytes>,
+  bits: 2048,
+  valid_from: 'Sep  3 21:40:37 2022 GMT',
+  valid_to: 'Jun 17 21:40:37 2296 GMT',
+  fingerprint: '0C:80:C0:8F:2B:EB:EA:C0:2C:2A:26:75:83:75:DE:91:46:83:F6:DF',
+  fingerprint256: 'CC:1F:C7:42:61:81:D1:7E:F4:CF:AC:E5:9C:61:A4:29:9B:AC:62:BC:34:9B:1C:03:1C:B2:AA:3B:09:00:3A:BB',
+  fingerprint512: 'BD:72:03:34:41:39:24:4A:CE:72:65:C6:95:DA:86:8B:18:8D:E7:46:11:41:7A:72:91:7B:32:C3:14:E2:AE:5D:45:F4:F6:B8:CB:09:04:27:47:42:FB:58:12:85:10:2F:A0:3A:9E:CD:69:2C:54:7C:BC:43:BB:B8:01:D8:20:6D',
+  ext_key_usage: undefined,
+  serialNumber: '4AB16C8DFD6A7D0D2DFCABDF9C4B0E92C6AD0229',
+  raw: <Buffer 30 82 03 94 30 82 02 7c a0 03 02 01 02 02 14 4a b1 6c 8d fd 6a 7d 0d 2d fc ab df 9c 4b 0e 92 c6 ad 02 29 30 0d 06 09 2a 86 48 86 f7 0d 01 01 0b 05 00 ... 870 more bytes>,
+  asn1Curve: undefined,
+  nistCurve: undefined
+}
+== altCert
+subject 'CN=evil.example.com'
+issuer 'CN=evil.example.com'
+subjectAltName 'DirName:"L=München\\u002cC=DE"'
+infoAccess undefined
+validFrom 'Dec 20 14:57:35 2021 GMT'
+validTo 'Dec 18 14:57:35 2031 GMT'
+serialNumber '01'
+fingerprint 'CE:BC:73:A7:C4:E6:F8:3F:E8:CF:B2:2B:7E:27:6D:37:F9:AE:EC:66'
+fingerprint256 'FA:87:E9:25:D2:26:5F:6C:B7:07:79:5D:24:72:48:DD:CC:A0:B6:E7:8B:8D:3C:F9:AC:6A:72:F1:AC:38:DC:BA'
+fingerprint512 '25:A4:34:92:35:98:EE:BB:66:EA:7E:F1:26:BE:5E:24:36:EF:2D:97:CD:FF:40:F5:71:68:12:DF:10:4B:E1:79:36:D5:95:83:C6:C4:77:13:A4:8D:62:37:D3:06:37:38:99:74:D8:6E:1E:9C:7D:98:4A:04:60:F3:D0:3B:E8:A0'
+keyUsage undefined
+ca false
+signatureAlgorithm 'sha256WithRSAEncryption'
+signatureAlgorithmOid '1.2.840.113549.1.1.11'
+dates 2021-12-20T14:57:35.000Z 2031-12-18T14:57:35.000Z
+raw true
+pem true
+key rsa,true
+self true,true
+old {
+  subject: [Object: null prototype] { CN: 'evil.example.com' },
+  issuer: [Object: null prototype] { CN: 'evil.example.com' },
+  subjectaltname: 'DirName:"L=München\\u002cC=DE"',
+  infoAccess: undefined,
+  ca: false,
+  modulus: 'B1116774D2EF44F53FE4A3A59C08A8E167BB639DF57296703B3341073B0BDD8AF803E3A7806F5A26B289CB6A0895AD9AC6EC4A58B8C86DCFE83762FD5DD27BC5BEFF207BD50876737C1034C3CCBA49DCA6CDA87511ADA897B810EA6B7ADD6382416A409CB981E5D5B8F53937B0EF19751567358DED38AC14D019314845D989658C9CF5B230F56918EA6B28774C353C370B8594B77A687F79868BE330105AB56141F5B37F8AD9CC5688FDAE67D28EF9694913BAFC430D0E7557677A5A4494DCA6CE9DFD895BE4095DFCEC34E7A2600F409DF639F5EBEBE0611E1BC559746B941B7F6E0C2216980513F1E9615D7A95ABE35D06A73A55434B0C96EA0A6331FC4729E3C1073BA5F9B979B4C558992153CD233AA2891855B789C57F03D066B4E06AADBEB43EFFCC3D72103E0ED458650E5E6DC07D8DEFEA06D3A1EC125B9074B3EB8FB21E7699DE19528CB34EFC0DDA2FEE3EA2718BFF4591D57AD0E5AF30C31E32C95B0C72016CDD19D921B4C18F77A07D8B84ED17F3D4DC9DE76E92E7E577C4045BB88C9FB0FB95AF9396BAD20175111CBF38B04CFDEF2CAE8DAC101229A75B4DD702550593AD4C88B85550E1C03450522C1BD9DD517BB190EFE99CCF90FFD35AB15BA4BEC3420AAE9C095234779A96B4394F7C29F2952647B278404B9048437671930EA67D13F89C906A2CAD6DA000060A8335E4EF6E5DA714DDA4B128B1F0DBA7',
+  exponent: '0x10001',
+  pubkey: <Buffer 30 82 02 22 30 0d 06 09 2a 86 48 86 f7 0d 01 01 01 05 00 03 82 02 0f 00 30 82 02 0a 02 82 02 01 00 b1 11 67 74 d2 ef 44 f5 3f e4 a3 a5 9c 08 a8 e1 67 ... 500 more bytes>,
+  bits: 4096,
+  valid_from: 'Dec 20 14:57:35 2021 GMT',
+  valid_to: 'Dec 18 14:57:35 2031 GMT',
+  fingerprint: 'CE:BC:73:A7:C4:E6:F8:3F:E8:CF:B2:2B:7E:27:6D:37:F9:AE:EC:66',
+  fingerprint256: 'FA:87:E9:25:D2:26:5F:6C:B7:07:79:5D:24:72:48:DD:CC:A0:B6:E7:8B:8D:3C:F9:AC:6A:72:F1:AC:38:DC:BA',
+  fingerprint512: '25:A4:34:92:35:98:EE:BB:66:EA:7E:F1:26:BE:5E:24:36:EF:2D:97:CD:FF:40:F5:71:68:12:DF:10:4B:E1:79:36:D5:95:83:C6:C4:77:13:A4:8D:62:37:D3:06:37:38:99:74:D8:6E:1E:9C:7D:98:4A:04:60:F3:D0:3B:E8:A0',
+  ext_key_usage: undefined,
+  serialNumber: '01',
+  raw: <Buffer 30 82 04 e2 30 82 02 ca a0 03 02 01 02 02 01 01 30 0d 06 09 2a 86 48 86 f7 0d 01 01 0b 05 00 30 1b 31 19 30 17 06 03 55 04 03 13 10 65 76 69 6c 2e 65 ... 1204 more bytes>,
+  asn1Curve: undefined,
+  nistCurve: undefined
+}
+== infoCert
+subject 'CN=evil.example.com'
+issuer 'CN=evil.example.com'
+subjectAltName undefined
+infoAccess 'OCSP - URI:"http://good.example.com/\\u000aOCSP - URI:http://evil.example.com/"'
+validFrom 'Dec 20 14:57:35 2021 GMT'
+validTo 'Dec 18 14:57:35 2031 GMT'
+serialNumber '01'
+fingerprint '86:00:49:68:57:A3:79:B8:11:2E:61:15:20:A5:00:EC:07:17:A3:55'
+fingerprint256 '46:45:80:09:B4:2D:3E:05:C2:AC:8B:26:89:69:75:69:8D:2A:FC:79:CE:41:80:6E:C2:2D:89:3D:F6:CE:99:D7'
+fingerprint512 '37:12:09:31:58:13:C5:A8:5F:EB:2A:BD:B8:F2:B1:53:ED:5E:20:22:86:0A:A0:8B:DD:A4:D4:DA:D1:73:B3:F1:B1:9F:F7:61:95:6D:C5:13:42:9D:A5:A0:81:8F:D1:AE:5C:F9:B9:6D:42:C8:A6:4C:74:5B:CF:EC:91:A0:19:08'
+keyUsage undefined
+ca false
+signatureAlgorithm 'sha256WithRSAEncryption'
+signatureAlgorithmOid '1.2.840.113549.1.1.11'
+dates 2021-12-20T14:57:35.000Z 2031-12-18T14:57:35.000Z
+raw true
+pem true
+key rsa,true
+self true,true
+old {
+  subject: [Object: null prototype] { CN: 'evil.example.com' },
+  issuer: [Object: null prototype] { CN: 'evil.example.com' },
+  subjectaltname: undefined,
+  infoAccess: [Object: null prototype] {
+    'OCSP - URI': [ 'http://good.example.com/\nOCSP - URI:http://evil.example.com/' ]
+  },
+  ca: false,
+  modulus: 'B1116774D2EF44F53FE4A3A59C08A8E167BB639DF57296703B3341073B0BDD8AF803E3A7806F5A26B289CB6A0895AD9AC6EC4A58B8C86DCFE83762FD5DD27BC5BEFF207BD50876737C1034C3CCBA49DCA6CDA87511ADA897B810EA6B7ADD6382416A409CB981E5D5B8F53937B0EF19751567358DED38AC14D019314845D989658C9CF5B230F56918EA6B28774C353C370B8594B77A687F79868BE330105AB56141F5B37F8AD9CC5688FDAE67D28EF9694913BAFC430D0E7557677A5A4494DCA6CE9DFD895BE4095DFCEC34E7A2600F409DF639F5EBEBE0611E1BC559746B941B7F6E0C2216980513F1E9615D7A95ABE35D06A73A55434B0C96EA0A6331FC4729E3C1073BA5F9B979B4C558992153CD233AA2891855B789C57F03D066B4E06AADBEB43EFFCC3D72103E0ED458650E5E6DC07D8DEFEA06D3A1EC125B9074B3EB8FB21E7699DE19528CB34EFC0DDA2FEE3EA2718BFF4591D57AD0E5AF30C31E32C95B0C72016CDD19D921B4C18F77A07D8B84ED17F3D4DC9DE76E92E7E577C4045BB88C9FB0FB95AF9396BAD20175111CBF38B04CFDEF2CAE8DAC101229A75B4DD702550593AD4C88B85550E1C03450522C1BD9DD517BB190EFE99CCF90FFD35AB15BA4BEC3420AAE9C095234779A96B4394F7C29F2952647B278404B9048437671930EA67D13F89C906A2CAD6DA000060A8335E4EF6E5DA714DDA4B128B1F0DBA7',
+  exponent: '0x10001',
+  pubkey: <Buffer 30 82 02 22 30 0d 06 09 2a 86 48 86 f7 0d 01 01 01 05 00 03 82 02 0f 00 30 82 02 0a 02 82 02 01 00 b1 11 67 74 d2 ef 44 f5 3f e4 a3 a5 9c 08 a8 e1 67 ... 500 more bytes>,
+  bits: 4096,
+  valid_from: 'Dec 20 14:57:35 2021 GMT',
+  valid_to: 'Dec 18 14:57:35 2031 GMT',
+  fingerprint: '86:00:49:68:57:A3:79:B8:11:2E:61:15:20:A5:00:EC:07:17:A3:55',
+  fingerprint256: '46:45:80:09:B4:2D:3E:05:C2:AC:8B:26:89:69:75:69:8D:2A:FC:79:CE:41:80:6E:C2:2D:89:3D:F6:CE:99:D7',
+  fingerprint512: '37:12:09:31:58:13:C5:A8:5F:EB:2A:BD:B8:F2:B1:53:ED:5E:20:22:86:0A:A0:8B:DD:A4:D4:DA:D1:73:B3:F1:B1:9F:F7:61:95:6D:C5:13:42:9D:A5:A0:81:8F:D1:AE:5C:F9:B9:6D:42:C8:A6:4C:74:5B:CF:EC:91:A0:19:08',
+  ext_key_usage: undefined,
+  serialNumber: '01',
+  raw: <Buffer 30 82 05 0d 30 82 02 f5 a0 03 02 01 02 02 01 01 30 0d 06 09 2a 86 48 86 f7 0d 01 01 0b 05 00 30 1b 31 19 30 17 06 03 55 04 03 13 10 65 76 69 6c 2e 65 ... 1247 more bytes>,
+  asn1Curve: undefined,
+  nistCurve: undefined
+}
+== ecCert
+subject 'C=US\nST=CA\nL=SF\nO=Joyent\nOU=Node.js\nCN=agent2\nemailAddress=..'
+issuer 'C=US\nST=CA\nL=SF\nO=Joyent\nOU=Node.js\nCN=agent2\nemailAddress=..'
+subjectAltName undefined
+infoAccess undefined
+validFrom 'Sep  3 14:46:54 2022 GMT'
+validTo 'Jun 17 14:46:54 2296 GMT'
+serialNumber '32E8197681DA33185867B52885F678BFDBA51727'
+fingerprint '31:EB:2C:7B:AA:39:E8:E8:F5:43:62:05:CD:64:B3:66:1E:EA:44:A3'
+fingerprint256 'B9:27:E4:8F:C0:F5:E3:FD:A6:E5:96:11:DB:69:B8:80:94:8B:0F:6A:4C:D6:80:4F:87:31:3C:A3:77:6C:4C:0A'
+fingerprint512 '45:E3:ED:6E:22:1C:3C:DD:D7:E1:65:A9:30:6E:79:0C:9F:98:B8:BC:24:BB:BA:32:54:4D:70:4E:78:4F:1B:97:3C:A7:F5:DB:06:F1:36:E9:53:4C:0A:D2:86:83:79:8A:72:2B:81:55:5D:6F:BC:A6:5B:61:85:26:6B:9D:3E:E8'
+keyUsage undefined
+ca false
+signatureAlgorithm 'ecdsa-with-SHA256'
+signatureAlgorithmOid '1.2.840.10045.4.3.2'
+dates 2022-09-03T14:46:54.000Z 2296-06-17T14:46:54.000Z
+raw true
+pem true
+key ec,true
+self true,true
+old {
+  subject: [Object: null prototype] {
+    C: 'US',
+    ST: 'CA',
+    L: 'SF',
+    O: 'Joyent',
+    OU: 'Node.js',
+    CN: 'agent2',
+    emailAddress: '..'
+  },
+  issuer: [Object: null prototype] {
+    C: 'US',
+    ST: 'CA',
+    L: 'SF',
+    O: 'Joyent',
+    OU: 'Node.js',
+    CN: 'agent2',
+    emailAddress: '..'
+  },
+  subjectaltname: undefined,
+  infoAccess: undefined,
+  ca: false,
+  modulus: undefined,
+  exponent: undefined,
+  pubkey: <Buffer 04 4a 69 c1 47 31 65 07 36 a9 b4 f1 92 8f 15 11 80 2d 2a 13 0f 6f 3c e4 84 c9 42 de 2a af f8 32 46 f6 05 d1 27 72 ad f2 fc f7 fc 7b 81 57 a8 06 0e 3b ... 15 more bytes>,
+  bits: 256,
+  valid_from: 'Sep  3 14:46:54 2022 GMT',
+  valid_to: 'Jun 17 14:46:54 2296 GMT',
+  fingerprint: '31:EB:2C:7B:AA:39:E8:E8:F5:43:62:05:CD:64:B3:66:1E:EA:44:A3',
+  fingerprint256: 'B9:27:E4:8F:C0:F5:E3:FD:A6:E5:96:11:DB:69:B8:80:94:8B:0F:6A:4C:D6:80:4F:87:31:3C:A3:77:6C:4C:0A',
+  fingerprint512: '45:E3:ED:6E:22:1C:3C:DD:D7:E1:65:A9:30:6E:79:0C:9F:98:B8:BC:24:BB:BA:32:54:4D:70:4E:78:4F:1B:97:3C:A7:F5:DB:06:F1:36:E9:53:4C:0A:D2:86:83:79:8A:72:2B:81:55:5D:6F:BC:A6:5B:61:85:26:6B:9D:3E:E8',
+  ext_key_usage: undefined,
+  serialNumber: '32E8197681DA33185867B52885F678BFDBA51727',
+  raw: <Buffer 30 82 01 f8 30 82 01 9d 02 14 32 e8 19 76 81 da 33 18 58 67 b5 28 85 f6 78 bf db a5 17 27 30 0a 06 08 2a 86 48 ce 3d 04 03 02 30 7d 31 0b 30 09 06 03 ... 458 more bytes>,
+  asn1Curve: 'prime256v1',
+  nistCurve: 'P-256'
+}
+issued true,false,true,false
+host agent1,,,,
+private false,false
+inspect X509Certificate {
+  subject: 'C=US\n' +
+    'ST=CA\n' +
+    'L=SF\n' +
+    'O=Joyent\n' +
+    'OU=Node.js\n' +
+    'CN=agent1\n' +
+    'emailAddress=..',
+  subjectAltName: undefined,
+  issuer: 'C=US\nST=CA\nL=SF\nO=Joyent\nOU=Node.js\nCN=ca1\nemailAddress=..',
+  infoAccess: 'OCSP - URI:http://ocsp.nodejs.org/\n' +
+    'CA Issuers - URI:http://ca.nodejs.org/ca.cert',
+  validFrom: 'Sep  3 21:40:37 2022 GMT',
+  validTo: 'Jun 17 21:40:37 2296 GMT',
+  validFromDate: 2022-09-03T21:40:37.000Z,
+  validToDate: 2296-06-17T21:40:37.000Z,
+  fingerprint: '8B:89:16:C4:99:87:D2:13:1A:64:94:36:38:A5:32:01:F0:95:3B:53',
+  fingerprint256: '2C:62:59:16:91:89:AB:90:6A:3E:98:88:A6:D3:C5:58:58:6C:AE:FF:9C:33:22:7C:B6:77:D3:34:E7:53:4B:05',
+  fingerprint512: '0B:6F:D0:4D:6B:22:53:99:66:62:51:2D:2C:96:F2:58:3F:95:1C:CC:4C:44:9D:B5:59:AA:AD:A8:F6:2A:24:8A:BB:06:A5:26:42:52:30:A3:37:61:30:A9:5A:42:63:E0:21:2F:D6:70:63:07:96:6F:27:A7:78:12:08:02:7A:8B',
+  keyUsage: undefined,
+  serialNumber: '147D36C1C2F74206DE9FAB5F2226D78ADB00A426',
+  signatureAlgorithm: 'sha256WithRSAEncryption',
+  signatureAlgorithmOid: '1.2.840.113549.1.1.11'
+}
+tag [object Object] 
+clone true,true
+none ! TypeError ERR_INVALID_ARG_TYPE
+junk Errortrue
+host type ! TypeError ERR_INVALID_ARG_TYPE
+host subject ! TypeError ERR_INVALID_ARG_VALUE
+issuer type ! TypeError ERR_INVALID_ARG_TYPE
+verify type ! TypeError ERR_INVALID_ARG_TYPE
+private type ! TypeError ERR_INVALID_ARG_VALUE
+getter ! TypeError ERR_INVALID_THIS

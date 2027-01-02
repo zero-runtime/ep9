@@ -820,4 +820,66 @@ else
   bad "(44) ep9_aot is no root member"
 fi
 
+# 45) ep9_crypto (what is below node:crypto) has no normal or build dependency but aws-lc-sys and the 2 crates of ep9
+#     with block functions, and aws-lc-sys is the only package with a linked library below it: 1 C library in ep9.
+#     The pin: .github/scripts/rt-guards.mjs CRYPTOCRATE.
+# 46) ep9_crypto is reached only from ep9_rt: the check 32 rule and controls.
+if member_exists ep9_crypto; then
+  deps_within 45 ep9_crypto aws-lc-sys ep9_bytecode ep9_platform
+  linked45="$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.links != null) | .name + " " + .links' | grep -E 'aws_lc|aws-lc|ssl|crypto|sodium|ring' | cut -d' ' -f1 | sort -u | paste -sd ' ' -)"
+  if [ "$linked45" = aws-lc-sys ]; then ok "(45) one C library for crypto: $linked45"; else bad "(45) the packages that link a crypto library must be aws-lc-sys alone; they are: ${linked45:-none}"; fi
+  cargo_env_val() {
+    awk -v k="$1" '
+      /^[ \t]*#/ { next }
+      /^[ \t]*\[/ { t = $0; sub(/[ \t]*#.*/, "", t); gsub(/[ \t]/, "", t); next }
+      t == "[env]" {
+        line = $0; sub(/[ \t]*#.*/, "", line)
+        if (match(line, "^[ \t]*" k "[ \t]*=[ \t]*\"[^\"]*\"[ \t]*$")) {
+          sub(/^[^"]*"/, "", line); sub(/"[^"]*$/, "", line); print line
+        }
+      }
+    ' .cargo/config.toml
+  }
+  for pair in "AWS_LC_SYS_USE_SYSTEM=0" "AWS_LC_SYS_STATIC=1" "AWS_LC_SYS_NO_JITTER_ENTROPY=1"; do
+    k="${pair%%=*}"; want="${pair#*=}"; got="$(cargo_env_val "$k")"
+    if [ "$got" = "$want" ]; then
+      ok "(45) .cargo/config.toml [env] sets $k = \"$want\""
+    else
+      bad "(45) .cargo/config.toml [env] must set $k = \"$want\"; found: ${got:-unset}"
+    fi
+  done
+  for dep in aws-lc-sys aws-lc-rs ring; do
+    users="$(dependents_of "$dep" "$meta" | grep -vxF -e ep9_crypto -e ep9_tls | paste -sd ' ' - || true)"
+    if [ -z "$users" ]; then
+      ok "(45) no workspace crate outside {ep9_crypto,ep9_tls} directly depends on $dep"
+    else
+      bad "(45) workspace crate(s) outside {ep9_crypto,ep9_tls} directly depend on $dep: $users"
+    fi
+  done
+  if grep -q "ep9_cli" <<< "$members"; then
+    for g in "-p ep9_cli" "-p ep9_cli --no-default-features"; do
+      # shellcheck disable=SC2086
+      {
+        tree45="$(cargo tree --locked --target all $g -e normal,build --prefix none -f '{p}')" || { bad "(45) cargo tree $g failed"; tree45=""; }
+        if [ -n "$tree45" ]; then
+          for banned in ring aws-lc-fips-sys; do
+            if grep -qE "^${banned} v" <<< "$tree45"; then
+              bad "(45) $g links $banned"
+            else
+              ok "(45) $g has no $banned"
+            fi
+          done
+        fi
+        feature_check 45 aws-lc-sys prebuilt-nasm on "control: $g" $g
+        for feat in bindgen fips ssl; do
+          feature_check 45 aws-lc-sys "$feat" off "$g" $g
+        done
+      }
+    done
+  fi
+else
+  bad "(45) ep9_crypto is no root member"
+fi
+rt_only 46 ep9_crypto
+
 exit "$fail"

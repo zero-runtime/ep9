@@ -4,6 +4,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ep9_crypto::wiped::{wipe, wipe_vec};
 use ep9_vm::{Args, Cx, ErrorKind, HostForm, HostTable, JsObject, JsResult, Local, Throw};
 
 use super::calls;
@@ -47,6 +48,12 @@ fn no_random(cx: &mut Cx<'_>, e: &std::io::Error) -> Throw {
     throw_code(cx, ErrorKind::Error, &msg, "ERR_OPERATION_FAILED")
 }
 
+/// The error of the random source as a JS value for an asynchronous callback.
+fn no_random_value<'s>(cx: &mut Cx<'s>, e: &std::io::Error) -> JsResult<Local<'s>> {
+    let t = no_random(cx, e);
+    cx.catch_exception(t)
+}
+
 /// The answer of an asynchronous form: `callback(a, b)` in a later turn of the event loop.
 fn later<'s>(
     cx: &mut Cx<'s>,
@@ -56,6 +63,17 @@ fn later<'s>(
     b: Local<'s>,
 ) -> JsResult<()> {
     answer_later(cx, k, "RANDOMBYTESREQUEST", callback, &[a, b])
+}
+
+/// Delivers an OS RNG error to an asynchronous callback in a later turn of the event loop.
+fn later_err<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    callback: Local<'s>,
+    e: &std::io::Error,
+) -> JsResult<()> {
+    let err = no_random_value(cx, e)?;
+    answer_later(cx, k, "RANDOMBYTESREQUEST", callback, &[err])
 }
 
 // ---- randomBytes, randomFill ----------------------------------------------------------------------
@@ -144,43 +162,48 @@ fn assert_size<'s>(
 
 /// Random bytes into `size` bytes of a place, from its byte `offset` on. A place that has not all of them, as that
 /// of a detached buffer, and a size that is no count are an error (node ends the process there): a program that gave
-/// the view other properties can bring them.
-fn fill<'s>(cx: &mut Cx<'s>, place: BytesAt<'s>, offset: f64, size: f64) -> JsResult<()> {
+/// the view other properties can bring them. An OS RNG failure is returned as `Ok(Err(e))` so sync callers throw and
+/// async callers deliver it to the callback.
+fn fill<'s>(
+    cx: &mut Cx<'s>,
+    place: BytesAt<'s>,
+    offset: f64,
+    size: f64,
+) -> JsResult<std::io::Result<()>> {
     let (buffer, start, len) = place;
     let is_count = size >= 0.0 && size.trunc() == size;
     let (offset, size) = (offset as u64, size as u64);
     if !is_count || offset.saturating_add(size) > len {
         return Err(cx.throw_range_error("ep9_rt: a random fill past the end of the buffer"));
     }
-    let direct_os = size >= random::DIRECT_OS_LIMIT as u64;
-    if !cx.is_shared_array_buffer(buffer) && !direct_os {
-        let res = cx.fill_buffer_bytes(buffer, start + offset, size, random::fill)?;
-        return res.map_err(|e| no_random(cx, &e));
+    if !cx.is_shared_array_buffer(buffer) {
+        return cx.fill_buffer_bytes(buffer, start + offset, size, random::fill);
     }
     let mut few = [0u8; 1024];
     let mut many: Vec<u8> = Vec::new();
-    let piece: &mut [u8] = if size <= few.len() as u64 {
-        &mut few
-    } else {
+    let use_few = size <= few.len() as u64;
+    if !use_few {
         many.resize(PIECE.min(size) as usize, 0);
-        &mut many
-    };
+    }
     let mut at = 0;
+    let mut outcome: JsResult<std::io::Result<()>> = Ok(Ok(()));
     while at < size {
+        let piece: &mut [u8] = if use_few { &mut few } else { &mut many };
         let count = (size - at).min(piece.len() as u64);
         let part = piece.get_mut(..count as usize).unwrap_or_default();
-        let filled = if direct_os {
-            ep9_os::random::fill(part)
-        } else {
-            random::fill(part)
-        };
-        if let Err(e) = filled {
-            return Err(no_random(cx, &e));
+        if let Err(e) = random::fill(part) {
+            outcome = Ok(Err(e));
+            break;
         }
-        cx.write_buffer_bytes(buffer, start + offset + at, part)?;
+        if let Err(t) = cx.write_buffer_bytes(buffer, start + offset + at, part) {
+            outcome = Err(t);
+            break;
+        }
         at += count;
     }
-    Ok(())
+    wipe(&mut few);
+    wipe_vec(&mut many);
+    outcome
 }
 
 /// `randomBytes(size, callback)`.
@@ -204,7 +227,13 @@ fn random_bytes<'s>(
     })?;
     let made = match made {
         Ok(made) => made,
-        Err(e) => return Err(no_random(cx, &e)),
+        Err(e) => {
+            if callback.is_undefined() {
+                return Err(no_random(cx, &e));
+            }
+            later_err(cx, k, callback, &e)?;
+            return old_kind(cx, nt, Local::undefined());
+        }
     };
     if callback.is_undefined() {
         return Ok(made);
@@ -230,6 +259,13 @@ fn buf_arg<'s>(cx: &mut Cx<'s>, buf: Local<'s>) -> JsResult<Local<'s>> {
     })
 }
 
+/// Outcome of [`fill_checked`].
+enum FillOutcome {
+    Empty,
+    Filled,
+    RngError(std::io::Error),
+}
+
 /// node's steps from the check of `offset` on: random bytes into `buf`, and whether there was room for any.
 fn fill_checked<'s>(
     cx: &mut Cx<'s>,
@@ -237,7 +273,7 @@ fn fill_checked<'s>(
     element: Local<'s>,
     offset: Local<'s>,
     size: Local<'s>,
-) -> JsResult<bool> {
+) -> JsResult<FillOutcome> {
     let len = calls::read(cx, buf, "byteLength")?;
     let offset = assert_offset(cx, offset, element, len)?;
     let len = calls::read(cx, buf, "byteLength")?;
@@ -246,13 +282,15 @@ fn fill_checked<'s>(
         false => assert_size(cx, size, element, offset, len)?,
     };
     if size == 0.0 {
-        return Ok(false);
+        return Ok(FillOutcome::Empty);
     }
     // (no code of a program runs from here on)
-    if let Some(place) = buffer_source(cx, buf)? {
-        fill(cx, place, offset, size)?;
+    if let Some(place) = buffer_source(cx, buf)?
+        && let Err(e) = fill(cx, place, offset, size)?
+    {
+        return Ok(FillOutcome::RngError(e));
     }
-    Ok(true)
+    Ok(FillOutcome::Filled)
 }
 
 /// `randomFillSync(buf, offset, size)`.
@@ -268,7 +306,9 @@ fn random_fill_sync<'s>(
         true => Local::int32(0),
         false => offset,
     };
-    fill_checked(cx, buf, element, offset, args.get(2))?;
+    if let FillOutcome::RngError(e) = fill_checked(cx, buf, element, offset, args.get(2))? {
+        return Err(no_random(cx, &e));
+    }
     Ok(buf)
 }
 
@@ -305,10 +345,12 @@ fn random_fill<'s>(
     } else {
         checks::function(cx, callback, "callback")?;
     }
-    if fill_checked(cx, buf, element, offset, size)? {
-        later(cx, k, callback, Local::null(), buf)?;
-    } else {
-        calls::call(cx, callback, Local::undefined(), &[Local::null(), buf])?;
+    match fill_checked(cx, buf, element, offset, size)? {
+        FillOutcome::Filled => later(cx, k, callback, Local::null(), buf)?,
+        FillOutcome::Empty => {
+            calls::call(cx, callback, Local::undefined(), &[Local::null(), buf])?;
+        }
+        FillOutcome::RngError(e) => later_err(cx, k, callback, &e)?,
     }
     old_kind(cx, nt, Local::undefined())
 }
@@ -325,6 +367,18 @@ const STORE: i32 = 1024;
 fn is_safe_integer(v: Local<'_>) -> Option<f64> {
     let n = v.as_number()?;
     (n.trunc() == n && n.abs() <= 9_007_199_254_740_991.0).then_some(n)
+}
+
+/// A random number of 6 bytes below `limit`, from parts of `N` bytes.
+fn draw<const N: usize>(limit: u64) -> std::io::Result<u64> {
+    loop {
+        let bytes = random::take::<N>()?;
+        let numbers = bytes.as_chunks::<6>().0.iter();
+        let mut numbers = numbers.map(|n| n.iter().fold(0, |x, b| x << 8 | u64::from(*b)));
+        if let Some(x) = numbers.find(|x| *x < limit) {
+            return Ok(x);
+        }
+    }
 }
 
 /// `randomInt(min, max, callback)`, `randomInt(max, callback)`.
@@ -376,15 +430,20 @@ fn random_int<'s>(
     // drawn randomly from the set of integers greater than or equal to 0 and less than randLimit.
     let (most, range) = (RAND_MAX as u64, range as u64);
     let limit = most - most % range.max(1);
-    let x = loop {
-        match random::take::<6>() {
-            Ok([a, b, c, d, e, f]) => {
-                let x = u64::from_be_bytes([0, 0, a, b, c, d, e, f]);
-                if x < limit {
-                    break x;
-                }
+    // (up to half of the numbers are too large if the range is: then 4 of them at once)
+    let x = if limit < RAND_MAX as u64 / 8 * 7 {
+        draw::<24>(limit)
+    } else {
+        draw::<6>(limit)
+    };
+    let x = match x {
+        Ok(x) => x,
+        Err(e) => {
+            if is_sync {
+                return Err(no_random(cx, &e));
             }
-            Err(e) => return Err(no_random(cx, &e)),
+            later_err(cx, k, callback, &e)?;
+            return old_kind(cx, nt, Local::undefined());
         }
     };
     let n = Local::number((x % range.max(1)) as f64 + low);
@@ -406,22 +465,29 @@ fn random_int<'s>(
 
 // ---- randomUUID -----------------------------------------------------------------------------------
 
-/// `validateUUIDOptions`. The option changes nothing: each byte of the store leaves it once.
-fn uuid_options<'s>(cx: &mut Cx<'s>, options: Local<'s>) -> JsResult<()> {
+/// `validateUUIDOptions`: returns `options.disableEntropyCache` (default `false`).
+fn uuid_options<'s>(cx: &mut Cx<'s>, options: Local<'s>) -> JsResult<bool> {
     if options.is_undefined() {
-        return Ok(());
+        return Ok(false);
     }
     let options = checks::object(cx, options, "options")?;
     let v = calls::read(cx, options.into(), "disableEntropyCache")?;
     match v.is_undefined() {
-        true => Ok(()),
-        false => checks::boolean(cx, v, "options.disableEntropyCache"),
+        true => Ok(false),
+        false => {
+            checks::boolean(cx, v, "options.disableEntropyCache")?;
+            Ok(v.as_bool() == Some(true))
+        }
     }
 }
 
 /// The text of a new UUID, version 4, or version 7 with a time.
-pub(super) fn uuid<'s>(cx: &mut Cx<'s>, ms: Option<u64>) -> JsResult<Local<'s>> {
-    match random::uuid(ms) {
+pub(super) fn uuid<'s>(
+    cx: &mut Cx<'s>,
+    ms: Option<u64>,
+    disable_cache: bool,
+) -> JsResult<Local<'s>> {
+    match random::uuid(ms, disable_cache) {
         Ok(text) => Ok(cx.new_string_latin1(&text)?.into()),
         Err(e) => Err(no_random(cx, &e)),
     }
@@ -437,7 +503,7 @@ impl HostForm for Uuid {
         _a: Local<'s>,
         _b: Local<'s>,
     ) -> Option<Local<'s>> {
-        let text = random::uuid(None).ok()?;
+        let text = random::uuid(None, false).ok()?;
         Some(cx.new_string_latin1(&text).ok()?.into())
     }
 }
@@ -449,8 +515,8 @@ fn random_uuid<'s>(
     args: Args<'s>,
     nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    uuid_options(cx, args.get(0))?;
-    let id = uuid(cx, None)?;
+    let disable_cache = uuid_options(cx, args.get(0))?;
+    let id = uuid(cx, None, disable_cache)?;
     old_kind(cx, nt, id)
 }
 
@@ -461,10 +527,10 @@ fn random_uuid_v7<'s>(
     args: Args<'s>,
     nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    uuid_options(cx, args.get(0))?;
+    let disable_cache = uuid_options(cx, args.get(0))?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let ms = now.map_or(0, |now| now.as_millis() as u64);
-    let id = uuid(cx, Some(ms))?;
+    let id = uuid(cx, Some(ms), disable_cache)?;
     old_kind(cx, nt, id)
 }
 
@@ -500,6 +566,10 @@ pub(super) fn random_values<'s>(
         return Err(cx.throw(e));
     }
     let element = buf_arg(cx, view)?;
-    fill_checked(cx, view, element, Local::int32(0), Local::undefined())?;
+    if let FillOutcome::RngError(e) =
+        fill_checked(cx, view, element, Local::int32(0), Local::undefined())?
+    {
+        return Err(no_random(cx, &e));
+    }
     Ok(view)
 }

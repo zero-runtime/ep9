@@ -890,7 +890,7 @@ fn take_parts(cx: &mut Cx<'_>, test: Test, is_end: bool) -> JsResult<()> {
         let text = match part {
             None => return Ok(()),
             Some(Part::Message(bytes)) => {
-                let event = wire::event(cx, &bytes)?;
+                let event = wire::event(cx, bytes)?;
                 let (kind, data) = (
                     calls::read(cx, event, "type")?,
                     calls::read(cx, event, "data")?,

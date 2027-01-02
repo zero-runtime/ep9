@@ -1,0 +1,203 @@
+digest "SHA-1" 2aae6c35c94fcfb415dbe95f408b9ce91ee846ed
+digest "sha-256" b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9
+digest "SHA-384" fdbd8e75a67f29f701a4e040385e2e23986303ea10239211af907fcbb83578b3e417cb71ce646efd0819dd8c088de1bd
+digest {"name":"SHA-512"} 309ecc489c12d6eb4cc40f50c902f2b4d0ed77ee511a7c7a9bcd3ca86d4cd86f989dd35bc5ff499670da34255b45b0cfd830e81f605dcf7dc5542e93ae9cd76f
+digest "SHA3-256" 644bcc7e564373040999aac89e7622f3ca71fba1d972fd94a31c3bfbf24e3938
+digest {"name":"cSHAKE128","outputLength":256} 3a9159f071e4dd1c8c4f968607c30942e120d8156b8b1e72e0d376e8871cb8b8
+digest "none" ! DOMException NotSupportedError 9
+digest {} ! TypeError TypeError ERR_MISSING_OPTION
+digest 4 ! DOMException NotSupportedError 9
+digest view 8e74f494c0bc2f8260b1b309c1bc83ced972d347 true
+digest text ! TypeError TypeError ERR_INVALID_ARG_TYPE
+digest one ! TypeError TypeError ERR_MISSING_ARGS
+hmac SHA-1 3e53f2b8f8922483a3a4f9ed213111ce245c619a true false
+hmac jwk {"key_ops":["sign","verify"],"ext":true,"alg":"HS1","kty":"oct","k":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"}
+hmac SHA-256 4cfab4b65b983b6f463d5d7ce93122917efe77f2f16860316e7711dd942cce34 true false
+hmac jwk {"key_ops":["sign","verify"],"ext":true,"alg":"HS256","kty":"oct","k":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"}
+hmac SHA-512 ccdf92fa216f826fae9485efdeb24e33171f83457939d6399b5b181f120f2b128bc5848c1c5c817ff962f3595368e52f55b436e6a3ff04f416c79af2608b77a2 true false
+hmac jwk {"key_ops":["sign","verify"],"ext":true,"alg":"HS512","kty":"oct","k":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"}
+AES-CBC128 a52bce42740abdb8068fdef870e5ebdb540b11a03bda7dcc3bccab5d190f6c85263f029444939f70b915eef74ad37a43 05050505050505050505050505050505050505050505050505050505050505050505050505050505
+  short ! DOMException OperationError 0
+  other use ! DOMException InvalidAccessError 15
+  no iv ! TypeError TypeError ERR_MISSING_OPTION
+  inspect CryptoKey {
+  type: 'secret',
+  extractable: true,
+  algorithm: { name: 'AES-CBC', length: 128 },
+  usages: [ 'encrypt', 'decrypt' ]
+}
+AES-CBC256 0269303b2b6eaf9da1bbd3445256e041ecd0945ab99446ab0ddf1f27542b0356d4d8049cbb35eb3bf49e9b2af1842525 05050505050505050505050505050505050505050505050505050505050505050505050505050505
+AES-CTR128 29ebf288b015dac0b93620388e861a90717a16d545f9c6664fdab63d32babdadac5d00b44e7c36b4 05050505050505050505050505050505050505050505050505050505050505050505050505050505
+  short 3
+  other use ! DOMException InvalidAccessError 15
+  no iv ! TypeError TypeError ERR_MISSING_OPTION
+  inspect CryptoKey {
+  type: 'secret',
+  extractable: true,
+  algorithm: { name: 'AES-CTR', length: 128 },
+  usages: [ 'encrypt', 'decrypt' ]
+}
+AES-CTR256 ffb03d05d556b7e70b914c3c0066ca344e0133e73a7d6317ba2e069aa8ade404d66b5fa7de23c6dc 05050505050505050505050505050505050505050505050505050505050505050505050505050505
+AES-GCM128 a407c9ed8fb1f76c2d5dadfedcca253f5caf8cb18fac045922ed74684c0e6466926ffe933342d5f76ea50debc99f773cbdc7cf37 05050505050505050505050505050505050505050505050505050505050505050505050505050505
+  short ! DOMException OperationError 0
+  other use ! DOMException InvalidAccessError 15
+  no iv ! TypeError TypeError ERR_MISSING_OPTION
+  inspect CryptoKey {
+  type: 'secret',
+  extractable: true,
+  algorithm: { name: 'AES-GCM', length: 128 },
+  usages: [ 'encrypt', 'decrypt' ]
+}
+AES-GCM256 73e48cb295bae90bd4d1d92475327534adfe11f11d923e165d34466763b133bec7b70db59916808532b7a8eaf3cf4927b3c0f22d 05050505050505050505050505050505050505050505050505050505050505050505050505050505
+ctr wraps ! DOMException OperationError 0
+wrap 5713e1bd22ea053c8be28f98f15cf8c6ac5b79cb3ccbe160 d8122c6ed7143637c1c2c945525f6b3478658455fc69640e6e07e7590a056de32b6a3cb8985794141f1ddbfe01dbf40af23a13634e27ace9530d931f65bd9d2a1bd6270be28e73ab3f54f341d2e69b891afdaa75d677e6cc87bd45adf345c8ecc0f2d87dca96cadacb6e65 true true
+RSASSA-PKCS1-v1_5 256 true false 2a747b592f6607bc02b7dc8fba3ec308 pkcs81216true jwk["key_ops","ext","alg","kty","n","e","d","p","q","dp","dq","qi"]true spki294true jwk["key_ops","ext","alg","kty","n","e"]true rawNotSupportedError CryptoKey {
+  type: 'public',
+  extractable: true,
+  algorithm: {
+    name: 'RSASSA-PKCS1-v1_5',
+    modulusLength: 2048,
+    publicExponent: [Uint8Array],
+    hash: [Object]
+  },
+  usages: [ 'verify' ]
+}
+RSA-PSS 256 true false pkcs81216true jwk["key_ops","ext","alg","kty","n","e","d","p","q","dp","dq","qi"]true spki294true jwk["key_ops","ext","alg","kty","n","e"]true rawNotSupportedError CryptoKey {
+  type: 'public',
+  extractable: true,
+  algorithm: {
+    name: 'RSA-PSS',
+    modulusLength: 2048,
+    publicExponent: [Uint8Array],
+    hash: [Object]
+  },
+  usages: [ 'verify' ]
+}
+ECDSA 64 true false pkcs8138true jwk["key_ops","ext","kty","x","y","crv","d"]true spki91true jwk["key_ops","ext","kty","x","y","crv"]true raw65true CryptoKey {
+  type: 'public',
+  extractable: true,
+  algorithm: { name: 'ECDSA', namedCurve: 'P-256' },
+  usages: [ 'verify' ]
+}
+ECDSA 96 true false pkcs8185true jwk["key_ops","ext","kty","x","y","crv","d"]true spki120true jwk["key_ops","ext","kty","x","y","crv"]true raw97true CryptoKey {
+  type: 'public',
+  extractable: true,
+  algorithm: { name: 'ECDSA', namedCurve: 'P-384' },
+  usages: [ 'verify' ]
+}
+Ed25519 64 true false 40b70b7439acbb3a3d159e118bd63f48 pkcs848true jwk["key_ops","ext","alg","kty","crv","x","d"]true spki44true jwk["key_ops","ext","alg","kty","crv","x"]true raw32true CryptoKey {
+  type: 'public',
+  extractable: true,
+  algorithm: { name: 'Ed25519' },
+  usages: [ 'verify' ]
+}
+oaep 68656c6c6f20776f726c64
+ECDH 3c3d6847d31664c14e91693bed9672a66a5bed2ac05d7aa8ce828e5101838d25 3c3d6847d31664c14e91693bed9672a6 32
+X25519 a30a29a000d4e02b27b4bff6e24b3f7ac1ce1e170b5c14dd2e4c869be61ab11f a30a29a000d4e02b27b4bff6e24b3f7a 32
+PBKDF2 b9d7949c08d9ef2475c3cf6ec9ee0bb45c298af99a40cf7dd22b8ccb722cfac0
+  key {"key_ops":["sign"],"ext":true,"alg":"HS1","kty":"oct","k":"udeUnAjZ7yR1w89uye4LtFwpivmaQM990iuMy3Is-sBFvmk_Ib-SuCnva3EuX2eq9kShKXYRI0pwNJVyDyA_dg"}
+  bits ! DOMException OperationError 0
+  null ! DOMException OperationError 0
+  locked ! DOMException NotSupportedError 9
+HKDF 28af9dbb04df8260f8f6c373632d0ee024f9efbde0ff6ef84bc96a1536fc442d
+  key {"key_ops":["sign"],"ext":true,"alg":"HS1","kty":"oct","k":"KK-duwTfgmD49sNzYy0O4CT5773g_274S8lqFTb8RC230Lib6mPWuwAZ91lmFyVspd6Ky0bCrSE0Z0bs6pqydQ"}
+  bits ! DOMException OperationError 0
+  null ! DOMException OperationError 0
+  locked ! DOMException NotSupportedError 9
+generate AES-CBC CryptoKey {
+  type: 'secret',
+  extractable: false,
+  algorithm: { name: 'AES-CBC', length: 192 },
+  usages: [ 'encrypt' ]
+}
+generate HMAC CryptoKey {
+  type: 'secret',
+  extractable: false,
+  algorithm: { name: 'HMAC', length: 1024, hash: { name: 'SHA-384' } },
+  usages: [ 'sign' ]
+}
+generate ECDSA {
+  publicKey: CryptoKey {
+    type: 'public',
+    extractable: true,
+    algorithm: { name: 'ECDSA', namedCurve: 'P-521' },
+    usages: [ 'verify' ]
+  },
+  privateKey: CryptoKey {
+    type: 'private',
+    extractable: false,
+    algorithm: { name: 'ECDSA', namedCurve: 'P-521' },
+    usages: [ 'sign' ]
+  }
+}
+generate Ed25519 {
+  publicKey: CryptoKey {
+    type: 'public',
+    extractable: true,
+    algorithm: { name: 'Ed25519' },
+    usages: [ 'verify' ]
+  },
+  privateKey: CryptoKey {
+    type: 'private',
+    extractable: false,
+    algorithm: { name: 'Ed25519' },
+    usages: [ 'sign' ]
+  }
+}
+generate X25519 {
+  publicKey: CryptoKey {
+    type: 'public',
+    extractable: true,
+    algorithm: { name: 'X25519' },
+    usages: []
+  },
+  privateKey: CryptoKey {
+    type: 'private',
+    extractable: false,
+    algorithm: { name: 'X25519' },
+    usages: [ 'deriveKey' ]
+  }
+}
+generate RSA-PSS {
+  publicKey: CryptoKey {
+    type: 'public',
+    extractable: true,
+    algorithm: {
+      name: 'RSA-PSS',
+      modulusLength: 1024,
+      publicExponent: Uint8Array(3) [ 1, 0, 1 ],
+      hash: { name: 'SHA-1' }
+    },
+    usages: [ 'verify' ]
+  },
+  privateKey: CryptoKey {
+    type: 'private',
+    extractable: false,
+    algorithm: {
+      name: 'RSA-PSS',
+      modulusLength: 1024,
+      publicExponent: Uint8Array(3) [ 1, 0, 1 ],
+      hash: { name: 'SHA-1' }
+    },
+    usages: [ 'sign' ]
+  }
+}
+no usage ! DOMException SyntaxError 12
+usage ! DOMException SyntaxError 12
+usage name ! TypeError TypeError ERR_INVALID_ARG_VALUE
+length ! DOMException DataError 0
+format ! TypeError TypeError ERR_INVALID_ARG_VALUE
+spki ! DOMException DataError 0
+curve ! DOMException NotSupportedError 9
+generate none ! TypeError TypeError ERR_MISSING_OPTION
+generate length ! DOMException OperationError 0
+exponent ! DOMException OperationError 0
+new CryptoKey ! TypeError TypeError ERR_ILLEGAL_CONSTRUCTOR
+new SubtleCrypto ! TypeError TypeError ERR_ILLEGAL_CONSTRUCTOR
+this ! TypeError TypeError ERR_INVALID_THIS
+getter ! TypeError TypeError ERR_INVALID_THIS
+cached true,true,0,[object CryptoKey],true,true
+names encrypt,decrypt,sign,verify,digest,generateKey,deriveKey,deriveBits,importKey,exportKey,wrapKey,unwrapKey,getPublicKey,encapsulateBits,encapsulateKey,decapsulateBits,decapsulateKey type,extractable,algorithm,usages subtle,getRandomValues,randomUUID true true true
+clone true false encrypt,decrypt
+KeyObject SecretKeyObject [KeyObject] {}16true
+order now,micro,tick,digest

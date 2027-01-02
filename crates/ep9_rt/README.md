@@ -748,7 +748,7 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:string_decoder` | `string_decoder.rs` (Rust only) | all |
 | `node:assert`, `node:assert/strict` | `src/node/assert/` (Rust only) | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `stream/` (Rust), lazy `lib/stream_iter.ts`, `lib/stream_from.ts` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `pipeline`, `Readable.from`, `addAbortSignal`; `text` (`flow::Flow`, not `AsyncFunction`) |
-| `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/` (Rust only) | `argon2`, `argon2Sync`, `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
+| `node:crypto`, the globals `crypto`, `Crypto`, `CryptoKey`, `SubtleCrypto` | `crypto.rs`, `crypto/` and the crate `ep9_crypto` (Rust; aws-lc below it) | all of node's module, webcrypto too. The section "node:crypto" below has what differs |
 | `node:child_process` | `child.rs`, `child/` (Rust only) | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
 | `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` (Rust only) | all |
 | `node:net` | `net/` (Rust only), `src/net/sock.rs`; its section below | all but the transfer of a socket to a worker, sockets of `cluster`, and what is named below |
@@ -818,8 +818,6 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
   the ids and the descriptors (a child gets none that the parent of the program left open for it). On
   Windows it is std's `Command`; the search for the program and the quotes of the command line are
   libuv's (`child/windows.rs`), and a `.bat` or `.cmd` file with no shell is EINVAL.
-- The globals `Crypto`, `CryptoKey` and `SubtleCrypto` of node are not there: each lazy global costs
-  4,800 instructions at each start. `crypto.constructor` is the class.
 - Gaps of `node:child_process` to node: on Windows `argv0` is the path of the program, and a child does
   not end with this process; on Linux a stream of a child is a pipe of 64 KB (node: a pair of sockets), so
   a longer `write` gives false.
@@ -1058,8 +1056,7 @@ requests and the queue of answers.
   `convertProcessSignalToExitCode`, `diff`, `debounce`, `throttle`, `setTraceSigInt`.
 - Gaps (route W6-HOOKS, an ep9_vm hook): `types.isArgumentsObject`, `isGeneratorObject` and
   `isModuleNamespaceObject` are near forms (shape checks); `isAsyncFunction` and
-  `isGeneratorFunction` read the source text; `isKeyObject` and `isCryptoKey`
-  are false; a
+  `isGeneratorFunction` read the source text; a
   null-prototype object has no name of the constructor that made it (V8's map constructor).
 - Gaps (inspect, other): node's east Asian width
   table is not used; no Map or Set iterator entries, no `arguments` and no module namespace
@@ -1611,6 +1608,42 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   work throws (node ends the process).
 - Tests: `tests/e2e/node/zlib_*.js` (each program gives the bytes of node), `crates/ep9_zlib/tests/codecs.rs`, the unit
   tests of `node/pool.rs` and `node/zlib/`.
+
+## node:crypto
+
+```text
+ JS ─► crates/ep9_rt/src/node/crypto/     arguments, errors, classes: the files of node, in Rust
+         │  short work: in the call       a callback or a promise has its normal turn; of work that takes 10 to 50 us
+         │                                only the first 2 that wait for their turn, so that many run side by side
+         │  long work: node/pool.rs       (jobs.rs) ─► Task::Completion ─► callback, promise
+         ▼
+      crates/ep9_crypto/src/              safe functions on bytes and keys, no JS value
+         ├─ digest, mac, kdf, keccak ..   hash functions, HMAC, PBKDF2, HKDF: own Rust (the blocks of MD5 by
+         │                                aws-lc, those of SHA by ep9_platform and ep9_bytecode)
+         └─ ffi/                          all unsafe code: aws-lc (aws-lc-sys, a fork of BoringSSL)
+```
+
+- A key is one `Arc<KeyData>`: `KeyObject`, `CryptoKey`, a copy in a worker and a job on a thread share it, and its secret
+  bytes are wiped at the end. The object of JS has a number; the table of the numbers looks for dead objects when it has doubled.
+- `process.features.openssl_is_boringssl` is true and `process.versions.openssl` is `0.0.0`, as in a node that is built on
+  BoringSSL. node's own library and its tests branch on them.
+- What OpenSSL 3 has and aws-lc has not answers as such a node does: no Ed448, X448, SLH-DSA, KMAC (`createMac`), brainpool
+  curves, OCB, SIV, ARIA, Camellia, SM4; no engine (`setEngine`), no FIPS mode (`setFips(true)` throws, `getFips()` is 0), no
+  secure heap (`secureHeapUsed()` has zeros); `encapsulate` takes ML-KEM keys only.
+- More than such a node has: ML-KEM-512, argon2, DSA keys, RSA-PSS keys with limits, RSA keys of any size, `context` for
+  Ed25519, SHA-3 in webcrypto, SM3, and all ciphers of `getCiphers()`.
+- A private RSA key is read as node reads it: n = p * q is checked, and that `d`, `dp`, `dq`, `qi` belong to them is not. With
+  a wrong `dp` node signs by `d`; here such a signature is an error (aws-lc compares each result with its input).
+- `privateDecrypt` with `RSA_PKCS1_PADDING` has no error for a wrong padding: it gives the bytes that OpenSSL 3 gives, which
+  the key and the input make (`reject.rs`). An RSA-PSS key makes signatures and nothing else, also where aws-lc would let it.
+- A key file with a passphrase can ask for 100 million rounds at most, as in aws-lc; OpenSSL has no limit.
+- Differences from node with OpenSSL 3: the texts and codes of errors that come from the library are those of BoringSSL
+  (`ERR_OSSL_...` with other reasons); SPKAC with MD5 is not verified; names of the kind `otherName` print as `<unsupported>`;
+  an RSA key in JWK with more than 2 primes is refused; `sign` with Keccak does not exist; the flag
+  `--pending-deprecation` and so DEP0198 do not exist.
+- Tests: `tests/e2e/crypto/` (each program gives the output of node), `crates/ep9_crypto/tests/`: the examples of NIST and
+  of the RFCs (`nist.rs`), node's sums (`against_node.rs`), chains and files (`pki.rs`), and the vectors of Wycheproof
+  (`wycheproof.rs`; `scripts/sync-wycheproof.sh` fetches them).
 
 ## The HTTP server (MVP item W4-4)
 

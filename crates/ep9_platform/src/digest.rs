@@ -3,14 +3,14 @@
 //!
 //! ```text
 //!  sha1_blocks()    x86-64 SHA extensions | aarch64 FEAT_SHA1     | portable
-//!  sha512_blocks()                        | aarch64 FEAT_SHA512   | portable
+//!  sha512_blocks()  x86-64 AVX2 or AVX-512 | aarch64 FEAT_SHA512   | portable
 //! ```
 //!
 //! No table of their own: SHA-1 has the feature bit of SHA-256 (`SHA_NI`, `SHA2`), so it takes the
 //! pick of the table `sha256`, and SHA-512 is the portable body where that pick is `scalar`. So
 //! `EP9_SIMD=scalar` turns all of them off. The SHA-512 instructions of x86-64 (2024 and later) have
-//! no body: no machine of the tests has them. The portable body compiled for BMI2 (`rorx`) is no
-//! faster (425 in place of 419 MB/s).
+//! no body: no machine of the tests has them. The AVX2 body makes the message schedule of 2 blocks
+//! at a time in vectors; the rounds stay in the registers for numbers, with `rorx` and `andn`.
 //!
 //! The order of the rounds and of the message schedule is the one of the RustCrypto crates `sha1`
 //! and `sha2`; learned, not copied.
@@ -42,7 +42,22 @@ pub fn sha512_blocks() -> Sha512Blocks {
     if simd::sha256() != Sha256Body::Scalar && has_sha512() {
         return sha512_armv8;
     }
+    #[cfg(target_arch = "x86_64")]
+    if simd::sha256() != Sha256Body::Scalar && has_avx2() {
+        return match has_avx512() {
+            true => sha512_avx512,
+            false => sha512_avx2,
+        };
+    }
     sha512_portable
+}
+
+/// Whether the CPU has AVX2, BMI1 and BMI2. std keeps the answer.
+#[cfg(target_arch = "x86_64")]
+fn has_avx2() -> bool {
+    std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("bmi1")
+        && std::arch::is_x86_feature_detected!("bmi2")
 }
 
 /// Whether the CPU has NEON and FEAT_SHA512 (Rust's name for it is `sha3`: FEAT_SHA512 and
@@ -51,6 +66,13 @@ pub fn sha512_blocks() -> Sha512Blocks {
 fn has_sha512() -> bool {
     std::arch::is_aarch64_feature_detected!("neon")
         && std::arch::is_aarch64_feature_detected!("sha3")
+}
+
+/// Whether the CPU has the turns and the sums of 3 of AVX-512 for vectors of 32 bytes.
+#[cfg(target_arch = "x86_64")]
+fn has_avx512() -> bool {
+    std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512vl")
 }
 
 // ---- the portable bodies ---------------------------------------------------------------------------
@@ -275,6 +297,21 @@ fn sha1_sha_ni(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
     unsafe { x86::sha1(state, blocks) }
 }
 
+/// The AVX2 body as a safe function. Private: only [`sha512_blocks`] hands it out.
+#[cfg(target_arch = "x86_64")]
+fn sha512_avx2(state: &mut [u64; 8], blocks: &[[u8; 128]]) {
+    // SAFETY: this function is reachable only through `sha512_blocks`, which gives it only after
+    // `has_avx2()`.
+    unsafe { avx2::sha512(state, blocks) }
+}
+
+/// The same with AVX-512 for the message schedule.
+#[cfg(target_arch = "x86_64")]
+fn sha512_avx512(state: &mut [u64; 8], blocks: &[[u8; 128]]) {
+    // SAFETY: as above, and after `has_avx512()`.
+    unsafe { avx2::sha512_512(state, blocks) }
+}
+
 /// The ARMv8 body as a safe function. Private: only [`sha1_blocks`] hands it out, after the check.
 #[cfg(target_arch = "aarch64")]
 fn sha1_armv8(state: &mut [u32; 5], blocks: &[[u8; 64]]) {
@@ -371,6 +408,312 @@ mod x86 {
         unsafe { _mm_storeu_si128(sp, _mm_shuffle_epi32::<0x1B>(abcd)) };
         state[4] = _mm_extract_epi32::<3>(e).cast_unsigned();
     }
+}
+
+/// x86-64 AVX2. Each vector holds 2 words of a block, the first one in the low lane; a wide vector holds the same 2 words
+/// of 2 blocks.
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    use core::arch::asm;
+    use core::arch::x86_64::{
+        __m128i, __m256i, _mm_add_epi64, _mm_alignr_epi8, _mm_loadu_si128, _mm_ror_epi64,
+        _mm_set_epi64x, _mm_shuffle_epi8, _mm_slli_epi64, _mm_srli_epi64, _mm_store_si128,
+        _mm_storeu_si128, _mm_ternarylogic_epi64, _mm_xor_si128, _mm256_add_epi64,
+        _mm256_alignr_epi8, _mm256_broadcastsi128_si256, _mm256_castsi256_si128,
+        _mm256_extracti128_si256, _mm256_loadu2_m128i, _mm256_ror_epi64, _mm256_shuffle_epi8,
+        _mm256_slli_epi64, _mm256_srli_epi64, _mm256_ternarylogic_epi64, _mm256_xor_si256,
+    };
+
+    /// The bytes of each word in the other order.
+    const TURN: [i64; 2] = [0x0809_0a0b_0c0d_0e0f, 0x0001_0203_0405_0607];
+
+    /// The end of a round, the new `a`, in 2 orders. This one is faster with the schedule of 2 blocks in the same vectors,
+    macro_rules! tail_two {
+        () => {
+            "mov {y}, {a}
+             xor {y}, {b}
+             and {x}, {y}
+             rorx {u}, {a}, 39
+             rorx {t}, {a}, 34
+             xor {x}, {b}
+             xor {u}, {t}
+             rorx {t}, {a}, 28
+             add {h}, {x}
+             xor {u}, {t}
+             add {h}, {u}"
+        };
+    }
+    /// and this one with the schedule of one (measured on Zen 5: 8% and 13%).
+    macro_rules! tail_one {
+        () => {
+            "rorx {u}, {a}, 39
+             rorx {t}, {a}, 34
+             xor {u}, {t}
+             rorx {t}, {a}, 28
+             mov {y}, {a}
+             xor {y}, {b}
+             xor {u}, {t}
+             and {x}, {y}
+             xor {x}, {b}
+             add {u}, {x}
+             add {h}, {u}"
+        };
+    }
+
+    /// One round. `$x` is `b ^ c`; `$y` becomes `a ^ b`, which is the `b ^ c` of the next round. In assembly, because the
+    /// speed is the order of the additions: the sums of `e` wait for no other number (5 cycles for one round). The
+    /// compiler puts the additions in an order of its own, and a round then has 6 or 7.
+    macro_rules! round {
+        ($tail:ident, $a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $x:ident, $y:ident, $sum:expr) => {
+            // SAFETY: numbers in registers only, no memory and no stack; the callers have BMI1 and BMI2.
+            unsafe {
+                asm!(
+                    "add {h}, {sum}",
+                    "andn {t}, {e}, {g}",
+                    "rorx {u}, {e}, 41",
+                    "add {h}, {t}",
+                    "rorx {t}, {e}, 18",
+                    "xor {u}, {t}",
+                    "mov {t}, {e}",
+                    "and {t}, {f}",
+                    "add {h}, {t}",
+                    "rorx {t}, {e}, 14",
+                    "xor {u}, {t}",
+                    "add {h}, {u}",
+                    "add {d}, {h}",
+                    $tail!(),
+                    a = in(reg) $a,
+                    b = in(reg) $b,
+                    d = inout(reg) $d,
+                    e = in(reg) $e,
+                    f = in(reg) $f,
+                    g = in(reg) $g,
+                    h = inout(reg) $h,
+                    x = inout(reg) $x => _,
+                    y = out(reg) $y,
+                    sum = in(reg) $sum,
+                    t = out(reg) _,
+                    u = out(reg) _,
+                    options(pure, nomem, nostack),
+                );
+            }
+        };
+    }
+
+    /// 16 rounds. `$sums`: what gives the 2 sums of a pair of rounds.
+    macro_rules! rounds16 {
+        ($tail:ident, $s:ident, $sums:expr) => {
+            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = $s;
+            let (mut x, mut y) = (b ^ c, 0u64);
+            let pair: [u64; 2] = $sums(0);
+            round!($tail, a, b, c, d, e, f, g, h, x, y, pair[0]);
+            round!($tail, h, a, b, c, d, e, f, g, y, x, pair[1]);
+            let pair: [u64; 2] = $sums(1);
+            round!($tail, g, h, a, b, c, d, e, f, x, y, pair[0]);
+            round!($tail, f, g, h, a, b, c, d, e, y, x, pair[1]);
+            let pair: [u64; 2] = $sums(2);
+            round!($tail, e, f, g, h, a, b, c, d, x, y, pair[0]);
+            round!($tail, d, e, f, g, h, a, b, c, y, x, pair[1]);
+            let pair: [u64; 2] = $sums(3);
+            round!($tail, c, d, e, f, g, h, a, b, x, y, pair[0]);
+            round!($tail, b, c, d, e, f, g, h, a, y, x, pair[1]);
+            let pair: [u64; 2] = $sums(4);
+            round!($tail, a, b, c, d, e, f, g, h, x, y, pair[0]);
+            round!($tail, h, a, b, c, d, e, f, g, y, x, pair[1]);
+            let pair: [u64; 2] = $sums(5);
+            round!($tail, g, h, a, b, c, d, e, f, x, y, pair[0]);
+            round!($tail, f, g, h, a, b, c, d, e, y, x, pair[1]);
+            let pair: [u64; 2] = $sums(6);
+            round!($tail, e, f, g, h, a, b, c, d, x, y, pair[0]);
+            round!($tail, d, e, f, g, h, a, b, c, y, x, pair[1]);
+            let pair: [u64; 2] = $sums(7);
+            round!($tail, c, d, e, f, g, h, a, b, x, y, pair[0]);
+            round!($tail, b, c, d, e, f, g, h, a, y, x, pair[1]);
+            let _ = (x, y);
+            $s = [a, b, c, d, e, f, g, h];
+        };
+    }
+
+    /// The 2 functions of the message schedule on vectors, for one set of instructions and one width.
+    macro_rules! sigmas {
+        ($vector:ident, $s0:ident, $s1:ident, turns $ror:ident $xor3:ident $srl:ident, $features:literal) => {
+            #[target_feature(enable = $features)]
+            #[inline]
+            fn $s0(w: $vector) -> $vector {
+                $xor3::<0x96>($ror::<1>(w), $ror::<8>(w), $srl::<7>(w))
+            }
+            #[target_feature(enable = $features)]
+            #[inline]
+            fn $s1(w: $vector) -> $vector {
+                $xor3::<0x96>($ror::<19>(w), $ror::<61>(w), $srl::<6>(w))
+            }
+        };
+        ($vector:ident, $s0:ident, $s1:ident, shifts $sll:ident $xor:ident $srl:ident, $features:literal) => {
+            #[target_feature(enable = $features)]
+            #[inline]
+            fn $s0(w: $vector) -> $vector {
+                let (one, eight) = (
+                    $xor($srl::<1>(w), $sll::<63>(w)),
+                    $xor($srl::<8>(w), $sll::<56>(w)),
+                );
+                $xor($xor(one, $srl::<7>(w)), eight)
+            }
+            #[target_feature(enable = $features)]
+            #[inline]
+            fn $s1(w: $vector) -> $vector {
+                let (a, b) = (
+                    $xor($srl::<19>(w), $sll::<45>(w)),
+                    $xor($srl::<61>(w), $sll::<3>(w)),
+                );
+                $xor($xor(a, $srl::<6>(w)), b)
+            }
+        };
+    }
+    sigmas!(__m256i, wide_s0, wide_s1, shifts _mm256_slli_epi64 _mm256_xor_si256 _mm256_srli_epi64, "avx2");
+    sigmas!(__m128i, s0, s1, shifts _mm_slli_epi64 _mm_xor_si128 _mm_srli_epi64, "avx2");
+    sigmas!(__m256i, wide_s0_512, wide_s1_512, turns _mm256_ror_epi64 _mm256_ternarylogic_epi64 _mm256_srli_epi64, "avx512f,avx512vl");
+    sigmas!(__m128i, s0_512, s1_512, turns _mm_ror_epi64 _mm_ternarylogic_epi64 _mm_srli_epi64, "avx512f,avx512vl");
+
+    /// The next 2 words from the 16 before, in `$w[$i]`. The words with `$s1` come last: they wait for the 2 words before.
+    macro_rules! next2 {
+        ($w:ident, $i:expr, $s0:ident, $s1:ident, $align:ident, $add:ident) => {{
+            let old = $align::<8>($w[($i + 1) & 7], $w[$i]);
+            let mid = $align::<8>($w[($i + 5) & 7], $w[($i + 4) & 7]);
+            let early = $add($add($w[$i], mid), $s0(old));
+            $w[$i] = $add(early, $s1($w[($i + 7) & 7]));
+        }};
+    }
+
+    #[inline(always)]
+    fn add(state: &mut [u64; 8], now: [u64; 8]) {
+        for (s, v) in state.iter_mut().zip(now) {
+            *s = s.wrapping_add(v);
+        }
+    }
+
+    /// The sums of 2 words and their constants, for 16 rounds.
+    #[repr(align(32))]
+    #[derive(Clone, Copy)]
+    struct Sums([[u64; 2]; 8]);
+
+    macro_rules! body {
+        ($name:ident, $two:ident, $one:ident, $features:literal, $wide_s0:ident, $wide_s1:ident, $s0:ident, $s1:ident) => {
+            /// SHA-512 over whole blocks.
+            ///
+            /// # Safety
+            /// The CPU has the features.
+            #[target_feature(enable = $features)]
+            pub(super) unsafe fn $name(state: &mut [u64; 8], blocks: &[[u8; 128]]) {
+                // (the sums of the second block, for after the first one; made once for all blocks)
+                let mut later = [Sums([[0; 2]; 8]); 5];
+                let (twos, rest) = blocks.as_chunks::<2>();
+                for two in twos {
+                    $two(state, two, &mut later);
+                }
+                for block in rest {
+                    $one(state, block);
+                }
+            }
+
+            #[target_feature(enable = $features)]
+            fn $two(state: &mut [u64; 8], two: &[[u8; 128]; 2], later: &mut [Sums; 5]) {
+                let turn = _mm256_broadcastsi128_si256(_mm_set_epi64x(TURN[0], TURN[1]));
+                let keys = super::SHA512_K.as_ptr().cast::<__m128i>();
+                let (first, second) = (two[0].as_ptr(), two[1].as_ptr());
+                let mut w = [turn; 8];
+                for (i, to) in w.iter_mut().enumerate() {
+                    // SAFETY: a block is 8 vectors of 16 bytes; `loadu2` needs no alignment.
+                    let w = unsafe {
+                        _mm256_loadu2_m128i(second.add(i * 16).cast(), first.add(i * 16).cast())
+                    };
+                    *to = _mm256_shuffle_epi8(w, turn);
+                }
+                let mut s = *state;
+                for (r, later) in later.iter_mut().enumerate() {
+                    rounds16!(tail_two, s, |i: usize| {
+                        if r != 0 {
+                            next2!(
+                                w,
+                                i,
+                                $wide_s0,
+                                $wide_s1,
+                                _mm256_alignr_epi8,
+                                _mm256_add_epi64
+                            );
+                        }
+                        let mut now = [0u64; 2];
+                        // SAFETY: the table has 5 times 8 pairs; `now` and the sums have 16 bytes, and the sums are at an
+                        // address for vectors.
+                        unsafe {
+                            let k =
+                                _mm256_broadcastsi128_si256(_mm_loadu_si128(keys.add(r * 8 + i)));
+                            let sum = _mm256_add_epi64(w[i], k);
+                            _mm_storeu_si128(now.as_mut_ptr().cast(), _mm256_castsi256_si128(sum));
+                            _mm_store_si128(
+                                (&raw mut later.0[i]).cast(),
+                                _mm256_extracti128_si256::<1>(sum),
+                            );
+                        }
+                        now
+                    });
+                }
+                add(state, s);
+                let mut s = *state;
+                for later in later.iter() {
+                    rounds16!(tail_two, s, |i: usize| later.0[i]);
+                }
+                add(state, s);
+            }
+
+            #[target_feature(enable = $features)]
+            fn $one(state: &mut [u64; 8], block: &[u8; 128]) {
+                let turn = _mm_set_epi64x(TURN[0], TURN[1]);
+                let keys = super::SHA512_K.as_ptr().cast::<__m128i>();
+                let mut w = [turn; 8];
+                for (i, to) in w.iter_mut().enumerate() {
+                    // SAFETY: a block is 8 vectors of 16 bytes; `loadu` needs no alignment.
+                    let w = unsafe { _mm_loadu_si128(block.as_ptr().add(i * 16).cast()) };
+                    *to = _mm_shuffle_epi8(w, turn);
+                }
+                let mut s = *state;
+                for r in 0..5 {
+                    rounds16!(tail_one, s, |i: usize| {
+                        if r != 0 {
+                            next2!(w, i, $s0, $s1, _mm_alignr_epi8, _mm_add_epi64);
+                        }
+                        let mut now = [0u64; 2];
+                        // SAFETY: as in the function for 2 blocks.
+                        unsafe {
+                            let sum = _mm_add_epi64(w[i], _mm_loadu_si128(keys.add(r * 8 + i)));
+                            _mm_storeu_si128(now.as_mut_ptr().cast(), sum);
+                        }
+                        now
+                    });
+                }
+                add(state, s);
+            }
+        };
+    }
+    body!(
+        sha512,
+        two_blocks,
+        one_block,
+        "avx2,bmi1,bmi2",
+        wide_s0,
+        wide_s1,
+        s0,
+        s1
+    );
+    body!(
+        sha512_512,
+        two_blocks_512,
+        one_block_512,
+        "avx2,bmi1,bmi2,avx512f,avx512vl",
+        wide_s0_512,
+        wide_s1_512,
+        s0_512,
+        s1_512
+    );
 }
 
 /// aarch64: FEAT_SHA1 and FEAT_SHA512. Lane 0 of each vector holds the first word.
@@ -605,6 +948,13 @@ mod tests {
             sha512_portable(&mut a, bytes.as_chunks::<128>().0);
             sha512_blocks()(&mut b, bytes.as_chunks::<128>().0);
             assert_eq!(a, b, "sha512, {n} blocks");
+            // (the pick of this machine may be the one for AVX-512)
+            #[cfg(target_arch = "x86_64")]
+            if has_avx2() {
+                let mut b = start;
+                sha512_avx2(&mut b, bytes.as_chunks::<128>().0);
+                assert_eq!(a, b, "sha512 with AVX2, {n} blocks");
+            }
         }
     }
 
@@ -628,7 +978,16 @@ mod tests {
         time("sha1 portable", &mut || sha1_portable(&mut s, flat));
         time("sha1 picked", &mut || sha1_blocks()(&mut s, flat));
         time("sha512 portable", &mut || sha512_portable(&mut l, &data));
+        #[cfg(target_arch = "x86_64")]
+        if has_avx2() {
+            time("sha512 AVX2", &mut || sha512_avx2(&mut l, &data));
+        }
         time("sha512 picked", &mut || sha512_blocks()(&mut l, &data));
+        time("sha512 picked, one block at a time", &mut || {
+            for one in &data {
+                sha512_blocks()(&mut l, std::slice::from_ref(one));
+            }
+        });
         std::hint::black_box((s, l));
     }
 }

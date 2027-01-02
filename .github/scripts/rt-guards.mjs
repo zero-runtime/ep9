@@ -23,7 +23,8 @@
 //               ep9_heap, ep9_vm, ep9_url (H40 rule A-2: "the 5 engine crates and ep9_url", DL
 //               URL-CRATE), ep9_http (DL RT-NET-DEPS), ep9_inspector (the protocol of the
 //               debugger, M4 exit 5; no dependency), ep9_napi (native addons; optional), ep9_os and
-//               ep9_platform (calls of the system), ep9_zlib (the codecs of node:zlib), and the
+//               ep9_platform (calls of the system), ep9_zlib (the codecs of node:zlib), ep9_crypto (what is
+//               below node:crypto), and the
 //               exact registry pins oxc_resolver = "=11.25.1" (plan 07:20; stage 2), tokio = { version =
 //               "=1.55.0", features = ["net", "rt", "time"] } (plan 07:18; DL RT-NET-DEPS: the
 //               feature list of that row) and mio = { version = "=1.2.6", default-features = false,
@@ -69,6 +70,9 @@
 //               rule (only ep9_rt depends on this crate)
 //   ZLIBCRATE   crates/ep9_zlib (the codecs of node:zlib): the HTTPCRATE rule with the 4 dependencies and exact pins
 //               of ZLIB_DEPS. dep-guards.sh checks 42 and 43 read the graph (no build script and no C code in it)
+//   CRYPTOCRATE crates/ep9_crypto (what is below node:crypto): the ZLIBCRATE rule with the dependencies of CRYPTO_DEPS
+//               (aws-lc-sys at its exact pin, the only C code of ep9), but #![deny(unsafe_code)] and `unsafe` only in
+//               src/ffi. dep-guards.sh checks 45 and 46 read the graph
 //   OSCRATE     crates/ep9_os (the calls of the system that ep9_rt, which has no unsafe code, needs) has
 //               #![deny(unsafe_code)] in src/lib.rs, and `unsafe` only in src/unix.rs, src/windows.rs,
 //               src/random.rs and files of src/pipe, src/files, src/folder and src/watch (OS_UNSAFE). dep-guards.sh
@@ -114,19 +118,28 @@ const ZLIB_DEPS = {
   'structured-zstd': { version: '=0.5.0', 'default-features': false, features: ['hash', 'ldm', 'std', 'kernel-scalar', 'kernel-sse', 'kernel-bmi2', 'kernel-avx2', 'kernel-neon', 'kernel-sve'] },
   'zlib-rs': '=0.6.10',
 };
-// The calls of the system: the only crate of the runtime with unsafe code, in these files.
+// What is below node:crypto: aws-lc, a C library, and the block functions of 2 crates of ep9.
+const CRYPTO_CRATE = 'crates/ep9_crypto';
+const CRYPTO_DEPS = {
+  // (prebuilt-nasm: a build on Windows x64 needs no assembler)
+  'aws-lc-sys': { version: '=0.48.0', features: ['prebuilt-nasm'] },
+  ep9_bytecode: { path: '../ep9_bytecode' },
+  ep9_platform: { path: '../ep9_platform' },
+};
+// The calls of the system: the only crate of the runtime with unsafe code but ep9_crypto, in these files.
 const OS_CRATE = 'crates/ep9_os';
 const OS_UNSAFE = ['unix', 'windows', 'random', 'pipe/unix', 'pipe/windows', 'socket/unix', 'socket/windows', 'socket/udp/unix', 'socket/udp/windows', 'dns/macos', 'dns/windows', 'files/linux', 'files/macos', 'files/windows', 'folder/windows', 'watch/linux', 'watch/macos', 'watch/windows'].map((f) => `${OS_CRATE}/src/${f}.rs`);
 // The crates of the join (MEMBER), and the lock files that they had before it: none may come back.
-const JOINED = [RT, URL_CRATE, HTTP_CRATE, OS_CRATE, ZLIB_CRATE];
+const JOINED = [RT, URL_CRATE, HTTP_CRATE, OS_CRATE, ZLIB_CRATE, CRYPTO_CRATE];
 const OWN_LOCK_FILES = [...JOINED.map((c) => `${c}/Cargo.lock`), `${RT}/lock-extra.txt`];
 // H40 rule A-2 and DL URL-CRATE: the 5 engine crates and ep9_url (the URL class of research 38 phase U4);
 // DL RT-NET-DEPS: ep9_http (the request bridge of R40 W4-4). ep9_inspector: the protocol of the
 // debugger (M4 exit 5). ep9_os: terminals, node:os, pipes, the random source, files and folders
 // (libc and windows-sys only: dep-guards.sh checks 36 and 37). ep9_platform: signals, child
 // processes and the time zone, which H28 keeps there. ep9_napi: native addons, optional (feature `napi`;
-// dep-guards.sh checks 39 to 41). ep9_zlib: the codecs of node:zlib.
-const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector', 'ep9_napi', 'ep9_os', 'ep9_platform', 'ep9_zlib'];
+// dep-guards.sh checks 39 to 41). ep9_zlib: the codecs of node:zlib. ep9_crypto: what is below node:crypto
+// (dep-guards.sh checks 45 and 46).
+const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_crypto', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector', 'ep9_napi', 'ep9_os', 'ep9_platform', 'ep9_zlib'];
 const OPTIONAL = ['ep9_napi'];
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
 // one exact form each: a string pin, or the exact table with this key order (show() compares).
@@ -373,8 +386,8 @@ export function load(root) {
       rust.set(rel, read(rel));
     }
   }
-  // crates/ep9_http (HTTPCRATE) and crates/ep9_zlib (ZLIBCRATE) are read when they are there, as crates/ep9c below.
-  for (const dir of [HTTP_CRATE, ZLIB_CRATE].flatMap((c) => [join(root, c, 'src'), join(root, c, 'tests')])) {
+  // crates/ep9_http (HTTPCRATE), crates/ep9_zlib (ZLIBCRATE) and crates/ep9_crypto (CRYPTOCRATE) are read when they are there, as crates/ep9c below.
+  for (const dir of [HTTP_CRATE, ZLIB_CRATE, CRYPTO_CRATE].flatMap((c) => [join(root, c, 'src'), join(root, c, 'tests')])) {
     if (!existsSync(dir)) continue;
     for (const p of walk(dir, '.rs', [])) {
       const rel = relative(root, p).split(sep).join('/');
@@ -404,14 +417,16 @@ export function load(root) {
     httpBuildRs: existsSync(join(root, HTTP_CRATE, 'build.rs')),
     zlibToml: maybe(`${ZLIB_CRATE}/Cargo.toml`),
     zlibBuildRs: existsSync(join(root, ZLIB_CRATE, 'build.rs')),
+    cryptoToml: maybe(`${CRYPTO_CRATE}/Cargo.toml`),
+    cryptoBuildRs: existsSync(join(root, CRYPTO_CRATE, 'build.rs')),
     rust,
   };
 }
 
 // ---- the checks ----------------------------------------------------------------------------
 
-/** HTTPCRATE and ZLIBCRATE: `crate` has exactly the dependencies `pins`, and no unsafe code and no build script of its own. */
-function pinned(input, crate, toml, hasBuildRs, pins) {
+/** HTTPCRATE, ZLIBCRATE and CRYPTOCRATE: `crate` has exactly the dependencies `pins`, and no build script of its own. Unsafe code: none, or only below `unsafeIn`. */
+function pinned(input, crate, toml, hasBuildRs, pins, unsafeIn) {
   if (toml === null) return { errs: [`${crate}/Cargo.toml is missing`] };
   const tables = parseToml(toml);
   const errs = [];
@@ -452,8 +467,13 @@ function pinned(input, crate, toml, hasBuildRs, pins) {
   if (hasBuildRs) errs.push(`${crate}/build.rs exists (no build script)`);
   const lib = input.rust.get(`${crate}/src/lib.rs`);
   if (lib === undefined) errs.push(`${crate}/src/lib.rs is missing`);
-  else if (!/#!\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]/.test(stripRust(lib))) errs.push(`${crate}/src/lib.rs has no #![forbid(unsafe_code)]`);
-  for (const at of hits(input, `${crate}/`, /\bunsafe\b/)) errs.push(`unsafe at ${at}`);
+  else {
+    const level = unsafeIn ? 'deny' : 'forbid';
+    if (!new RegExp(`#!\\[\\s*${level}\\s*\\(\\s*unsafe_code\\s*\\)\\s*\\]`).test(stripRust(lib))) errs.push(`${crate}/src/lib.rs has no #![${level}(unsafe_code)]`);
+  }
+  for (const at of hits(input, `${crate}/`, /\bunsafe\b/)) {
+    if (!unsafeIn || !at.startsWith(unsafeIn)) errs.push(`unsafe at ${at}${unsafeIn ? ` (only in ${unsafeIn})` : ''}`);
+  }
   return { errs, note: `${crate}: ${want} only` };
 }
 
@@ -600,7 +620,7 @@ export const CHECKS = {
     const local = new Set(lockPackages(input.rootLock).packages.filter((p) => p.source === undefined).map((p) => p.name));
     // The text of a name with no quotes and no spaces: `[profile . "release"]` is profile.release.
     const plain = (n) => n.replace(/["'\s]/g, '');
-    const tomls = { [RT]: input.rtToml, [URL_CRATE]: input.urlToml, [HTTP_CRATE]: input.httpToml, [OS_CRATE]: input.osToml, [ZLIB_CRATE]: input.zlibToml };
+    const tomls = { [RT]: input.rtToml, [URL_CRATE]: input.urlToml, [HTTP_CRATE]: input.httpToml, [OS_CRATE]: input.osToml, [ZLIB_CRATE]: input.zlibToml, [CRYPTO_CRATE]: input.cryptoToml };
     for (const crate of JOINED) {
       if (Array.isArray(ex) && ex.includes(crate)) errs.push(`the root [workspace] exclude has "${crate}"`);
       if (!local.has(crate.slice('crates/'.length))) errs.push(`the root Cargo.lock has no path package of ${crate}`);
@@ -818,6 +838,26 @@ export const CHECKS = {
       'node/crypto/random_values.rs',
       'node/crypto/stream.rs',
       'node/crypto/webcrypto.rs',
+      'node/crypto/args.rs',
+      'node/crypto/certificate.rs',
+      'node/crypto/cipher.rs',
+      'node/crypto/dh.rs',
+      'node/crypto/hmac.rs',
+      'node/crypto/info.rs',
+      'node/crypto/jobs.rs',
+      'node/crypto/kdf.rs',
+      'node/crypto/kem.rs',
+      'node/crypto/keygen.rs',
+      'node/crypto/keys.rs',
+      'node/crypto/native.rs',
+      'node/crypto/prime.rs',
+      'node/crypto/rsa.rs',
+      'node/crypto/seam.rs',
+      'node/crypto/sig.rs',
+      'node/crypto/webcrypto/idl.rs',
+      'node/crypto/webcrypto/import.rs',
+      'node/crypto/webcrypto/key.rs',
+      'node/crypto/x509.rs',
       'node/net_names.rs',
       'node/perf_hooks.rs',
       'node/stream.rs',
@@ -890,6 +930,10 @@ export const CHECKS = {
 
   ZLIBCRATE(input) {
     return pinned(input, ZLIB_CRATE, input.zlibToml, input.zlibBuildRs, ZLIB_DEPS);
+  },
+
+  CRYPTOCRATE(input) {
+    return pinned(input, CRYPTO_CRATE, input.cryptoToml, input.cryptoBuildRs, CRYPTO_DEPS, `${CRYPTO_CRATE}/src/ffi/`);
   },
 
   OSCRATE(input) {
@@ -999,7 +1043,7 @@ export function runChecks(input) {
 // ---- the self-test -------------------------------------------------------------------------
 
 /** A field name that is a Rust file (a key of `input.rust`). */
-const isRustField = (field) => field.startsWith(`${RT}/`) || field.startsWith(`${HTTP_CRATE}/`) || field.startsWith(`${OS_CRATE}/`) || field.startsWith(`${ZLIB_CRATE}/`);
+const isRustField = (field) => field.startsWith(`${RT}/`) || field.startsWith(`${HTTP_CRATE}/`) || field.startsWith(`${OS_CRATE}/`) || field.startsWith(`${ZLIB_CRATE}/`) || field.startsWith(`${CRYPTO_CRATE}/`);
 
 /** A copy of `input` with `f` applied to one field or one Rust file. */
 function mutate(input, field, f) {
@@ -1130,6 +1174,14 @@ const MUTANTS = [
   ['ZLIBCRATE', `${ZLIB_CRATE}/src/lib.rs`, sub(/^#!\[forbid\(unsafe_code\)\]$/m, ''), 'no forbid in src/lib.rs'],
   ['ZLIBCRATE', `${ZLIB_CRATE}/src/zstd.rs`, add('fn f() { unsafe {} }'), 'an unsafe block'],
   ['ZLIBCRATE', 'zlibBuildRs', () => true, 'a build.rs'],
+  // crates/ep9_crypto: the same rule, with unsafe code in src/ffi.
+  ['MEMBER', 'rootToml', sub('"crates/ep9c"', '"crates/ep9c", "crates/ep9_crypto"'), 'ep9_crypto in exclude'],
+  ['CRYPTOCRATE', 'cryptoToml', sub('[dependencies]', '[dependencies]\nopenssl = "0.10"'), 'another C library'],
+  ['CRYPTOCRATE', 'cryptoToml', sub('"=0.48.0"', '"0.48.0"'), 'a pin that is not exact'],
+  ['CRYPTOCRATE', 'cryptoToml', sub('features = ["prebuilt-nasm"]', 'features = ["prebuilt-nasm", "bindgen"]'), 'another feature of the C library'],
+  ['CRYPTOCRATE', `${CRYPTO_CRATE}/src/lib.rs`, sub(/^#!\[deny\(unsafe_code\)\]$/m, ''), 'no deny in src/lib.rs'],
+  ['CRYPTOCRATE', `${CRYPTO_CRATE}/src/key.rs`, add('fn f() { unsafe {} }'), 'an unsafe block outside src/ffi'],
+  ['CRYPTOCRATE', 'cryptoBuildRs', () => true, 'a build.rs'],
   // crates/ep9_os: unsafe code in the files of OS_UNSAFE.
   ['OSCRATE', `${OS_CRATE}/src/lib.rs`, sub(/^#!\[deny\(unsafe_code\)\]$/m, ''), 'no deny in src/lib.rs'],
   ['OSCRATE', `${OS_CRATE}/src/linux.rs`, add('fn f() { unsafe {} }'), 'an unsafe block outside OS_UNSAFE'],

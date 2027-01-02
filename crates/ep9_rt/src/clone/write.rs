@@ -23,9 +23,10 @@ use ep9_vm::{
 };
 
 use super::{
-    DETACHED, HOST_DOMEXCEPTION, HOST_PORT, MAX_DEPTH, TRANSFER_NEEDED, UNSUPPORTED_TYPE, VERSION,
-    Wire, cannot_clone, data_clone_error, describe, domexception,
+    DETACHED, HOST_DOMEXCEPTION, HOST_KEY, HOST_PORT, MAX_DEPTH, TRANSFER_NEEDED, UNSUPPORTED_TYPE,
+    VERSION, Wire, cannot_clone, data_clone_error, describe, domexception,
 };
+use crate::node::crypto::native::{self, SharedKey};
 use crate::node::event_target::data::Data;
 use crate::node::worker_threads::{self, Brands};
 use crate::web;
@@ -61,6 +62,7 @@ pub(crate) struct Writer<'s> {
     /// Read at the first object with a private element.
     url_brands: Option<web::Brands<'s>>,
     sabs: Vec<SharedBlockRef>,
+    keys: Vec<SharedKey>,
     depth: u32,
     /// Cached DOMException record once made (never caches `None`, since a getter can make one).
     dom_data: Option<Data<'s>>,
@@ -84,6 +86,7 @@ impl<'s> Writer<'s> {
             brands: None,
             url_brands: None,
             sabs,
+            keys: <Vec<SharedKey>>::new(),
             depth: 0,
             dom_data: None,
             hosts: None,
@@ -152,7 +155,8 @@ impl<'s> Writer<'s> {
         Wire {
             bytes: self.out,
             sabs: self.sabs,
-            hosts: self.host_count > 0,
+            hosts: self.host_count > 0 || !self.keys.is_empty(),
+            keys: self.keys,
         }
     }
 
@@ -409,6 +413,16 @@ impl<'s> Writer<'s> {
         self.brands = Some(brands);
         if let Some(id) = brands.port(cx, o) {
             self.port(cx, o, id)?;
+            return Ok(true);
+        }
+        if private && let Some(key) = native::shared_key(cx, o.into())? {
+            if matches!(key, SharedKey::Cert(_)) && brands.is_uncloneable(cx, o)? {
+                return Err(data_clone_error(cx, self.k, UNSUPPORTED_TYPE));
+            }
+            self.out.push(b'\\');
+            self.varint(u64::from(HOST_KEY));
+            self.varint(self.keys.len() as u64);
+            self.keys.push(key);
             return Ok(true);
         }
         if brands.is_uncloneable(cx, o)?

@@ -97,7 +97,8 @@ pub(crate) fn arch() -> &'static str {
 }
 
 /// `process.versions`: node and ep9, and the 3 parts of node that programs ask for and whose
-/// behaviour ep9 has (the module version, the system errors and signals of libuv, the errors of V8).
+/// behaviour ep9 has (the module version, the system errors and signals of libuv, the errors of V8),
+/// and the one that says that node:crypto is there.
 const VERSIONS: &[(&str, &str)] = &[
     ("node", NODE_VERSION),
     ("ep9", env!("CARGO_PKG_VERSION")),
@@ -106,6 +107,8 @@ const VERSIONS: &[(&str, &str)] = &[
     ("napi", "10"),
     ("uv", "1.52.1"),
     ("v8", "13.6.233.17-node.58"),
+    // (node's answer for a library that is not OpenSSL itself: `GetOpenSSLVersion`, src/node_metadata.cc)
+    ("openssl", "0.0.0"),
 ];
 
 // ---- shared record slots (`proc_data`) -----------------------------------------------------------
@@ -449,7 +452,7 @@ fn features_table(t: &mut HostTable) {
     t.boolean("tls_sni", false).attrs(all);
     t.boolean("tls_ocsp", false).attrs(all);
     t.boolean("tls", false).attrs(all);
-    t.boolean("openssl_is_boringssl", false).attrs(all);
+    t.boolean("openssl_is_boringssl", true).attrs(all);
     t.getter("cached_builtins", feature_true).enumerable();
     t.getter("require_module", feature_true).enumerable();
     t.getter("quic", feature_false).enumerable();

@@ -1,0 +1,32 @@
+unclone x509 ! DataCloneError 25 Cannot clone object of unsupported type.
+clone x509 true
+unclone secretKey secret
+unclone privateKey ed25519
+unclone publicKey ed25519
+unclone cryptoKey secret,false
+pem trailing ! Error ERR_OSSL_PEM_BAD_END_LINE
+pem no_nl_end ! Error ERR_OSSL_PEM_BAD_END_LINE
+pem formfeeds ! Error ERR_OSSL_PEM_BAD_BASE64_DECODE
+pem vtabs ! Error ERR_OSSL_PEM_BAD_BASE64_DECODE
+pem spaces4 ok true
+pem trailing_ws ok true
+tse proto undefined
+new tse ! TypeError true
+tse 0 true false
+tse 16 true false
+tse 128 true false
+tse 2048 true false
+tse sab true false
+sign no key Error [ERR_CRYPTO_SIGN_KEY_REQUIRED]: No key provided to sign | ERR_CRYPTO_SIGN_KEY_REQUIRED
+p12 nul str ! TypeError ERR_INVALID_ARG_VALUE The property 'options.passphrase' must not contain null bytes. Received 'abc\x00def'
+p12 nul buf ! TypeError ERR_INVALID_ARG_VALUE The property 'options.passphrase' must not contain null bytes. Received <Buffer 61 62 63 00 64 65 66>
+uuid v4 true true true true
+uuid v7 true true true
+uuid bad opt ! TypeError ERR_INVALID_ARG_TYPE The "options.disableEntropyCache" property must be of type boolean. Received type string ('yes')
+kwp 1 true true
+kwp 7 true true
+kwp 8 true true
+kwp 15 true true
+kwp 16 true true
+kwp 31 true true
+webcrypto wrap jwk true HMAC

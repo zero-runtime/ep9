@@ -38,8 +38,7 @@
 //!  failed assert.ok(expr) ─► StackFrame::source (or disk fallback) + UTF-16 scanner (source.rs)
 //! ```
 //!
-//! `call_tracker.rs` is the deprecated `CallTracker`. Not here: `KeyObject` / `CryptoKey` comparisons (no
-//! `KeyObject`/`CryptoKey` brand in ep9 yet).
+//! `call_tracker.rs` is the deprecated `CallTracker`.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,

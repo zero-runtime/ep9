@@ -1,6 +1,35 @@
-//! Bytes of the random source of the system, fit for keys (`node:crypto`).
+//! Bytes of the random source of the system, fit for keys (`node:crypto`), and whether this process is a copy.
 
 use std::io::{Error, Result};
+
+/// A number that is another one in a process that `fork` made, so that a generator of random bytes does not give the same
+/// ones in both; never 0. The C library calls `in_child` in such a child. (`getpid` would do too, but it is a system call:
+/// 60 ns for each small random number.) A child that the system call `clone` makes with no help of the C library is not
+/// seen; no such child may run a program.
+#[cfg(unix)]
+pub fn process_mark() -> u32 {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static MARK: AtomicU32 = AtomicU32::new(1);
+    static IS_TOLD: OnceLock<bool> = OnceLock::new();
+    extern "C" fn in_child() {
+        MARK.fetch_add(1, Relaxed);
+    }
+    // SAFETY: the function only adds to an atomic number, which a child of `fork` may do at any time.
+    let is_told =
+        IS_TOLD.get_or_init(|| unsafe { libc::pthread_atfork(None, None, Some(in_child)) == 0 });
+    if *is_told {
+        MARK.load(Relaxed)
+    } else {
+        std::process::id()
+    }
+}
+
+/// No process is a copy here.
+#[cfg(not(unix))]
+pub fn process_mark() -> u32 {
+    1
+}
 
 /// Fills `buf`. Each call asks the system; an error leaves no fixed content in `buf`.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -62,6 +91,25 @@ pub fn fill(buf: &mut [u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_child_has_another_mark() {
+        let mark = super::process_mark();
+        assert_eq!(mark, super::process_mark());
+        // SAFETY: the child calls `_exit`, and nothing before it that takes a lock.
+        unsafe {
+            let child = libc::fork();
+            if child == 0 {
+                libc::_exit(i32::from(super::process_mark() != mark));
+            }
+            let mut status = 0;
+            assert_eq!(libc::waitpid(child, &raw mut status, 0), child);
+            assert!(libc::WIFEXITED(status));
+            assert_eq!(libc::WEXITSTATUS(status), 1);
+        }
+    }
+
     /// Each length is filled to its end, and 2 calls differ. (A block of 32 zero bytes has the chance
     /// 2^-256.)
     #[test]

@@ -4,8 +4,11 @@
 //! ```text
 //!  small (<= 512 B, UUID, randomInt) ─► thread-local 4 KiB ChaCha20 buffer (bytes erased on read;
 //!                                       rekeyed on every refill, first 32 B overwrite key)
-//!  medium (513 B .. < 1 MiB)         ─► ChaCha20 fast-key-erasure directly into caller's slice
-//!  large (>= 1 MiB - 128 B)          ─► straight from `ep9_os::random::fill`
+//!  medium (513 B .. < 1 MiB)         ─► ChaCha20 fast-key-erasure directly into caller's slice; from 2 KiB on a
+//!                                       processor with AES instructions AES-256-CTR with a key of its own, which
+//!                                       is 32 small bytes as above and is wiped after it
+//!  large (>= 1 MiB - 128 B)          ─► the same AES-256-CTR, a new key for each 512 KiB; with no AES
+//!                                       instructions straight from `ep9_os::random::fill`
 //! ```
 //!
 //! Forward secrecy (fast key erasure, per D. J. Bernstein / OpenBSD `arc4random`): every ChaCha20
@@ -13,13 +16,14 @@
 //! 256-bit key before any output returns, and consumed buffer bytes are zeroed immediately.
 //!
 //! Reseed & fork safety: the generator reseeds from `ep9_os::random::fill` every 1 MiB of output
-//! (XOR-mixing fresh OS entropy into the key) and checks `std::process::id()` so a forked child
+//! (XOR-mixing fresh OS entropy into the key) and checks `ep9_os::random::process_mark()` so a forked child
 //! immediately discards buffered bytes and reseeds its key from the OS. (The seed of `Math.random`
 //! is unrelated: it is fast and predictable, so nothing here uses it.)
 
 use std::cell::RefCell;
 use std::io::Result;
 
+use ep9_crypto::cipher::{has_fast_aes, key_stream};
 use ep9_platform::simd::{chacha20_blocks, chacha20_fke_blocks};
 
 /// Number of 64-byte ChaCha20 output blocks per small-draw buffer refill (3,776 B; together with
@@ -32,27 +36,28 @@ const BUF_BYTES: usize = BUF_BLOCKS * 64;
 /// keystream directly into the destination slice.
 const SMALL_LIMIT: usize = 512;
 
+/// Requests from this size on draw from AES-256-CTR if the processor has instructions for it.
+const AES_FROM: usize = 2048;
+
 /// Mandatory OS reseed interval (1 MiB of generated keystream).
 const RESEED_BYTES: usize = 1 << 20;
 
 /// Single requests at or above this size go straight to `ep9_os::random::fill` so one call never
 /// spans multiple reseed intervals or large block counts.
-pub(super) const DIRECT_OS_LIMIT: usize = RESEED_BYTES - 128;
+const DIRECT_OS_LIMIT: usize = RESEED_BYTES - 128;
 
 const NONCE_ZERO: [u32; 3] = [0, 0, 0];
 
-/// Zeroes `bytes` with a compiler barrier so dead-store elimination cannot remove the erasure.
+/// Zeroes `bytes` via `OPENSSL_cleanse` so dead-store elimination cannot remove the erasure.
 #[inline]
 fn zero_bytes(bytes: &mut [u8]) {
-    bytes.fill(0);
-    std::hint::black_box(bytes);
+    ep9_crypto::wiped::wipe(bytes);
 }
 
-/// Zeroes `words` with a compiler barrier so dead-store elimination cannot remove the erasure.
+/// Zeroes `words` via `OPENSSL_cleanse` so dead-store elimination cannot remove the erasure.
 #[inline]
 fn zero_words(words: &mut [u32]) {
-    words.fill(0);
-    std::hint::black_box(words);
+    ep9_crypto::wiped::wipe_u32(words);
 }
 
 /// Parses 32 bytes into 8 little-endian ChaCha20 key words.
@@ -67,7 +72,7 @@ fn words_from_key_bytes(bytes: &[u8]) -> [u32; 8] {
 
 struct Csprng {
     key: [u32; 8],
-    /// Process ID when `key` was last seeded (0 while unseeded).
+    /// The mark of the process (`ep9_os::random::process_mark`) when `key` was last seeded (0 while unseeded).
     pid: u32,
     /// Remaining keystream bytes permitted before mixing fresh OS entropy.
     reseed_left: usize,
@@ -121,11 +126,12 @@ impl Csprng {
                 self.wipe();
                 return Err(e);
             }
-            let fresh = words_from_key_bytes(&seed);
+            let mut fresh = words_from_key_bytes(&seed);
             zero_bytes(&mut seed);
             for (k, f) in self.key.iter_mut().zip(fresh) {
                 *k ^= f;
             }
+            zero_words(&mut fresh);
             // Discard any pre-reseed buffered bytes so every subsequent small draw also reflects
             // the refreshed OS entropy.
             if self.buf_at < BUF_BYTES {
@@ -218,6 +224,17 @@ impl Csprng {
             return self.fill_small(out, pid);
         }
         if out.len() < DIRECT_OS_LIMIT {
+            if out.len() >= AES_FROM && has_fast_aes() {
+                let mut key = [0u8; 32];
+                self.ensure_seeded_with(out.len(), pid, ep9_os::random::fill)?;
+                self.fill_small(&mut key, pid)?;
+                self.reseed_left = self.reseed_left.saturating_sub(out.len());
+                let done = key_stream(&key, out);
+                zero_bytes(&mut key);
+                if done {
+                    return Ok(());
+                }
+            }
             return self.fill_direct(out, pid);
         }
         ep9_os::random::fill(out)
@@ -239,17 +256,23 @@ pub(super) fn fill(out: &mut [u8]) -> Result<()> {
     if out.is_empty() {
         return Ok(());
     }
+    let pid = ep9_os::random::process_mark();
     if out.len() >= DIRECT_OS_LIMIT {
-        return ep9_os::random::fill(out);
+        if !has_fast_aes() {
+            return ep9_os::random::fill(out);
+        }
+        return THREAD.with(|s| {
+            let mut parts = out.chunks_mut(RESEED_BYTES / 2);
+            parts.try_for_each(|part| s.borrow_mut().fill_with_pid(part, pid))
+        });
     }
-    let pid = std::process::id();
     THREAD.with(|s| s.borrow_mut().fill_with_pid(out, pid))
 }
 
 /// `N` random bytes (`N <= SMALL_LIMIT`).
 pub(super) fn take<const N: usize>() -> Result<[u8; N]> {
     const { assert!(N <= SMALL_LIMIT) };
-    let pid = std::process::id();
+    let pid = ep9_os::random::process_mark();
     THREAD.with(|s| {
         let mut out = [0u8; N];
         s.borrow_mut().fill_small(&mut out, pid)?;
@@ -258,8 +281,22 @@ pub(super) fn take<const N: usize>() -> Result<[u8; N]> {
 }
 
 /// The text of a UUID (RFC 9562) of the version 4, or 7 with the time `ms`.
-pub(super) fn uuid(ms: Option<u64>) -> Result<[u8; 36]> {
-    let mut b = take::<16>()?;
+/// When `disable_cache` is true, random bytes are drawn directly from `ep9_os::random::fill`.
+pub(super) fn uuid(ms: Option<u64>, disable_cache: bool) -> Result<[u8; 36]> {
+    let mut b = if disable_cache {
+        let mut raw = [0u8; 16];
+        match ms {
+            None => ep9_os::random::fill(&mut raw)?,
+            Some(_) => {
+                if let Some(tail) = raw.get_mut(6..) {
+                    ep9_os::random::fill(tail)?;
+                }
+            }
+        }
+        raw
+    } else {
+        take::<16>()?
+    };
     let version = match ms {
         None => 0x40,
         Some(ms) => {
@@ -288,23 +325,8 @@ pub(super) fn uuid(ms: Option<u64>) -> Result<[u8; 36]> {
             };
         }
     }
+    zero_bytes(&mut b);
     Ok(out)
-}
-
-/// Is not 0 if a byte of `a` is another one in `b`, which has the same length. The time does not say
-/// which one: every word is accumulated into `all` and passed through `black_box` before the caller
-/// inspects `== 0`, preventing short-circuiting or `memcmp` lowering.
-#[inline]
-pub(super) fn difference(a: &[u8], b: &[u8]) -> u64 {
-    let ((a, a_end), (b, b_end)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
-    let mut all = 0u64;
-    for (x, y) in a.iter().zip(b) {
-        all |= u64::from_ne_bytes(*x) ^ u64::from_ne_bytes(*y);
-    }
-    for (x, y) in a_end.iter().zip(b_end) {
-        all |= u64::from(x ^ y);
-    }
-    std::hint::black_box(all)
 }
 
 #[cfg(test)]
@@ -331,28 +353,30 @@ mod tests {
     fn each_difference_counts() {
         for len in 0..72 {
             let a: Vec<u8> = vec![0x5a; len];
-            assert_eq!(difference(&a, &a), 0);
+            assert!(ep9_crypto::wiped::is_equal(&a, &a));
             for at in 0..8 * len {
                 let mut b: Vec<u8> = a.clone();
                 b[at / 8] ^= 1 << (at % 8);
-                assert_ne!(difference(&a, &b), 0, "{len} {at}");
+                assert!(!ep9_crypto::wiped::is_equal(&a, &b), "{len} {at}");
             }
         }
     }
 
     #[test]
     fn the_form_of_a_uuid() {
-        for _ in 0..300 {
-            let v4 = uuid(None).unwrap();
-            let v7 = uuid(Some(0x0123_4567_89ab)).unwrap();
-            assert!(v7.starts_with(b"01234567-89ab-7"));
-            assert_eq!(v4[14], b'4');
-            for id in [v4, v7] {
-                assert!(matches!(id[19], b'8' | b'9' | b'a' | b'b'));
-                for (i, c) in id.into_iter().enumerate() {
-                    let dash = matches!(i, 8 | 13 | 18 | 23);
-                    assert_eq!(c == b'-', dash);
-                    assert!(dash || matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+        for disable_cache in [false, true] {
+            for _ in 0..150 {
+                let v4 = uuid(None, disable_cache).unwrap();
+                let v7 = uuid(Some(0x0123_4567_89ab), disable_cache).unwrap();
+                assert!(v7.starts_with(b"01234567-89ab-7"));
+                assert_eq!(v4[14], b'4');
+                for id in [v4, v7] {
+                    assert!(matches!(id[19], b'8' | b'9' | b'a' | b'b'));
+                    for (i, c) in id.into_iter().enumerate() {
+                        let dash = matches!(i, 8 | 13 | 18 | 23);
+                        assert_eq!(c == b'-', dash);
+                        assert!(dash || matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+                    }
                 }
             }
         }
@@ -362,7 +386,7 @@ mod tests {
     /// are zeroed immediately, and a PID change (fork) discards buffered bytes and reseeds.
     #[test]
     fn csprng_rekey_erasure_and_fork_detection() {
-        let pid = std::process::id();
+        let pid = ep9_os::random::process_mark();
         let mut rng = Csprng::new();
         let mut a = [0u8; 32];
         rng.fill_with_pid(&mut a, pid).unwrap();
@@ -372,7 +396,7 @@ mod tests {
         assert!(rng.buf[..rng.buf_at].iter().all(|&b| b == 0));
 
         // Direct medium fill rekeys immediately without leaving key unchanged.
-        let mut med: Vec<u8> = vec![0u8; 4096];
+        let mut med: Vec<u8> = vec![0u8; AES_FROM - 1];
         rng.fill_with_pid(&mut med, pid).unwrap();
         let key2 = rng.key;
         assert_ne!(key2, key1);
@@ -401,7 +425,7 @@ mod tests {
         assert!(rng.buf_at + 32 <= BUF_BYTES);
         let stale_next: [u8; 32] = rng.buf[rng.buf_at..rng.buf_at + 32].try_into().unwrap();
         rng.reseed_left = 128;
-        let mut big: Vec<u8> = vec![0u8; 4096];
+        let mut big: Vec<u8> = vec![0u8; AES_FROM - 1];
         rng.fill_with_pid(&mut big, pid).unwrap();
         assert!(rng.reseed_left > RESEED_BYTES - 8192);
         assert_eq!(rng.buf_at, BUF_BYTES);
@@ -409,13 +433,29 @@ mod tests {
         let mut after_reseed = [0u8; 32];
         rng.fill_with_pid(&mut after_reseed, pid).unwrap();
         assert_ne!(after_reseed, stale_next);
+
+        // A draw from AES takes its key from `buf`, wipes it there, and counts its bytes: 2 draws differ, and the
+        // system gives new bytes when the count is used up.
+        if has_fast_aes() {
+            let (at, left) = (rng.buf_at, rng.reseed_left);
+            let mut draws = [[0u8; AES_FROM]; 3];
+            rng.fill_with_pid(&mut draws[0], pid).unwrap();
+            assert_eq!((rng.buf_at, rng.reseed_left), (at + 32, left - AES_FROM));
+            assert!(rng.buf[..rng.buf_at].iter().all(|&b| b == 0));
+            let (key, next) = (rng.key, rng.buf[rng.buf_at..rng.buf_at + 32].to_vec());
+            rng.reseed_left = AES_FROM - 1;
+            rng.fill_with_pid(&mut draws[1], pid).unwrap();
+            assert_ne!(rng.key, key);
+            assert!(!key_stream(&next.try_into().unwrap(), &mut draws[2]) || draws[1] != draws[2]);
+            assert_ne!(draws[0], draws[1]);
+        }
     }
 
     /// An OS entropy failure during initial seed or reseed must wipe secret state and leave the
     /// caller's output slice untouched.
     #[test]
     fn csprng_entropy_failure_wipes_state_and_leaves_output_intact() {
-        let pid = std::process::id();
+        let pid = ep9_os::random::process_mark();
         let fail = |_: &mut [u8]| Err(std::io::Error::other("injected entropy failure"));
 
         // Initial seed error on small and medium fills leaves caller bytes untouched.

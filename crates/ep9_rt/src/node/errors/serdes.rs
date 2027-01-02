@@ -267,8 +267,13 @@ fn with_own_text<'s>(
 /// `v8.serialize(v)`: the bytes in an ArrayBuffer.
 fn bytes<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, v: Local<'s>) -> JsResult<Local<'s>> {
     let wire = clone::serialize(cx, k, v, None, None)?.wire;
-    if !wire.sabs.is_empty() {
-        let text = clone::cannot_clone("#<SharedArrayBuffer>");
+    let what = match (wire.sabs.is_empty(), wire.keys.is_empty()) {
+        (true, true) => None,
+        (false, _) => Some("#<SharedArrayBuffer>"),
+        _ => Some("A key"),
+    };
+    if let Some(what) = what {
+        let text = clone::cannot_clone(what);
         return Err(clone::data_clone_error(cx, k, &text));
     }
     let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
@@ -284,7 +289,11 @@ fn value<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, buffer: Local<'s>) -> JsRe
     let len = cx.array_buffer_byte_length(buffer)?;
     let mut bytes: Vec<u8> = Vec::new();
     cx.read_buffer_bytes(buffer, 0, len, &mut bytes)?;
-    clone::read(cx, k, &bytes, &[], None, None)
+    let wire = clone::Wire {
+        bytes,
+        ..clone::Wire::default()
+    };
+    clone::read(cx, k, &wire, None, None)
 }
 
 /// `deserializeError({ kind, data })`.

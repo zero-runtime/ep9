@@ -632,10 +632,7 @@ pub(super) fn told<'s>(
 ) -> JsResult<(Local<'s>, Local<'s>)> {
     let (name, data) = match &news.0 {
         Event::Online => ("online", Local::undefined()),
-        Event::Error(wire) => (
-            "error",
-            clone::read(cx, k, &wire.bytes, &wire.sabs, None, None)?,
-        ),
+        Event::Error(wire) => ("error", clone::read(cx, k, wire, None, None)?),
         Event::Unserializable | Event::Exit { .. } => ("unserializable", Local::undefined()),
     };
     Ok((cx.new_string(name)?.into(), data))

@@ -12,5 +12,5 @@ cached_builtins get,set,enumerable,configurable boolean true true
 require_module get,set,enumerable,configurable boolean true true
 quic get,set,enumerable,configurable boolean true true
 typescript get,set,enumerable,configurable string true true
-true true true false false false
+true true true false false boolean
 true
