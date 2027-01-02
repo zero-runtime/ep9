@@ -1,0 +1,68 @@
+no ca
+  server refused ECONNRESET
+  client error UNABLE_TO_VERIFY_LEAF_SIGNATURE
+no ca, loose
+  server secure false null localhost false
+  client secure false undefined false bye
+wrong name
+  server refused ECONNRESET
+  client error ERR_TLS_CERT_ALTNAME_INVALID
+check example.org localhost
+wrong name, own check
+  server secure false null example.org false
+  client secure true null false bye
+own check says no
+  server refused ECONNRESET
+  client error no
+expired
+  server refused ECONNRESET
+  client error CERT_HAS_EXPIRED
+self signed
+  server refused ECONNRESET
+  client error DEPTH_ZERO_SELF_SIGNED_CERT
+versions apart
+  server refused ERR_SSL_UNSUPPORTED_PROTOCOL
+  client error ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION
+versions apart 2
+  server refused ERR_SSL_UNSUPPORTED_PROTOCOL
+  client error ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION
+ciphers apart
+  server refused ERR_SSL_NO_SHARED_CIPHER
+  client error ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE
+no client certificate
+  server refused ERR_SSL_PEER_DID_NOT_RETURN_A_CERTIFICATE
+  client error ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE
+client certificate not needed
+  server secure false undefined localhost false
+  client secure true null false bye
+client certificate
+  server secure true null localhost false
+  client secure true null false bye
+unknown client certificate
+  server secure false undefined localhost false
+  client secure true null false bye
+protocols apart
+  server refused ERR_SSL_NO_APPLICATION_PROTOCOL
+  client error ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL
+protocol callback, none
+  server refused ERR_SSL_NO_APPLICATION_PROTOCOL
+  client error ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL
+protocol callback, bad
+  server refused ERR_TLS_ALPN_CALLBACK_INVALID_RESULT
+  client error ECONNRESET
+name callback, error
+  server refused no
+  client error ECONNRESET
+name callback, bad
+  server refused Invalid SNI context
+  client error ECONNRESET
+no certificate refused ERR_SSL_NO_CERTIFICATE_SET
+no certificate refused ERR_SSL_NO_CERTIFICATE_SET
+"GET / HTTP/1.1\r\n\r\n" ERR_SSL_HTTP_REQUEST
+"" ECONNRESET
+"\u0016\u0003\u0001" ECONNRESET
+"" ECONNRESET 127.0.0.1 true undefined
+"no tls here, sorry\r\n" ERR_SSL_WRONG_VERSION_NUMBER undefined false undefined
+TLSv1.3 undefined false
+ERR_TLS_HANDSHAKE_TIMEOUT TLS handshake timeout
+error,close,connect,close

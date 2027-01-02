@@ -1,0 +1,19 @@
+TypeError ERR_INVALID_ARG_TYPE The "options.key" property must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instanc
+TypeError ERR_INVALID_ARG_TYPE The "options.key" property must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instanc
+TypeError ERR_INVALID_ARG_TYPE The "options.key" property must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instanc
+object
+Error true
+client, peer true CN=localhost | CN=ep9 test CA false true
+client, its issuer true CN=ep9 test CA | CN=ep9 test CA true true
+the end undefined
+true true true localhost undefined 127.0.0.1
+public rsa true
+true true true true
+true
+undefined ERR_TLS_CERT_ALTNAME_INVALID
+client, own true CN=a client | CN=ep9 test CA false true
+server, own true CN=localhost | CN=ep9 test CA false true
+server, peer true CN=a client | CN=ep9 test CA false true
+true true true
+server, chain 2
+closed undefined undefined

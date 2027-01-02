@@ -1,0 +1,41 @@
+rsa secure true null
+sha1 secure false undefined
+small secure false undefined
+expired secure false undefined
+self secure false undefined
+rsa:@SECLEVEL=0 secure true null
+sha1:@SECLEVEL=0 secure true null
+small:@SECLEVEL=0 secure true null
+expired:@SECLEVEL=0 secure false undefined
+self:@SECLEVEL=0 secure false undefined
+rsa:@SECLEVEL=1 secure true null
+sha1:@SECLEVEL=1 secure false undefined
+small:@SECLEVEL=1 secure true null
+expired:@SECLEVEL=1 secure false undefined
+self:@SECLEVEL=1 secure false undefined
+rsa:@SECLEVEL=2 secure true null
+sha1:@SECLEVEL=2 secure false undefined
+small:@SECLEVEL=2 secure false undefined
+expired:@SECLEVEL=2 secure false undefined
+self:@SECLEVEL=2 secure false undefined
+sha1 error UNSPECIFIED
+small error UNSPECIFIED
+client secure false undefined
+client secure true null
+a short key in the chain Error string true
+whole good
+words behind good
+a broken block behind Error string true
+cut Error string true
+not base64 Error string true
+a broken block in ca good
+only broken Error string true
+ECDH+AESGCM:DH+AESGCM:ECDH+AES256:!aNULL:!MD5 good
+EECDH+AESGCM good
+DH+AES good
+ALL:!ALL Error string true
+ECDHE-RSA-AES128-GCM-SHA256:!aRSA Error string true
+HIGH:!aNULL:!MD5 good
+aSRP good
+MD5 good
+RC4 Error string true

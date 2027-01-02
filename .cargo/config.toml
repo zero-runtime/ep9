@@ -20,10 +20,10 @@ rustflags = ["-C", "llvm-args=-align-all-functions=6"]
 [target.aarch64-unknown-linux-gnu]
 rustflags = ["-C", "llvm-args=-align-all-functions=6"]
 
-# aws-lc (crates/ep9_crypto) takes its first random bytes from the operating system, as OpenSSL and BoringSSL do. With
-# no such line it also measures the jitter of the processor's clock, which costs 15 to 20 ms in each process that uses a
-# private key. The build script of aws-lc-sys reads these names; there is no feature for them. Always build the vendored
-# static copy instead of auto-detecting a system AWS-LC library.
+# aws-lc (crates/ep9_crypto, crates/ep9_tls) takes its first random bytes from the operating system, as OpenSSL and
+# BoringSSL do. With no such line it also measures the jitter of the processor's clock, which costs 15 to 20 ms in each
+# process that uses a private key. The build script of aws-lc-sys reads these names; there is no feature for them.
+# Always build the vendored static copy instead of auto-detecting a system AWS-LC library.
 [env]
 AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
 AWS_LC_SYS_USE_SYSTEM = "0"

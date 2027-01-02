@@ -506,8 +506,23 @@ fn construct<'s>(
     })
 }
 
+/// `new ClientRequest(options, cb)` with options that are ours.
+pub(super) fn with_options<'s>(
+    cx: &mut Cx<'s>,
+    h: H<'s>,
+    own: Local<'s, JsObject>,
+    cb: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let class = h.object(cx, It::ClientRequest)?;
+    let proto = ep9_vm::IntrinsicId::ObjectPrototype;
+    let this = cx.ordinary_create_from_constructor(class, proto)?.into();
+    outgoing::init(cx, h, this, Local::undefined())?;
+    init(cx, h, this, own, cb)?;
+    Ok(this)
+}
+
 /// The options of a call in one new object that no program has, and the callback.
-fn options_of<'s>(
+pub(super) fn options_of<'s>(
     cx: &mut Cx<'s>,
     h: H<'s>,
     [input, mut options, mut cb]: [Local<'s>; 3],

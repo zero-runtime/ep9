@@ -1,0 +1,11 @@
+// stress-every: 30
+// node:https: the name of a pool, and what the agent keeps.
+'use strict';
+const https = require('https'), http = require('http'), a = new https.Agent();
+const t = (o) => console.log(a.getName(o)); t(); t({}); t({ host: 'a', port: 1, localAddress: '::1', family: 6, socketPath: '/x' }); t({ host: '0.0.0.0', port: 443, localAddress: '192.168.1.1', ca: 'ca', cert: Buffer.from('cert'), clientCertEngine: 'dynamic', ciphers: 'ciphers', crl: [Buffer.from('c1'), Buffer.from('c2')], dhparam: 'dhparam', ecdhCurve: 'ecdhCurve', honorCipherOrder: false, key: 'key', pfx: 'pfx', rejectUnauthorized: false, secureOptions: 0, secureProtocol: 'secureProtocol', servername: 'localhost', sessionIdContext: 'sessionIdContext', sigalgs: 'sigalgs', privateKeyIdentifier: 'privateKeyIdentifier', privateKeyEngine: 'privateKeyEngine', minVersion: 'TLSv1.2', maxVersion: 'TLSv1.3' });
+t({ host: 'a', servername: 'a' }); t({ host: 'a', servername: 'b' }); t({ host: 'a', servername: 'a' }); t({ pfx: ['x', { buf: 'y', passphrase: 'z' }, { buf: 'w' }], passphrase: 'p' }); t({ sigalgs: ['a', 'b'] }); t({ honorCipherOrder: undefined, rejectUnauthorized: undefined, secureOptions: undefined });
+console.log(new http.Agent().getName({ host: 'a' }));
+const b = new https.Agent({ maxCachedSessions: 2 }); for (const k of ['a', 'b', 'c', 'b']) b._cacheSession(k, k.toUpperCase()); console.log(b._sessionCache, b._getSession('a'), b._getSession('c')); b._evictSession('b'); b._evictSession('zz'); console.log(b._sessionCache); b._cacheSession('d', 'D'); console.log(b._sessionCache.list.join());
+for (const o of [{ defaultPort: 1, protocol: 'x:' }, { defaultPort: null }, undefined]) { const c = https.Agent(o); console.log(c instanceof https.Agent, c.defaultPort, c.protocol, c.maxCachedSessions); }
+class Mine extends https.Agent { createConnection(o, cb) { console.log('mine', o.host, o.port, o.servername, typeof cb); return super.createConnection(o, cb); } } const m = new Mine(); https.get({ host: '127.0.0.1', port: 1, agent: m, headers: { host: 'name.example' } }).on('error', (e) => console.log(e.code, Object.keys(m.sockets).length));
+const set = new https.Agent(); https.globalAgent = set; console.log(https.globalAgent === set);

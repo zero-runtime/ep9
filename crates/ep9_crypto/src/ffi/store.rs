@@ -127,7 +127,7 @@ pub enum Purpose {
 }
 
 /// The result of a check. `code` 0: the chain is good.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verdict {
     pub code: i32,
     /// node's `authorizationError`.
@@ -172,6 +172,12 @@ impl Store {
         err::clear();
     }
 
+    /// A certificate of the store that is no root may end a chain: `allowPartialTrustChain`.
+    pub fn allow_partial(&mut self) {
+        // SAFETY: a live object.
+        unsafe { c::X509_STORE_set_flags(self.x.ptr(), c::X509_V_FLAG_PARTIAL_CHAIN as _) };
+    }
+
     pub fn certs(&self) -> &[Cert] {
         &self.certs
     }
@@ -211,6 +217,29 @@ fn verify_with_blocked(
     purpose: Purpose,
     extra_blocked: &[[u8; 32]],
 ) -> (Verdict, Vec<Cert>) {
+    let first = check(store, leaf, rest, now_s, (purpose, false), extra_blocked);
+    // (a certificate that signs itself and is trusted needs no right to sign others: OpenSSL takes it, aws-lc does not.
+    // The second check ends the chain at it; the time and the purpose count as before)
+    let is_alone = matches!(
+        first.0.code,
+        c::X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
+            | c::X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY
+            | c::X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE
+    );
+    if is_alone && leaf.names_itself() && store.certs.iter().any(|c| c.same(leaf)) {
+        return check(store, leaf, rest, now_s, (purpose, true), extra_blocked);
+    }
+    first
+}
+
+fn check(
+    store: &Store,
+    leaf: &Cert,
+    rest: &[Cert],
+    now_s: i64,
+    (purpose, is_partial): (Purpose, bool),
+    extra_blocked: &[[u8; 32]],
+) -> (Verdict, Vec<Cert>) {
     err::clear();
     let failed = || {
         let code = c::X509_V_ERR_OUT_OF_MEM;
@@ -240,6 +269,9 @@ fn verify_with_blocked(
         }
         c::X509_STORE_CTX_set_time_posix(p, 0, now_s);
         c::X509_STORE_CTX_set_verify_cb(p, Some(go_on));
+        if is_partial {
+            c::X509_STORE_CTX_set_flags(p, c::X509_V_FLAG_PARTIAL_CHAIN as _);
+        }
         let is_done = c::X509_verify_cert(p) == 1;
         let depth = u32::try_from(c::X509_STORE_CTX_get_error_depth(p)).unwrap_or(0);
         let code = match c::X509_STORE_CTX_get_error(p) {
@@ -291,7 +323,11 @@ impl Verdict {
             code,
             name: name_of(code),
             message: match code {
-                0 => "",
+                // (the words of OpenSSL 3, which a program of today looks for)
+                c::X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT => "self-signed certificate",
+                c::X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN => {
+                    "self-signed certificate in certificate chain"
+                }
                 _ => verify_text(code),
             },
             depth,
@@ -302,7 +338,7 @@ impl Verdict {
 /// node: `X509Pointer::ErrorCode`.
 fn name_of(code: c_int) -> &'static str {
     match code {
-        0 => "",
+        0 => "OK",
         c::X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT => "UNABLE_TO_GET_ISSUER_CERT",
         c::X509_V_ERR_UNABLE_TO_GET_CRL => "UNABLE_TO_GET_CRL",
         c::X509_V_ERR_UNABLE_TO_DECRYPT_CERT_SIGNATURE => "UNABLE_TO_DECRYPT_CERT_SIGNATURE",
@@ -377,7 +413,7 @@ mod tests {
         // Baseline: valid chain is accepted.
         let (v, chain) = verify_with_blocked(&store, &leaf, &[], now, Purpose::Server, &[]);
         assert_eq!(v.code, 0);
-        assert_eq!(v.name, "");
+        assert_eq!(v.name, "OK");
         assert_eq!(chain.len(), 2);
 
         // Blocking the leaf SPKI returns X509_V_ERR_CERT_REVOKED (23) at depth 0.

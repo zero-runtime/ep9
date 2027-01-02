@@ -1,0 +1,40 @@
+TLSv1.2 nothing: server 2000 -, client 3000
+TLSv1.2 records of 1 bytes: server 2000 -, client 3000
+TLSv1.2 records of 7 bytes: server 2000 -, client 3000
+TLSv1.2 records of 60 bytes: server 2000 -, client 3000
+TLSv1.2 a bit of the server hello: server 0 refused, client 0, no handshake
+TLSv1.2 a fatal alert: server 0 refused, client 0, no handshake
+TLSv1.2 data in front: server 0 refused, client 0, no handshake
+TLSv1.2 a bit of the data: server 0 error, client 3000
+TLSv1.2 a bit of the tag: server 0 error, client 3000
+TLSv1.2 data without the end of its tag: server 0 error, client 3000
+TLSv1.2 data twice: server 2000 error, client 3000
+TLSv1.2 a record with no tag: server 0 error, client 3000
+TLSv1.2 an empty record: server 0 error, client 3000
+TLSv1.2 a long record: server 0 error, client 3000
+TLSv1.2 an unknown record: server 0 error, client 3000
+TLSv1.2 the end behind the client hello: server 0 refused, client 0, no handshake
+TLSv1.2 the end in the server hello: server 0 refused, client 0, no handshake
+TLSv1.3 nothing: server 2000 -, client 3000
+TLSv1.3 records of 1 bytes: server 2000 -, client 3000
+TLSv1.3 records of 7 bytes: server 2000 -, client 3000
+TLSv1.3 records of 60 bytes: server 2000 -, client 3000
+TLSv1.3 a bit of the server hello: server 0 refused, client 0, no handshake
+TLSv1.3 a fatal alert: server 0 refused, client 0, no handshake
+TLSv1.3 data in front: server 0 refused, client 0, no handshake
+TLSv1.3 a bit of the data: server 0 error, client 3000
+TLSv1.3 a bit of the tag: server 0 error, client 3000
+TLSv1.3 data without the end of its tag: server 0 error, client 3000
+TLSv1.3 data twice: server 2000 error, client 3000
+TLSv1.3 a record with no tag: server 0 error, client 3000
+TLSv1.3 an empty record: server 0 error, client 3000
+TLSv1.3 a long record: server 0 error, client 3000
+TLSv1.3 an unknown record: server 0 error, client 3000
+TLSv1.3 the end behind the client hello: server 0 refused, client 0, no handshake
+TLSv1.3 the end in the server hello: server 0 refused, client 0, no handshake
+all at once false TLSv1.3 2000 ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC
+empty records ERR_SSL_RECORD_TOO_SMALL
+a protocol with 1 bytes ERR_SSL_NO_APPLICATION_PROTOCOL
+a protocol with 1 bytes ERR_SSL_NO_APPLICATION_PROTOCOL
+a protocol with 255 bytes ERR_SSL_NO_APPLICATION_PROTOCOL
+bytes while the program thinks ERR_SSL_WRONG_VERSION_NUMBER

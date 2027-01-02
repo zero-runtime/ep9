@@ -23,7 +23,7 @@
 
 //! The option `proxyEnv` of an agent of `node:http` (`ProxyConfig` of `lib/internal/http.js`, `rewriteForProxiedHttp`
 //! of `lib/_http_client.js`, node v24.22.1): a request goes to the proxy of `HTTP_PROXY`, with its whole URL in the
-//! request line. A proxy that wants TLS throws: there is no `node:tls` yet.
+//! request line. That of `node:https`: `https/tunnel.rs`.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -201,7 +201,12 @@ fn is_bypassed(entry: &str, host: &str, with_port: &str) -> bool {
 }
 
 /// `checkShouldUseProxy(config, options)`.
-fn is_used<'s>(cx: &mut Cx<'s>, h: H<'s>, config: Local<'s>, options: Local<'s>) -> JsResult<bool> {
+pub(super) fn is_used<'s>(
+    cx: &mut Cx<'s>,
+    h: H<'s>,
+    config: Local<'s>,
+    options: Local<'s>,
+) -> JsResult<bool> {
     if is_on(cx, h, options, Nm::SocketPath)? {
         return Ok(false);
     }
@@ -226,13 +231,14 @@ fn is_used<'s>(cx: &mut Cx<'s>, h: H<'s>, config: Local<'s>, options: Local<'s>)
     Ok(true)
 }
 
-/// The arguments of `net.connect` for a connection that goes to the proxy; `None`: it goes to its own place.
+/// The arguments of `connect` for a connection that goes to the proxy; `None`: it goes to its own place. `true`: the
+/// proxy wants TLS.
 pub(super) fn connection<'s>(
     cx: &mut Cx<'s>,
     h: H<'s>,
     config: Local<'s>,
     args: &Args<'s>,
-) -> JsResult<Option<[Local<'s>; 2]>> {
+) -> JsResult<Option<(bool, [Local<'s>; 2])>> {
     let net = net_module(cx, h)?;
     let list = cx.create_array_from_list(&[args.get(0), args.get(1), args.get(2)])?;
     cx.put(list, "length", Local::int32(args.len().min(3) as i32))?;
@@ -244,13 +250,11 @@ pub(super) fn connection<'s>(
         return Ok(None);
     }
     let protocol = read(cx, config, "protocol")?;
-    if cx.to_rust_string(protocol)? != "http:" {
-        return Err(super::missing(cx, "http.Agent with a proxy that wants TLS"));
-    }
+    let is_tls = cx.to_rust_string(protocol)? != "http:";
     let to = read(cx, config, "proxyConnectionOptions")?;
     let copy = cx.new_object();
     super::client::copy_into(cx, copy, to)?;
-    Ok(Some([copy.into(), done]))
+    Ok(Some((is_tls, [copy.into(), done])))
 }
 
 // ---- the request ------------------------------------------------------------------------------------------------

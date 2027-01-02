@@ -101,6 +101,8 @@ pub(crate) struct Shared {
     pub(crate) zlib: crate::node::zlib::State,
     /// The parsers of `node:http` by their numbers (`node/http/parser.rs`).
     pub(crate) http: crate::node::http::State,
+    /// The contexts of `node:tls` by the ids that their objects have (`node/tls/context.rs`).
+    pub(crate) tls: crate::node::tls::State,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
     /// The native addons (`node/addon.rs`).

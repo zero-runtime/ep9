@@ -33,6 +33,20 @@ unsafe impl Sync for Inner {}
 #[derive(Clone)]
 pub struct Cert(Arc<Inner>);
 
+impl PartialEq for Cert {
+    fn eq(&self, other: &Cert) -> bool {
+        self.same(other)
+    }
+}
+
+impl Eq for Cert {}
+
+impl std::fmt::Debug for Cert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Cert({} bytes)", self.der().len())
+    }
+}
+
 /// A list of certificates that are no longer valid.
 pub struct Crl(pub(super) X509Crl);
 
@@ -342,6 +356,12 @@ impl Cert {
 
     pub fn is_self_signed(&self) -> bool {
         self.is_issued_by(self)
+    }
+
+    /// The subject and the issuer have one name.
+    pub(super) fn names_itself(&self) -> bool {
+        // SAFETY: two names of a live certificate.
+        unsafe { c::X509_NAME_cmp(self.name(false), self.name(true)) == 0 }
     }
 
     fn name(&self, is_issuer: bool) -> *const c::X509_NAME {
@@ -684,8 +704,9 @@ impl Match {
     }
 }
 
-/// All blocks of a PEM text with one of the names of a certificate.
-pub fn certs_from_pem(text: &[u8]) -> Result<Vec<Cert>, OsslError> {
+/// The blocks of `text` with one of the names of a certificate, up to its end or to one that cannot be read. The errors
+/// of that place wait in the queue.
+fn cert_blocks(text: &[u8]) -> Vec<Cert> {
     read_all(text, |bio| {
         let none = std::ptr::null_mut();
         let pass = Passphrase(None);
@@ -702,9 +723,47 @@ pub fn certs_from_pem(text: &[u8]) -> Result<Vec<Cert>, OsslError> {
     })
 }
 
-/// All `X509 CRL` blocks of a PEM text.
+/// Whether the text ended, and no block was broken.
+fn is_end() -> bool {
+    err::parts(err::peek_last()) == (c::ERR_LIB_PEM, c::PEM_R_NO_START_LINE)
+}
+
+/// All certificates of a PEM text. None is an error. A broken block ends the list, as with `ca` of node.
+pub fn certs_from_pem(text: &[u8]) -> Result<Vec<Cert>, OsslError> {
+    let all = cert_blocks(text);
+    let e = OsslError::first("PEM_read_bio_X509");
+    match all.is_empty() {
+        true => Err(e),
+        false => Ok(all),
+    }
+}
+
+/// A certificate and those that came with it. A broken block is an error, as with `cert` of node: a server would send a
+/// part of its chain.
+pub fn chain_from_pem(text: &[u8]) -> Result<Vec<Cert>, OsslError> {
+    let all = cert_blocks(text);
+    let is_whole = is_end() && !all.is_empty();
+    let e = OsslError::first("PEM_read_bio_X509");
+    match is_whole {
+        true => Ok(all),
+        false => Err(e),
+    }
+}
+
+/// The certificates of a file of authorities: those in front of a broken block, and the error of that block. No block at
+/// all is no error, as with `NODE_EXTRA_CA_CERTS` of node. (Node takes the newest error of the queue here, and no stack.)
+pub fn roots_from_pem(text: &[u8]) -> (Vec<Cert>, Option<OsslError>) {
+    let all = cert_blocks(text);
+    if is_end() {
+        err::clear();
+        return (all, None);
+    }
+    (all, Some(OsslError::newest("PEM_read_bio_X509")))
+}
+
+/// All `X509 CRL` blocks of a PEM text, up to a broken one. None is an error.
 pub fn crls_from_pem(text: &[u8]) -> Result<Vec<Crl>, OsslError> {
-    read_all(text, |bio| {
+    let all = read_all(text, |bio| {
         let none = std::ptr::null_mut();
         let pass = Passphrase(None);
         // SAFETY: live objects; the result is ours.
@@ -717,24 +776,24 @@ pub fn crls_from_pem(text: &[u8]) -> Result<Vec<Crl>, OsslError> {
             ))
         }
         .map(Crl)
-    })
+    });
+    let e = OsslError::first("Failed to parse CRL");
+    match all.is_empty() {
+        true => Err(e),
+        false => Ok(all),
+    }
 }
 
-/// Reads blocks until there is no more. An error is the one of the first block, or of a broken later one.
-fn read_all<T>(text: &[u8], read: impl Fn(&Bio) -> Option<T>) -> Result<Vec<T>, OsslError> {
+/// Reads blocks until there is no more.
+fn read_all<T>(text: &[u8], read: impl Fn(&Bio) -> Option<T>) -> Vec<T> {
     err::clear();
-    let fail = || OsslError::first("Failed to read PEM data");
-    let bio = Bio::of_bytes(text).ok_or_else(fail)?;
     let mut out = Vec::new();
-    while let Some(item) = read(&bio) {
-        out.push(item);
+    if let Some(bio) = Bio::of_bytes(text) {
+        while let Some(item) = read(&bio) {
+            out.push(item);
+        }
     }
-    let is_end = err::parts(err::peek_last()) == (c::ERR_LIB_PEM, c::PEM_R_NO_START_LINE);
-    if is_end && !out.is_empty() {
-        err::clear();
-        return Ok(out);
-    }
-    Err(fail())
+    out
 }
 
 // ---- SPKAC ----

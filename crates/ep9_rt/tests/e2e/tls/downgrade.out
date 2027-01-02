@@ -1,0 +1,45 @@
+a server with TLS 1.3 only, addContext: error ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION | refused ERR_SSL_UNSUPPORTED_PROTOCOL
+a server with TLS 1.3 only, SNICallback: error ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION | refused ERR_SSL_UNSUPPORTED_PROTOCOL
+a server with TLS 1.2 only, addContext: TLSv1.2 ECDHE-ECDSA-AES128-GCM-SHA256 X25519 ec.ep9.example | secure false null
+a server with TLS 1.2 only, SNICallback: TLSv1.2 ECDHE-ECDSA-AES128-GCM-SHA256 X25519 ec.ep9.example | secure false null
+a server with one cipher, addContext: TLSv1.3 TLS_AES_128_GCM_SHA256 X25519MLKEM768 ec.ep9.example | secure false null
+a server with one cipher, SNICallback: TLSv1.3 TLS_AES_128_GCM_SHA256 X25519MLKEM768 ec.ep9.example | secure false null
+a server with one curve, addContext: TLSv1.3 TLS_AES_256_GCM_SHA384 secp384r1 ec.ep9.example | secure false null
+a server with one curve, SNICallback: TLSv1.3 TLS_AES_256_GCM_SHA384 secp384r1 ec.ep9.example | secure false null
+versions of the context, addContext: TLSv1.2 ECDHE-ECDSA-AES128-GCM-SHA256 X25519 ec.ep9.example | secure false null
+versions of the context, SNICallback: TLSv1.2 ECDHE-ECDSA-AES128-GCM-SHA256 X25519 ec.ep9.example | secure false null
+ciphers of the context, addContext: TLSv1.2 ECDHE-ECDSA-AES256-GCM-SHA384 X25519 ec.ep9.example | secure false null
+ciphers of the context, SNICallback: TLSv1.2 ECDHE-ECDSA-AES256-GCM-SHA384 X25519 ec.ep9.example | secure false null
+no certificate, addContext: TLSv1.2 ECDHE-RSA-AES128-GCM-SHA256 X25519 localhost | secure false null
+no certificate, SNICallback: TLSv1.2 ECDHE-RSA-AES128-GCM-SHA256 X25519 localhost | secure false null
+authorities of the context, addContext: TLSv1.2 ECDHE-ECDSA-AES128-GCM-SHA256 X25519 ec.ep9.example | secure true null
+authorities of the context, SNICallback: TLSv1.2 ECDHE-ECDSA-AES128-GCM-SHA256 X25519 ec.ep9.example | secure true null
+authorities of the server, addContext: TLSv1.2 ECDHE-ECDSA-AES128-GCM-SHA256 X25519 ec.ep9.example | secure false undefined
+authorities of the server, SNICallback: TLSv1.2 ECDHE-ECDSA-AES128-GCM-SHA256 X25519 ec.ep9.example | secure false undefined
+authorities, no certificate, addContext: TLSv1.2 ECDHE-RSA-AES128-GCM-SHA256 X25519 localhost | secure true null
+authorities, no certificate, SNICallback: TLSv1.2 ECDHE-RSA-AES128-GCM-SHA256 X25519 localhost | secure true null
+auto TLSv1.2 true X25519
+auto TLSv1.2 false X25519
+auto TLSv1.3 true X25519MLKEM768
+auto TLSv1.3 false X25519MLKEM768
+X25519:P-256:P-384 TLSv1.2 true X25519
+X25519:P-256:P-384 TLSv1.2 false X25519
+X25519:P-256:P-384 TLSv1.3 true X25519
+X25519:P-256:P-384 TLSv1.3 false X25519
+P-384:X25519 TLSv1.2 true X25519
+P-384:X25519 TLSv1.2 false secp384r1
+P-384:X25519 TLSv1.3 true X25519
+P-384:X25519 TLSv1.3 false X25519
+P-384:P-256 TLSv1.2 true prime256v1
+P-384:P-256 TLSv1.2 false secp384r1
+P-384:P-256 TLSv1.3 true prime256v1
+P-384:P-256 TLSv1.3 false prime256v1
+P-384 TLSv1.2 true secp384r1
+P-384 TLSv1.2 false secp384r1
+P-384 TLSv1.3 true secp384r1
+P-384 TLSv1.3 false secp384r1
+server P-384:X25519 secp384r1
+server P-384 secp384r1
+server P-256:X25519 prime256v1
+a second try, server TLSv1.3 alert 86 ERR_SSL_INAPPROPRIATE_FALLBACK
+a second try, server TLSv1.2 answer

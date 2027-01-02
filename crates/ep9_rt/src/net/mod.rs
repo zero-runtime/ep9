@@ -504,6 +504,10 @@ pub(crate) struct Net {
     batch: Vec<u32>,
     /// The read buffer.
     scratch: Room,
+    /// The TLS connection whose bytes [`Net::sock_bytes`] gives: that of the last event, if it is one.
+    of_tls: Option<u32>,
+    /// The buffers of the TLS connections.
+    pool: Option<Rc<sock::Pool>>,
 }
 
 fn index(id: u32) -> usize {

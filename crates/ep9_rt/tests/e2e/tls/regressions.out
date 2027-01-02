@@ -1,0 +1,20 @@
+id_ipv4_zone ERR_TLS_CERT_ALTNAME_INVALID
+id_ipv6_zone ACCEPTED
+id_cn_null ERR_TLS_CERT_ALTNAME_INVALID
+id_cn_false ERR_TLS_CERT_ALTNAME_INVALID
+id_split_utf8 ACCEPTED
+cipher HIGH:!HIGH err:ERR_SSL_NO_CIPHER_MATCH
+cipher HIGH:-HIGH err:ERR_SSL_NO_CIPHER_MATCH
+cipher !HIGH:HIGH err:ERR_SSL_NO_CIPHER_MATCH
+cipher DEFAULT@SECLEVEL=0 ok:ok
+cipher ALL@SECLEVEL=0 ok:ok
+multi_cert_ctx CN=ec.ep9.example
+setTicketKeys_ret true
+ekm_12240 ok:12240
+ekm_12241 err:ERR_SSL_INTERNAL_ERROR
+ekm_huge err:ERR_SSL_INTERNAL_ERROR
+mtls TLSv1.2 1 false "" ok:true
+mtls TLSv1.3 1 false "" ok:true
+tls13_reuse_5x false true,true,true,true,true
+secureConnect_throw echo:hi true
+newSession_throw ok

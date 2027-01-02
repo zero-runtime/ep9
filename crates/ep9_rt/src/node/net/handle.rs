@@ -48,6 +48,7 @@
 use std::cell::Cell;
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
+use std::rc::Rc;
 
 use ep9_os::socket::{BindFlags, KeepAlive};
 use ep9_platform::simd_codec;
@@ -60,10 +61,13 @@ use super::{It, N, call, child_class, define, errno, read, read_at, rt, socket, 
 use crate::loop_::Rt;
 use crate::net::Net;
 use crate::net::room::Room;
-use crate::net::sock::{HOLD, More, SockEvent, SockKind, Wrote};
+use crate::net::sock::{HOLD, More, Setup, SockEvent, SockKind, Wrote};
+use crate::state::Shared;
 
 /// The number of a handle that is closed.
 const CLOSED: i32 = -1;
+/// The handle below a TLS connection has this number less its id.
+const BELOW: i32 = -2;
 
 // ---- the classes --------------------------------------------------------------------------------------------
 
@@ -139,6 +143,83 @@ fn pipe_table(t: &mut HostTable) {
     }
 }
 
+/// `TLSWrap` of `node:tls` (`src/crypto/crypto_tls.cc`), the part that is a handle: [`secure`]. It has the id of the
+/// handle below it, so most methods are those of that one. The others are in `node/tls/wrap.rs`.
+fn tls_table(t: &mut HostTable) {
+    t.file("node:tls");
+    t.function_class("TLSWrap", 0, no_constructor);
+    let rows: [(&'static str, HostFn); 9] = [
+        ("connect", below::<0>),
+        ("connect6", below::<1>),
+        ("bind", below::<2>),
+        ("bind6", below::<3>),
+        ("listen", below::<4>),
+        ("getsockname", getsockname),
+        ("getpeername", getpeername),
+        ("setNoDelay", set_no_delay),
+        ("setKeepAlive", set_keep_alive),
+    ];
+    for (name, f) in rows {
+        t.method(name, 0, f);
+    }
+    t.getter("bytesRead", tls_count::<0>);
+    t.getter("bytesWritten", tls_count::<1>);
+    t.getter("writeQueueSize", tls_count::<2>);
+}
+
+/// The handle of a stream of the program below a TLS connection (`JSStream` of node).
+fn stream_table(t: &mut HostTable) {
+    t.file("node:tls");
+    t.function_class("JSStream", 0, no_constructor);
+    t.method("close", 1, close_stream);
+}
+
+/// `handle.close(callback)` of a `JSStream`: the stream goes too.
+fn close_stream<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let n = N::of(cx, &args)?;
+    let socket = super::read_at(cx, n, this, It::Owner)?;
+    close_handle(cx, n, this, args.get(0))?;
+    crate::node::tls::destroy_stream(cx, socket)?;
+    Ok(Local::undefined())
+}
+
+/// `handle.name(..)` of the handle below.
+fn below<'s, const WHICH: usize>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let names = ["connect", "connect6", "bind", "bind6", "listen"];
+    let handle = read(cx, this, "_parent")?;
+    let all: [Local<'s>; 4] = std::array::from_fn(|i| args.get(i));
+    super::call_m(
+        cx,
+        handle,
+        names.get(WHICH).copied().unwrap_or_default(),
+        &all,
+    )
+}
+
+fn tls_count<'s, const WHICH: usize>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    number_of(cx, this, args, 0, |net, id| {
+        let (read, written, waits) = net.sock_plain_counts(id);
+        [read, written, waits as u64]
+            .get(WHICH)
+            .map_or(0.0, |n| *n as f64)
+    })
+}
+
 /// Makes the classes, and the object that each new handle is a copy of.
 pub(super) fn make_classes<'s>(cx: &mut Cx<'s>, n: N<'s>) -> JsResult<()> {
     let wrap = child_class(cx, n, wrap_table, None)?;
@@ -169,6 +250,121 @@ pub(super) fn make_classes<'s>(cx: &mut Cx<'s>, n: N<'s>) -> JsResult<()> {
         n.put(cx, model, like)?;
     }
     Ok(())
+}
+
+/// Makes the classes `TLSWrap` and `JSStream`, for the first TLS connection of a program.
+pub(in crate::node) fn make_tls_classes<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+) -> JsResult<Local<'s, JsObject>> {
+    let wrap = child_class(cx, n, tls_table, Some(It::StreamWrap))?;
+    let stream = child_class(cx, n, stream_table, Some(It::StreamWrap))?;
+    n.put(cx, It::TlsWrap, wrap)?;
+    let none = Local::undefined();
+    for (class, model) in [(wrap, It::TlsModel), (stream, It::StreamModel)] {
+        let Some(proto) = cx.get(class, "prototype")?.as_object() else {
+            continue;
+        };
+        let fields = [
+            (cx.key("reading"), Local::boolean(false)),
+            (n.key(cx, It::Owner)?, none),
+            (n.key(cx, It::PId)?, Local::int32(CLOSED)),
+            (n.key(cx, It::POnread)?, none),
+            (n.key(cx, It::PWrites)?, none),
+            (n.key(cx, It::PShut)?, none),
+            (n.key(cx, It::PClose)?, none),
+            (n.key(cx, It::PParser)?, none),
+            (cx.key("_parent"), none),
+            (cx.key("_parentWrap"), none),
+            (cx.key("_secureContext"), none),
+        ];
+        let like = cx.new_template(proto, &fields);
+        n.put(cx, model, like)?;
+    }
+    match cx.get(wrap, "prototype")?.as_object() {
+        Some(proto) => Ok(proto),
+        None => Err(cx.throw_type_error("ep9_rt: TLSWrap has no prototype")),
+    }
+}
+
+/// An object of the class of `model` for the socket `id`.
+fn new_wrap<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    model: It,
+    id: u32,
+    [reading, parent, wrap, context]: [Local<'s>; 4],
+) -> JsResult<Local<'s>> {
+    let none = Local::undefined();
+    let values = [
+        reading,
+        none,
+        Local::int32(id as i32),
+        none,
+        none,
+        none,
+        none,
+        none,
+        parent,
+        wrap,
+        context,
+    ];
+    let made = match n.item(cx, model).as_object() {
+        Some(like) => cx.new_object_from(like, &values),
+        None => None,
+    };
+    match made {
+        Some(made) => Ok(made.into()),
+        None => Err(cx.throw_type_error("ep9_rt: the model of a handle is missing")),
+    }
+}
+
+/// `tls_wrap.wrap(handle, ..)`: the `TLSWrap` above `handle`, with the same id. `None`: the handle is closed. What
+/// comes for the socket goes to the new object from now on. `is_held`: the owner of `handle` has writes that wait.
+pub(in crate::node) fn secure<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    [handle, wrap, context]: [Local<'s>; 3],
+    connection: (ep9_tls::TlsEngine, Setup),
+    is_held: bool,
+) -> JsResult<Option<Local<'s>>> {
+    let Some(id) = id_of(cx, n, handle)? else {
+        return Ok(None);
+    };
+    let secured = rt(cx)?
+        .lp
+        .socks(|net| net.sock_secure(id, connection, is_held));
+    if secured.is_err() {
+        return Ok(None);
+    }
+    let reading = read(cx, handle, "reading")?;
+    let made = new_wrap(cx, n, It::TlsModel, id, [reading, handle, wrap, context])?;
+    let key = n.key(cx, It::PTls)?;
+    cx.private_define(handle, key, made);
+    // (a write of the handle below is no plain text of the connection: [`writer_of`])
+    let key = n.key(cx, It::PId)?;
+    cx.private_set(handle, key, Local::int32(BELOW - id as i32));
+    write(cx, handle, "reading", Local::boolean(true))?;
+    scope::let_go(cx, Held::Socket(id));
+    scope::hold(cx, Held::Socket(id), "TLSWRAP", made)?;
+    Ok(Some(made))
+}
+
+/// A handle for a stream of the program.
+pub(in crate::node) fn of_stream<'s>(cx: &mut Cx<'s>, n: N<'s>) -> JsResult<Local<'s>> {
+    // (its steps come in the POLL phase too: the runtime of the reactor has to be there)
+    let id = match rt(cx)?.lp.socks_at(|net, _| Ok(net.sock_program())) {
+        Ok(id) => id,
+        Err(e) => return Err(cx.throw_error(ep9_vm::ErrorKind::Error, &e.to_string())),
+    };
+    let none = Local::undefined();
+    let no = Local::boolean(false);
+    let made = new_wrap(cx, n, It::StreamModel, id, [no, none, none, none])?;
+    if let Some(handles) = n.item(cx, It::Handles).as_object() {
+        cx.set_index(handles, u64::from(id), made, true)?;
+    }
+    scope::hold(cx, Held::Socket(id), "JSSTREAM", made)?;
+    Ok(made)
 }
 
 /// The handle of the socket `id`; `name`: node's name of the async resource.
@@ -213,6 +409,41 @@ fn new_handle<'s>(
 pub(super) fn fresh<'s>(cx: &mut Cx<'s>, n: N<'s>, kind: SockKind) -> JsResult<Local<'s>> {
     let id = rt(cx)?.lp.sock_new(kind);
     new_handle(cx, n, (kind, wrap_name(kind)), id)
+}
+
+/// The handle for a `connect()` of `node:tls`.
+pub(in crate::node) fn new_client<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    is_pipe: bool,
+) -> JsResult<Local<'s>> {
+    fresh(
+        cx,
+        n,
+        if is_pipe {
+            SockKind::Pipe
+        } else {
+            SockKind::Tcp
+        },
+    )
+}
+
+/// Can an engine sit on the socket of `handle`? Not on a connection that is TLS already, or closed.
+pub(in crate::node) fn takes_engine<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    handle: Local<'s>,
+) -> JsResult<bool> {
+    if is_below(cx, n, handle)? {
+        return Ok(false);
+    }
+    let id = id_of(cx, n, handle)?;
+    let Some(id) = id else {
+        return Ok(false);
+    };
+    Ok(rt(cx)?
+        .lp
+        .socks(|net| !net.sock_is_tls(id) && !net.sock_is_program(id)))
 }
 
 /// The same for a server: only the name of its async resource is another one.
@@ -272,10 +503,37 @@ fn new_pipe<'s>(
 
 /// The id of the socket of `handle`: `None` for another object and for a handle that is closed.
 #[inline]
-pub(super) fn id_of<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>) -> JsResult<Option<u32>> {
+pub(in crate::node) fn id_of<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    handle: Local<'s>,
+) -> JsResult<Option<u32>> {
     let key = n.key(cx, It::PId)?;
     let id = cx.private_get(handle, key).and_then(|v| v.as_int32());
-    Ok(id.and_then(|id| u32::try_from(id).ok()))
+    Ok(id.and_then(number))
+}
+
+/// The id in the number of a handle.
+#[inline]
+fn number(n: i32) -> Option<u32> {
+    match u32::try_from(n) {
+        Ok(id) => Some(id),
+        Err(_) => u32::try_from(BELOW - n).ok(),
+    }
+}
+
+/// Is `handle` the one below a TLS connection? Its writes go out as they are.
+fn is_below<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>) -> JsResult<bool> {
+    let key = n.key(cx, It::PId)?;
+    let id = cx.private_get(handle, key).and_then(|v| v.as_int32());
+    Ok(id.is_some_and(|id| id <= BELOW))
+}
+
+/// The `TLSWrap` above `handle`, or `handle`.
+fn above<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>) -> JsResult<Local<'s>> {
+    let key = n.key(cx, It::PTls)?;
+    let tls = cx.private_get(handle, key);
+    Ok(tls.filter(|t| t.is_object()).unwrap_or(handle))
 }
 
 /// The record and the id of a method's receiver. EBADF: it is closed.
@@ -287,7 +545,7 @@ fn this_of<'s>(
     let n = N::of(cx, args)?;
     let key = n.key(cx, It::PId)?;
     match cx.private_get(this, key).and_then(|v| v.as_int32()) {
-        Some(id) => Ok((n, u32::try_from(id).ok())),
+        Some(id) => Ok((n, number(id))),
         None => Err(cx.throw_type_error("Illegal invocation")),
     }
 }
@@ -375,6 +633,10 @@ pub(super) fn close_handle<'s>(
         cx.private_set(handle, key, callback);
     }
     let key = n.key(cx, It::PId)?;
+    if is_below(cx, n, handle)? {
+        let tls = above(cx, n, handle)?;
+        cx.private_set(tls, key, Local::int32(CLOSED));
+    }
     cx.private_set(handle, key, Local::int32(CLOSED));
     rt(cx)?.lp.sock_close(id);
     Ok(())
@@ -643,7 +905,11 @@ pub(super) fn start_reads<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>) -> J
         return Ok(errno("EBADF"));
     };
     let direct = socket::has_user_buffer(cx, n, handle)?;
-    Ok(match rt(cx)?.lp.sock_read_start(id, direct) {
+    let started = rt(cx)?.lp.sock_read_start(id, direct);
+    if rt(cx)?.lp.socks(|net| net.sock_is_program(id)) {
+        crate::node::tls::flow(cx, handle, true)?;
+    }
+    Ok(match started {
         Ok(()) => 0,
         Err(e) => uv::of(&e).1,
     })
@@ -661,8 +927,17 @@ fn read_stop<'s>(
 
 /// `handle.readStop()`.
 pub(super) fn stop_reads<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>) -> JsResult<i32> {
-    if let Some(id) = id_of(cx, n, handle)? {
-        rt(cx)?.lp.socks(|net| net.sock_read_stop(id));
+    // (the reads below a TLS connection are those of the connection)
+    if let Some(id) = id_of(cx, n, handle)?
+        && !is_below(cx, n, handle)?
+    {
+        let is_program = rt(cx)?.lp.socks(|net| {
+            net.sock_read_stop(id);
+            net.sock_is_program(id)
+        });
+        if is_program {
+            crate::node::tls::flow(cx, handle, false)?;
+        }
     }
     Ok(0)
 }
@@ -765,11 +1040,13 @@ fn closed_write() -> (u64, Written) {
 
 /// Is `handle` one of this module that nobody changed? A program can put a function of its own on it.
 pub(super) fn is_plain<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>) -> bool {
-    [It::TcpModel, It::PipeModel].into_iter().any(|model| {
-        n.item(cx, model)
-            .as_object()
-            .is_some_and(|like| cx.field_of(handle, like, 0).is_some())
-    })
+    [It::TcpModel, It::PipeModel, It::TlsModel]
+        .into_iter()
+        .any(|model| {
+            n.item(cx, model)
+                .as_object()
+                .is_some_and(|like| cx.field_of(handle, like, 0).is_some())
+        })
 }
 
 /// Puts `entry` behind the writes of `handle` that wait: one request, or a list of entries. An entry is a request, or
@@ -859,6 +1136,41 @@ fn part_of<'s>(cx: &Cx<'s>, entry: Local<'s, JsArray>, view: u32) -> (Local<'s>,
     (buffer, number(from), number(len))
 }
 
+/// While it lives, the writes of the socket `id` go out as they are: they come from the handle below a TLS connection.
+struct RawCall {
+    rt: Rc<Shared>,
+    id: u32,
+}
+
+impl Drop for RawCall {
+    fn drop(&mut self) {
+        self.rt.lp.socks(|net| net.sock_raw(self.id, false));
+    }
+}
+
+/// [`id_of`] for a write.
+#[inline]
+fn writer_of<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    handle: Local<'s>,
+) -> JsResult<Option<(u32, Option<RawCall>)>> {
+    let key = n.key(cx, It::PId)?;
+    let id = cx.private_get(handle, key).and_then(|v| v.as_int32());
+    Ok(match id {
+        Some(id @ 0..) => Some((id as u32, None)),
+        Some(id) => match number(id) {
+            Some(id) => {
+                let rt = rt(cx)?;
+                rt.lp.socks(|net| net.sock_raw(id, true));
+                Some((id, Some(RawCall { rt, id })))
+            }
+            None => None,
+        },
+        None => None,
+    })
+}
+
 /// The bytes of the Buffer `v` go to the socket of `handle`.
 pub(super) fn write_view<'s>(
     cx: &mut Cx<'s>,
@@ -867,7 +1179,7 @@ pub(super) fn write_view<'s>(
     v: Local<'s>,
     req: Local<'s>,
 ) -> JsResult<(u64, Written)> {
-    let Some(id) = id_of(cx, n, handle)? else {
+    let Some((id, _raw)) = writer_of(cx, n, handle)? else {
         return Ok(closed_write());
     };
     let Some((buffer, from, len)) = crate::web::buffer_source(cx, v)? else {
@@ -904,7 +1216,7 @@ pub(super) fn write_string<'s>(
     (s, enc): (Local<'s, ep9_vm::JsString>, Enc),
     req: Local<'s>,
 ) -> JsResult<(u64, Written)> {
-    let Some(id) = id_of(cx, n, handle)? else {
+    let Some((id, _raw)) = writer_of(cx, n, handle)? else {
         return Ok(closed_write());
     };
     let flat = cx.flatten(s)?;
@@ -1064,7 +1376,7 @@ impl<'s> Parts<'s> {
         handle: Local<'s>,
         req: Local<'s>,
     ) -> JsResult<(u64, Written)> {
-        let Some(id) = id_of(cx, n, handle)? else {
+        let Some((id, _raw)) = writer_of(cx, n, handle)? else {
             return Ok(closed_write());
         };
         let rt = rt(cx)?;
@@ -1600,6 +1912,17 @@ fn finish_write<'s>(
     }
 }
 
+/// The stream of the program below `handle` has ended its write side, with `status`.
+pub(in crate::node) fn stream_ended<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    handle: Local<'s>,
+    status: i32,
+) -> JsResult<()> {
+    let req = take(cx, n, handle, It::PShut)?;
+    finish_end(cx, handle, req, status)
+}
+
 /// The write side of `handle` has ended.
 fn finish_end<'s>(cx: &mut Cx<'s>, handle: Local<'s>, req: Local<'s>, status: i32) -> JsResult<()> {
     if req.is_callable() {
@@ -1653,10 +1976,18 @@ pub(crate) fn deliver<'s>(
     let Some(n) = N::loaded(cx, k)? else {
         return Ok(());
     };
-    let handle = handle_at(cx, n, id)?;
+    let mut handle = handle_at(cx, n, id)?;
     if !handle.is_object() {
         return Ok(());
     }
+    let below = handle;
+    if rt(cx)?.lp.socks(|net| net.sock_is_tls(id)) {
+        handle = above(cx, n, handle)?;
+    }
+    let (handle, event) = match event {
+        SockEvent::Raw(event) => (below, *event),
+        event => (handle, event),
+    };
     let in_socket = |cx: &mut Cx<'s>, f: &mut dyn FnMut(&mut Cx<'s>) -> JsResult<()>| {
         scope::run_held(cx, Held::Socket(id), f)
     };
@@ -1688,14 +2019,28 @@ pub(crate) fn deliver<'s>(
             }
         }
         SockEvent::Shut(r) => {
-            let req = take(cx, n, handle, It::PShut)?;
+            if rt(cx)?.lp.socks(|net| net.sock_is_program(id)) {
+                return super::super::tls::end_stream(cx, k, handle);
+            }
+            let mut req = take(cx, n, handle, It::PShut)?;
+            if req.is_undefined() {
+                req = take(cx, n, below, It::PShut)?;
+            }
             let status = status(r);
             in_scope_of(cx, id, req, |cx| finish_end(cx, handle, req, status))
         }
         SockEvent::Connected(r) => {
-            let req = take(cx, n, handle, It::PConnect)?;
-            connected(cx, (handle, id), req, status(r))
+            let req = take(cx, n, below, It::PConnect)?;
+            connected(cx, (below, id), req, status(r))
         }
+        SockEvent::Tls(mut event) => in_socket(cx, &mut |cx| {
+            super::super::tls::on_event(cx, k, (handle, id), event.take())
+        }),
+        SockEvent::Wire(bytes) => in_socket(cx, &mut |cx| {
+            super::super::tls::move_records(cx, k, (handle, id), &bytes)
+        }),
+        // (it is never in another one)
+        SockEvent::Raw(_) => Ok(()),
         SockEvent::Accepted(r) => {
             // (a new connection is not of the context of its server, as in node)
             let (status, client) = match r {
@@ -1738,14 +2083,18 @@ pub(crate) fn closed<'s>(
     if !req.is_undefined() {
         return connected(cx, (handle, id), req, canceled());
     }
-    if let Some(req) = next_write(cx, n, handle)? {
-        return in_scope_of(cx, id, req, |cx| {
-            finish_write(cx, n, handle, req, canceled())
-        });
+    let tls = above(cx, n, handle)?;
+    // (the writes of the handle below are the older ones)
+    for h in [handle, tls] {
+        if let Some(req) = next_write(cx, n, h)? {
+            return in_scope_of(cx, id, req, |cx| finish_write(cx, n, h, req, canceled()));
+        }
     }
-    let req = take(cx, n, handle, It::PShut)?;
-    if !req.is_undefined() {
-        return in_scope_of(cx, id, req, |cx| finish_end(cx, handle, req, canceled()));
+    for h in [handle, tls] {
+        let req = take(cx, n, h, It::PShut)?;
+        if !req.is_undefined() {
+            return in_scope_of(cx, id, req, |cx| finish_end(cx, h, req, canceled()));
+        }
     }
     more.set(false);
     let done = take(cx, n, handle, It::PClose)?;

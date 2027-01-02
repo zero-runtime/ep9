@@ -670,6 +670,48 @@ impl Pkey {
         Err(first)
     }
 
+    /// The private key of a PEM text, or of DER bytes, as the bytes of PKCS8. An error is the first one of the library, as
+    /// in `SecureContext::SetKey` of node.
+    pub(crate) fn pkcs8_of_text(
+        input: &[u8],
+        passphrase: Option<&[u8]>,
+    ) -> Result<Wiped, OsslError> {
+        err::clear();
+        let fail = || OsslError::first("PEM_read_bio_PrivateKey");
+        let bio = Bio::of_bytes(input).ok_or_else(fail)?;
+        let pass = Passphrase(passphrase);
+        let give: c::pem_password_cb = Some(give_passphrase);
+        let none = std::ptr::null_mut();
+        // SAFETY: live objects; `pass` lives for the call, which calls `give_passphrase` with it; the result is ours.
+        let key = unsafe {
+            Evp::of(c::PEM_read_bio_PrivateKey(
+                bio.ptr(),
+                none,
+                give,
+                pass.ptr(),
+            ))
+        };
+        if let Some(key) = key.and_then(Pkey::of_evp) {
+            return key.pkcs8();
+        }
+        let is_wrong = err::parts(peek()) == (c::ERR_LIB_CIPHER, c::CIPHER_R_BAD_DECRYPT);
+        let first = fail();
+        // (DER, and the keys that aws-lc does not read. Not after a wrong passphrase: see `read_private`)
+        if !is_wrong {
+            let is_pem = input.first() != Some(&own::SEQUENCE);
+            let key = Pkey::read_private(input, Encoding::Pkcs8, is_pem, passphrase);
+            let key = match key {
+                Err(_) if !is_pem => Pkey::read_private(input, Encoding::Pkcs1, false, None),
+                key => key,
+            };
+            err::clear();
+            if let Ok(key) = key {
+                return key.pkcs8();
+            }
+        }
+        Err(first)
+    }
+
     /// The public key in the SPKI bytes `der`.
     pub(crate) fn from_spki(der: &[u8]) -> Option<Pkey> {
         let mut at = der.as_ptr();

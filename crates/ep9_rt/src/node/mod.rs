@@ -49,7 +49,9 @@
 //! | `node:dns`, `node:dns/promises` | Rust (`dns.rs`, on the threads of `pool.rs`, and `dns/`, on the channels of `crate::net::dns`: a port of node's, MIT) | first use |
 //! | `node:zlib` | Rust (`zlib/`: a port of node's `lib/zlib.js` and `src/node_zlib.cc`, MIT, on the codecs of `ep9_zlib` and the threads of `pool.rs`) | first use |
 //! | `node:http`, `node:_http_common`, `node:_http_incoming`, `node:_http_outgoing`, `node:_http_server`, `node:_http_client`, `node:_http_agent` | Rust (`http/`: a port of node's, MIT, on the parser of `ep9_http::node`): the server, the client and its agent, the messages, the parser, the constants | first use |
-//! | `node:https`, `node:http2`, `node:tls` | only the names (`net_names.rs`): a program that imports them starts; a call throws an error that names the function | first use |
+//! | `node:tls`, `node:_tls_common`, `node:_tls_wrap` | Rust (`tls/`, on `ep9_tls`): the whole module, but no pre-shared keys, no renegotiation and no TLS below 1.2 | first use |
+//! | `node:https` | Rust (`http/https/`): the whole module | first use |
+//! | `node:http2` | only the names (`net_names.rs`): a program that imports it starts; a call throws an error that names the function | first use |
 //!
 //! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
 //! holds the 6 timer functions that the bootstrap makes anyway. Every other id of the built-in
@@ -106,6 +108,7 @@ mod sys;
 pub(crate) mod test_runner;
 pub(crate) mod timers;
 mod timers_promises;
+pub(crate) mod tls;
 mod tty;
 mod url_legacy;
 mod util;
@@ -654,6 +657,7 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:net" => net::NAMES,
         id if http::names(id).is_some() => return http::names(id),
         "node:dgram" => dgram::NAMES,
+        "node:tls" | "node:_tls_common" | "node:_tls_wrap" => return tls::names(name),
         "node:dns" => dns::NAMES,
         "node:dns/promises" => dns::PROMISES_NAMES,
         "node:timers/promises" => &["setTimeout", "setImmediate", "setInterval", "scheduler"],
@@ -796,6 +800,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         }
         "node:worker_threads" => worker_threads::make(cx, k)?,
         "node:zlib" => zlib::make(cx, k)?,
+        "node:tls" | "node:_tls_common" | "node:_tls_wrap" => tls::make(cx, k, name)?,
         // Not a module id: the classes of the message ports.
         worker_threads::RECORD => worker_threads::make_io(cx, k)?,
         // Not module ids: the class Worker, and the form of an uncaught error of a worker.
@@ -815,7 +820,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
                 return Ok(v);
             }
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dgram, node:dns, node:dns/promises, node:async_hooks, node:constants, node:diagnostics_channel, node:punycode, node:zlib, node:readline/promises, node:_http_common, node:_http_incoming, node:_http_outgoing, node:_http_server, node:_http_client, node:_http_agent, node:http, node:test, node:test/reporters; of node:https, node:http2 and node:tls only the names)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dgram, node:dns, node:dns/promises, node:async_hooks, node:constants, node:diagnostics_channel, node:punycode, node:zlib, node:readline/promises, node:_http_common, node:_http_incoming, node:_http_outgoing, node:_http_server, node:_http_client, node:_http_agent, node:http, node:test, node:test/reporters, node:https, node:tls, node:_tls_common, node:_tls_wrap; of node:http2 only the names)"
             );
             return Err(throw_code(
                 cx,

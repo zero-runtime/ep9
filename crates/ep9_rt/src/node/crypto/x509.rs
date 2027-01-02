@@ -99,6 +99,25 @@ pub(super) fn object<'s>(
     Class::X509Certificate.object(cx, data, nt, native, &[none, none])
 }
 
+/// An X509Certificate whose `issuerCertificate` is `issuer`.
+pub(super) fn with_issuer<'s>(
+    cx: &mut Cx<'s>,
+    data: Data<'s>,
+    cert: Cert,
+    issuer: Local<'s>,
+) -> JsResult<Local<'s, JsObject>> {
+    let o = object(cx, data, Local::undefined(), cert)?;
+    let mut kept = [Local::null(); GETTERS.len()];
+    if let Some(place) = GETTERS.iter().position(|name| *name == "issuerCertificate")
+        && let Some(place) = kept.get_mut(place)
+    {
+        *place = issuer;
+    }
+    let kept = cx.new_record(&kept);
+    native::set_first(cx, data, o.into(), kept.into())?;
+    Ok(o)
+}
+
 fn new_certificate<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -533,7 +552,7 @@ fn name_object<'s>(cx: &mut Cx<'s>, parts: Option<Vec<NamePart>>) -> JsResult<Lo
 }
 
 /// `infoAccess` of an old object, as `translatePeerCertificate` makes it: the lines `key:value` as lists by their keys.
-fn info_object<'s>(cx: &mut Cx<'s>, lines: &[u8]) -> JsResult<Local<'s>> {
+pub(in crate::node) fn info_object<'s>(cx: &mut Cx<'s>, lines: &[u8]) -> JsResult<Local<'s>> {
     let o = cx.new_object_with_proto(Local::null());
     let lines = String::from_utf8_lossy(lines);
     for line in lines.split('\n') {

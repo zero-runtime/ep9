@@ -790,7 +790,7 @@ fn t3_built_in_modules_under_require_and_import() {
     assert_eq!(rest, ["import os true", "import wasi true"], "{out}");
 }
 
-/// `node:https`, `node:http2` and `node:tls` have names only: a program that imports them starts,
+/// `node:http2` has names only: a program that imports it starts,
 /// plain data are real, and a call throws an error that names the function. (No e2e twin: in node
 /// the functions work.)
 #[test]
@@ -805,7 +805,7 @@ fn t3_the_network_modules_have_names_and_no_bodies() {
           print(typeof createServer, STATUS_CODES[404], http.METHODS.length, NODATA, zlib.constants.Z_BEST_SPEED, zlib.codes[-3]);\n\
           print(net.isIP('::1'), net.isIP('1.2.3.4'), net.isIP('1.2.3.256'), promises === dns.promises);\n\
           t(() => typeof createServer().listen); t(() => new http.CloseEvent()); t(() => typeof http.ServerResponse.prototype.writeHead);\n\
-          t(() => https.globalAgent); t(() => http2.constants.HTTP2_HEADER_STATUS); t(() => http2.connect()); t(() => tls.rootCertificates);\n\
+          t(() => https.globalAgent.defaultPort); t(() => http2.constants.HTTP2_HEADER_STATUS); t(() => http2.connect()); t(() => tls.rootCertificates.length > 100);\n\
           t(() => typeof dns.resolve4); t(() => Array.isArray(promises.getServers())); t(() => typeof new dns.Resolver().cancel);\n\
           print(...[http, https, http2, net, tls, dns, zlib].map((m) => typeof { ...(m.default ?? m) }));\n",
     );
@@ -818,10 +818,10 @@ fn t3_the_network_modules_have_names_and_no_bodies() {
              function\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9 has no class http.CloseEvent yet\n\
              function\n\
-             ERR_METHOD_NOT_IMPLEMENTED ep9 has no https.globalAgent yet\n\
+             443\n\
              :status\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9 has no http2.connect() yet\n\
-             ERR_METHOD_NOT_IMPLEMENTED ep9 has no tls.rootCertificates yet\n\
+             true\n\
              function\ntrue\nfunction\n\
              object object object object object object object\n"
         )

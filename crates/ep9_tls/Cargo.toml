@@ -1,0 +1,24 @@
+[package]
+name = "ep9_tls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The TLS engine of node:tls with no JS and no IO: contexts, the ClientHello, records, sessions, certificate checks"
+
+# TLS behind `node:tls` and `node:https` (crates/ep9_rt/src/node/tls/, crates/ep9_rt/src/net/sock/tls.rs). Exact pins.
+# - rustls (Apache-2.0/ISC/MIT): TLS 1.2 and 1.3. No default features: `aws-lc-rs` is the provider, `std` the
+#   connections, `tls12` the old version. Not `logging`, and not `prefer-post-quantum` (the list of the groups is ours).
+# - aws-lc-rs (ISC AND (Apache-2.0 OR ISC)): the HMAC and the AEAD of a session ticket, and random bytes.
+# - ep9_crypto: certificates, chains, private keys and PKCS#12 (its module `pki`), on the same aws-lc.
+# - rustls-native-certs (Apache-2.0/ISC/MIT): the certificates of the system, read only if a program asks for them.
+# .github/scripts/dep-guards.sh keeps who may reach this crate.
+[dependencies]
+aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["aws-lc-sys"] }
+ep9_crypto = { path = "../ep9_crypto" }
+rustls = { version = "=0.23.49", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
+rustls-native-certs = "=0.8.5"
+
+[lints]
+workspace = true

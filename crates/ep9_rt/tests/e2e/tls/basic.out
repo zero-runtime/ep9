@@ -1,0 +1,42 @@
+1.3 true true false true true null null
+false true null false TLSv1.3 TLS_AES_256_GCM_SHA384 localhost true IPv4
+subject,issuer,subjectaltname,infoAccess,ca,modulus,exponent,pubkey,bits,valid_from,valid_to,fingerprint,fingerprint256,fingerprint512,ext_key_usage,serialNumber,raw,asn1Curve,nistCurve,issuerCertificate [Object: null prototype] { C: 'XX', O: 'ep9 tests', CN: 'localhost' } [Object: null prototype] { C: 'XX', O: 'ep9 tests', CN: 'ep9 test CA' } DNS:localhost, DNS:*.ep9.example, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1, URI:https://ep9.example/a false 2048 0x10001 [ '1.3.6.1.5.5.7.3.1', '1.3.6.1.5.5.7.3.2' ] true 294 59 [Object: null prototype] { C: 'XX', O: 'ep9 tests', CN: 'ep9 test CA' } true
+{} false 20 true
+you said hello 5 14
+true null null null
+server true false TLSv1.3 {"name":"TLS_AES_256_GCM_SHA384","standardName":"TLS_AES_256_GCM_SHA384","version":"TLSv1.3"} true true 0 null
+server got hello
+server end
+server close false
+1.2 true true false true true null null
+false true null false TLSv1.2 ECDHE-RSA-AES128-GCM-SHA256 localhost true IPv4
+subject,issuer,subjectaltname,infoAccess,ca,modulus,exponent,pubkey,bits,valid_from,valid_to,fingerprint,fingerprint256,fingerprint512,ext_key_usage,serialNumber,raw,asn1Curve,nistCurve,issuerCertificate [Object: null prototype] { C: 'XX', O: 'ep9 tests', CN: 'localhost' } [Object: null prototype] { C: 'XX', O: 'ep9 tests', CN: 'ep9 test CA' } DNS:localhost, DNS:*.ep9.example, IP Address:127.0.0.1, IP Address:0:0:0:0:0:0:0:1, URI:https://ep9.example/a false 2048 0x10001 [ '1.3.6.1.5.5.7.3.1', '1.3.6.1.5.5.7.3.2' ] true 294 59 [Object: null prototype] { C: 'XX', O: 'ep9 tests', CN: 'ep9 test CA' } true
+{} false 20 true
+you said hello 5 14
+true null null null
+server true false TLSv1.2 {"name":"ECDHE-RSA-AES128-GCM-SHA256","standardName":"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256","version":"TLSv1.2"} true true 0 null
+server got hello
+server end
+server close false
+CLIENT_RENEG_LIMIT,CLIENT_RENEG_WINDOW,DEFAULT_CIPHERS,DEFAULT_ECDH_CURVE,DEFAULT_MIN_VERSION,DEFAULT_MAX_VERSION,getCiphers,getCertificateCompressionAlgorithms,rootCertificates,getCACertificates,setDefaultCACertificates,convertALPNProtocols,checkServerIdentity,createSecureContext,SecureContext,TLSSocket,Server,createServer,connect
+TLSv1.2 TLSv1.3 auto 3 true function Server 0
+TypeError ERR_INVALID_ARG_TYPE The "options.checkServerIdentity" property must be of type function. Received type number (1)
+RangeError ERR_OUT_OF_RANGE The value of "options.minDHSize" is out of range. It must be >= 1. Received 0
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "options.handshakeTimeout" property must be of type number. Received type string ('x')
+TypeError ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS The ALPNCallback and ALPNProtocols TLS options are mutually exclusive
+TypeError ERR_INVALID_ARG_TYPE The "options.SNICallback" property must be of type function. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.enableTrace" property must be of type boolean. Received type number (1)
+Error ERR_TLS_REQUIRED_SERVER_NAME "servername" is required parameter for Server.addContext
+TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be an instance of Buffer, TypedArray, or DataView. Received type string ('x')
+Error ERR_INTERNAL_ASSERTION Session ticket keys must be a 48-byte buffer
+TypeError ERR_TLS_INVALID_PROTOCOL_VERSION "x" is not a valid minimum TLS protocol version
+TypeError ERR_TLS_INVALID_PROTOCOL_METHOD Unknown method: x
+TypeError ERR_TLS_PROTOCOL_VERSION_CONFLICT TLS protocol version "TLSv1.2" conflicts with secureProtocol "TLSv1_2_method"
+TypeError ERR_INVALID_ARG_TYPE The "options.key" property must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.ciphers" property must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.sessionTimeout" property must be of type number. Received type string ('x')
+TypeError ERR_INVALID_ARG_VALUE The property 'options.ticketKeys' must be exactly 48 bytes. Received 1
+TypeError ERR_INVALID_ARG_TYPE The "options.cert" property must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+TLSv1.3 false true undefined opening
+null null

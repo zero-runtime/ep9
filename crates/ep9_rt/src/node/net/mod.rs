@@ -71,10 +71,13 @@ use std::rc::Rc;
 
 use ep9_vm::{Args, Cx, HostFn, HostTable, JsArray, JsFunction, JsKey, JsObject, JsResult, Local};
 
-pub(super) use address::{parse_ip, text_of, text_of_ip, version_of, with_port};
+pub(super) use address::{ip_version, parse_ip, text_of, text_of_ip, version_of, with_port};
 pub(super) use blocklist::check_text as is_blocked;
 pub(crate) use handle::{active, closed, deliver};
-pub(super) use handle::{consume, release};
+pub(super) use handle::{
+    consume, id_of, make_tls_classes, new_client, of_stream, release, secure, stream_ended,
+    takes_engine,
+};
 
 use super::{errors, get, shared};
 use crate::keep;
@@ -128,10 +131,10 @@ items! {
     AsyncId KHandle KLastQueue KTimeout KBuffer KBufferCb KBufferGen KNoDelay KKeepAlive KKaDelay
     KKaInterval KKaCount KTos KBytesRead KBytesWritten KBoundSource KBoundPath Normalized Owner
     // private names of a handle, and of the classes
-    PId POnread PWrites PConnect PShut PClose PBound PBlockList PAddress PParser
+    PId POnread PWrites PConnect PShut PClose PBound PBlockList PAddress PParser PTls
     // classes and prototypes
     StreamWrap Tcp Pipe ConnectWrap Duplex DuplexProto Emitter Socket SocketProto Server BoundSocket BlockList
-    SocketAddress TcpModel PipeModel
+    SocketAddress TcpModel PipeModel TlsWrap TlsModel StreamModel
     // functions that are made once
     OnRead OnEnd OnConnection WriteAfterFin EmitCloseNt EmitErrorNt EmitListeningNt ServerCloseNt ConnectErrorNt
     ConnectNt OnTimeout Noop AfterConnect AfterShutdown DestroySelf ConnectLater AttemptOver OnSocketAbort
@@ -608,6 +611,7 @@ fn make_record<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<N<'s>> {
         (It::PShut, "#shutdown"),
         (It::PClose, "#close"),
         (It::PParser, "#parser"),
+        (It::PTls, "#tls"),
         (It::PBound, "#handle"),
         (It::PBlockList, "#blockList"),
         (It::PAddress, "#address"),
