@@ -14,6 +14,7 @@
 //! | L2 | A name has a place if each line that adds a name before it runs whenever the line of the name runs: it is on the straight way of the constructor, or earlier in the same block. An object that has the name then has all names before it |
 //! | L3 | The room is what `slack.rs` and `literal_site.rs` of `ep9_vm` give. The test `tests/run.rs` compares both with a run |
 //! | L4 | A class with a parent that the step does not know has no layout |
+//! | L7 | A field takes the kind of value that all its stores give: int32, number, or no number, as the VM has it in the shape of the live object. With another kind a store of optimized code does not fit the live field, and the function leaves at each call |
 //! | L5 | A name that no constructor adds has a place if one function adds all such names, or the program fills the object once (a namespace) |
 //! | L6 | The parent of a class is what `extends` names. In the old style (`B.prototype = new T()` in a helper for all classes) it is the function that the constructor calls with its own `this` |
 
@@ -29,7 +30,7 @@ use crate::builtins::{MATH, Owner};
 use crate::heap::{Add, Event, Heap, Site, Thing, When};
 use crate::map::Map;
 use crate::program::{Fun, Name, Program, name};
-use crate::value::{ANY, KINDS, MANY, Obj};
+use crate::value::{ANY, FRACTION, KINDS, MANY, NUMBER, Obj, Val, WIDE};
 
 /// Rule L1.
 const DEEP: usize = 6;
@@ -152,6 +153,7 @@ impl Layouts {
         }
         let s = match h.thing(o) {
             Thing::Array(_) => Some(array(array_kind(h, o))),
+            Thing::Typed(..) => Some(typed_array()),
             Thing::Step(..) => Some(step(p)),
             Thing::Builtin(row) if h.builtin(row).members == Some(Owner::Math) => Some(math()),
             _ => self
@@ -181,13 +183,13 @@ impl Layouts {
                 .iter()
                 .map(|&n| (KeyRef::String(p.texts[n as usize].clone()), attrs))
                 .collect(),
-            fields: vec![
-                FieldHint {
-                    rep: FieldRep::Any,
+            fields: l.names[..count]
+                .iter()
+                .map(|&n| FieldHint {
+                    rep: h.own(o, n).map_or(FieldRep::Any, |c| rep(h.read(c))),
                     constant: false,
-                };
-                count
-            ],
+                })
+                .collect(),
         }
     }
 
@@ -200,12 +202,37 @@ impl Layouts {
     }
 }
 
+/// The kind of a field with the values `v` (rule L7).
+fn rep(v: Val) -> FieldRep {
+    let other = v.has(KINDS & !NUMBER) || !v.objs().is_empty();
+    match (v.has(NUMBER), other) {
+        _ if v.has(ANY) => FieldRep::Any,
+        (true, false) if v.has(WIDE | FRACTION) => FieldRep::Double,
+        (true, false) => FieldRep::Int32,
+        (false, true) => FieldRep::Heap,
+        _ => FieldRep::Any,
+    }
+}
+
 /// The shape of an array.
 fn array(kind: ElementsKind) -> ShapeDesc {
     ShapeDesc {
         proto: ProtoRef::Intrinsic(2),
         kind: ObjectKind::Array,
         elements: Some(kind),
+        flags: ShapeFlags::EXTENSIBLE,
+        capacity: 0,
+        keys: Vec::new(),
+        fields: Vec::new(),
+    }
+}
+
+/// The shape of a typed array: nothing names its prototype and its elements.
+fn typed_array() -> ShapeDesc {
+    ShapeDesc {
+        proto: ProtoRef::Unknown,
+        kind: ObjectKind::TypedArray,
+        elements: None,
         flags: ShapeFlags::EXTENSIBLE,
         capacity: 0,
         keys: Vec::new(),

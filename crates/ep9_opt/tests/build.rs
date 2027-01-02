@@ -504,17 +504,17 @@ fn loads_that_must_run_again() {
     }
 }
 
-/// `DoubleElements` reads the elements cell once for all rounds, so no store of the loop may replace a
-/// cell of doubles (rule H6 of `pass::hoist`). The evaluator does not see a stale cell.
+/// `Elements` reads the elements cell once for all rounds, so no store of the loop may replace a cell of its
+/// form (rule H6 of `pass::hoist`). The evaluator does not see a stale cell.
 #[test]
-fn the_cell_of_doubles_is_read_once_only_where_it_stays() {
+fn the_elements_cell_is_read_once_only_where_it_stays() {
     let doubles = L(&[1.5, 2.5, 3.5]);
     let general = K(ElementsKind::PackedElements, &[N(1.0), S("s"), U]);
     let cells = |src: &str, train: &[&[A]]| {
         trained(src, 1, train, |t| {
             t.check(train);
             let (g, _) = t.graph();
-            let all = |op: &Op| *op == Op::DoubleElements;
+            let all = |op: &Op| matches!(op, Op::Elements { .. });
             assert_eq!(in_loops(&g, all), 0, "{g}");
             g.order().filter(|&n| all(&g.node(n).op)).count()
         })
@@ -533,9 +533,19 @@ fn the_cell_of_doubles_is_read_once_only_where_it_stays() {
         ),
         0
     );
-    // The site has seen both forms.
+    // The site has seen both forms: the address says which one it is.
     let both = "function f(a) { var s = 0; for (var i = 0; i < 3; i++) s = s + a[i]; return s; }";
-    assert_eq!(cells(both, &[&[doubles], &[L(&[1.0, 2.0, 3.0])]]), 0);
+    assert_eq!(cells(both, &[&[doubles], &[L(&[1.0, 2.0, 3.0])]]), 1);
+    // Values: a store of an int32 keeps the cell, one of any number may change it to doubles.
+    let ints = L(&[1.0, 2.0, 3.0]);
+    let sum = "function f(a, b, v) { var s = 0; for (var i = 0; i < 3; i++) { s = s + a[i]; b[i] = i | 0; } return s; }";
+    assert_eq!(cells(sum, &[&[ints, ints, U]]), 2);
+    let sum = "function f(a, b, v) { var s = 0; for (var i = 0; i < 3; i++) { s = s + a[i]; b[i] = v * 0.5; } return s; }";
+    assert_eq!(cells(sum, &[&[ints, ints, N(4.0)]]), 0);
+    // A store that may grow the array.
+    let push =
+        "function f(a, b, v) { for (var i = 0; i < 3; i++) { b[b.length] = a[i]; } return b; }";
+    assert_eq!(cells(push, &[&[doubles, L(&[0.5]), U]]), 0);
     // The cell of the inner loop is read above the outer one.
     let nest = "function f(a) { var s = 0; for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++) s = s + a[j]; return s; }";
     assert_eq!(cells(nest, &[&[doubles]]), 1);
@@ -544,7 +554,11 @@ fn the_cell_of_doubles_is_read_once_only_where_it_stays() {
     trained(outer, 1, &[&[doubles, general, S("s")]], |t| {
         t.check(&[&[doubles, general, S("t")], &[doubles, doubles, N(0.5)]]);
         let (g, _) = t.graph();
-        assert_eq!(in_loops(&g, |op| *op == Op::DoubleElements), 1, "{g}");
+        assert_eq!(
+            in_loops(&g, |op| matches!(op, Op::Elements { .. })),
+            1,
+            "{g}"
+        );
     });
 }
 

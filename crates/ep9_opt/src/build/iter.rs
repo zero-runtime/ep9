@@ -19,6 +19,7 @@
 //! | I4 | Not in a leaf: an exit of it runs the whole call again (rule T2 of `leaf.rs`) |
 
 use ep9_bytecode::{Instruction, Opcode, Register};
+use ep9_facts::ElementsKindSet;
 
 use super::Builder;
 use super::prop::{Fits, field_of};
@@ -159,6 +160,7 @@ pub(super) fn read(b: &mut Builder<'_>, insn: &Instruction<'_>) -> Result<bool, 
     let load = Op::LoadElement {
         stores: Stores::Both,
         inside: false,
+        kinds: ElementsKindSet::EMPTY,
     };
     let one = b.int(1);
     let mut step = |op, ins: &[NodeId]| {

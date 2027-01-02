@@ -9,6 +9,7 @@
 //!                      CheckNumber (i : int32) ─────> Int32ToFloat64 i
 //!                      TruncateInt32 (d : float64) ─> TruncateFloat64 d
 //!                      CheckInt32 (d : float64) ────> Float64ToInt32 d
+//!                      CheckInt32 (Uint32ToFloat64 i) ─> CheckUint32 i ; TruncateFloat64 of it ─> i
 //!                      Floor (Int32ToFloat64 i) ────> Int32ToFloat64 i
 //!                      Branch (BoolNot c) ──────────> Branch c, with the edges changed over
 //!  convert             an input of another form than the op takes ─> a box or an Int32ToFloat64 above
@@ -188,6 +189,13 @@ pub fn drop_phis(g: &mut Graph) {
                         subst.set(p, root);
                         changed = true;
                     }
+                    (Some(JsValue::Uint32(_)), Some(v))
+                        if g.node(p).ins.iter().all(|&i| i == v || i == p)
+                            && has_form(g, v, g.node(p).repr) =>
+                    {
+                        subst.set(p, v);
+                        changed = true;
+                    }
                     _ => {}
                 }
             }
@@ -338,6 +346,14 @@ fn simpler(g: &Graph, n: NodeId, near: &dyn Fn(&Graph, NodeId, NodeId) -> bool) 
         Op::CheckInt32 | Op::TruncateInt32 | Op::TruncateFloat64 | Op::Float64ToInt32 => {
             match (from.repr, node.op) {
                 (Repr::Int32, _) => is,
+                // The bits of a uint32 are its ToInt32; it is an int32 if the highest one is 0.
+                (Repr::Float64, _) if from.op == Op::Uint32ToFloat64 => {
+                    let bits = *from.ins.first()?;
+                    match node.op {
+                        Op::TruncateInt32 | Op::TruncateFloat64 => Some(Fold::Is(bits)),
+                        _ => op(Op::CheckUint32, &[bits]),
+                    }
+                }
                 (Repr::Float64, _) if from.op == Op::Int32ToFloat64 => {
                     Some(Fold::Is(*from.ins.first()?))
                 }

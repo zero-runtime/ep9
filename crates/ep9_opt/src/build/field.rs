@@ -3,6 +3,7 @@
 //!
 //! ```text
 //!  a.length    CheckArray a { every dense kind } ; ArrayLength
+//!              the one of a typed array: view.rs
 //!  live ids    prop.rs
 //!  else  o.x   CheckShape o { cell: word 2s of slot s, shapes, handler } ; LoadField + offset
 //!              or, for a field in the SLOTS cell, LoadSlotsField + offset
@@ -19,7 +20,7 @@
 use ep9_bytecode::Opcode;
 use ep9_facts::{Access, ElementsKind, IcState, ObjectKind, SlotFacts};
 
-use super::{Builder, Done, iter, prop};
+use super::{Builder, Done, iter, prop, view};
 use crate::ir::{FieldAt, Guard, NodeId, Op, ShapeFact, Stores, Ty};
 use crate::request::{OptLayout, Refusal};
 
@@ -77,6 +78,8 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         let object = b.tagged(object);
         let array = b.array(object, Stores::Both, false, guard)?;
         Some(b.op(Op::ArrayLength, &[array]))
+    } else if let Some(v) = view::length(b, slot, facts, object, guard)? {
+        Some(v)
     } else if b.req.live.is_some() {
         prop::load(b, slot, facts, object, guard)?
     } else if let (IcState::Monomorphic, [case]) = (facts.state, &facts.cases[..]) {

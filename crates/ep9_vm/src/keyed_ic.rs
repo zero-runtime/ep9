@@ -384,6 +384,13 @@ pub(crate) fn fast_has(_st: &mut St<'_>, _k: u64, _o: u64, _s: FSlot) -> Flow {
 #[cfg(test)]
 pub(crate) use view::VIEW_HITS;
 
+/// The bits that `profile::keyed_bits` records for the index key `i` of the view `o`: its element type, and
+/// an index past its length. 0 for a receiver that is no view. Not a GC point.
+#[inline(always)]
+pub(crate) fn view_bits(o: u64, i: u32) -> u32 {
+    view::index_bits(o, i)
+}
+
 // The view cases of the keyed bodies (TypedArray TA-2 TA-KEYED; module docs inside).
 mod view {
     //! **The view cases (TypedArray TA-2 TA-KEYED; design `docs/plan/notes/typedarray-design.md`
@@ -429,9 +436,10 @@ mod view {
     //! and writes none (a store writes raw bytes: no barrier).
     //!
     //! **The cold-miss rule** holds for the views as for the Arrays: the cold body records
-    //! `INDEX | OBJECT` for an int32 key `>= 0` on a view (no element case, and no kinds-set bit:
-    //! the view kinds are no `elements::plain_elements_kind`, and the kinds-set bits 7 and 8
-    //! have no writer before TA-3; a negative int32 records `OTHER_KEY`, so it is cold here).
+    //! `INDEX | OBJECT` for an int32 key `>= 0` on a view, the element type of the view and an
+    //! index past its length ([`super::view_bits`]), and no kinds-set bit: the view kinds are no
+    //! `elements::plain_elements_kind`, and the kinds-set bits 7 and 8 have no writer (a negative
+    //! int32 records `OTHER_KEY`, so it is cold here).
     //! - A LoadKeyed view hit runs in the cold body, after `profile::record_keyed_cold`
     //!   recorded these bits: the LoadKeyed key half keeps no state (H16 "the keyed IC state is
     //!   live only for StoreKeyed"), so a view load needs no fast handler state (a state change
@@ -720,7 +728,31 @@ mod view {
         unsafe { store_raw(p, t, x) };
         #[cfg(test)]
         VIEW_HITS.with(|c| c.set([c.get()[0], c.get()[1] + 1]));
-        record_as_cold(s, VIEW_BITS)
+        record_as_cold(s, VIEW_BITS | type_bits(o))
+    }
+
+    /// The bits of the element type of the view `o` (`profile::keyed::view_code`): that of a view of a fixed
+    /// length on bytes that are not shared, which compiled code reads and writes with one instruction. Not a
+    /// GC point.
+    #[inline(always)]
+    pub(super) fn type_bits(o: u64) -> u32 {
+        const SAB: u64 = int32_bits(ObjectClass::SharedArrayBuffer.id() as i32);
+        let buffer = rd(known_cell(o), layout::VIEW_BUFFER as usize);
+        let shared =
+            CellPtr::from_value(val(buffer)).is_none_or(|b| rd(b, object::slot_obj::CLASS) == SAB);
+        if shared || shape::elements_kind(shape::shape_of(o)) != ek::TYPED_FIXED {
+            return keyed::VIEW_MANY;
+        }
+        keyed::view_code(kinds::cell_kind(o) - kinds::INT8_VIEW.get())
+    }
+
+    /// `profile::keyed_bits` of an index key `i`: the element type, and an index past the length.
+    pub(super) fn index_bits(o: u64, i: u32) -> u32 {
+        if !is_view(o) {
+            return 0;
+        }
+        let past = i32::try_from(i).is_ok_and(|i| matches!(element(o, int32_bits(i)), At::Out));
+        type_bits(o) | if past { keyed::OUT_OF_BOUNDS } else { 0 }
     }
 
     /// Stores `v` as element `i` of type `t` of the live, not shared store at `data`, with `i`
@@ -1149,7 +1181,7 @@ fn set_fixed_view(o: u64, k: u64, v: u64, s: FSlot) -> Flow {
     }
     #[cfg(test)]
     FIXED_VIEW_HITS.with(|c| c.set(c.get() + 1));
-    record_as_cold(s, view::VIEW_BITS)
+    record_as_cold(s, view::VIEW_BITS | profile::keyed::view_code(t))
 }
 
 #[cfg(test)]

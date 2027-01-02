@@ -186,10 +186,12 @@ pub(super) fn never(b: &Builder<'_>, v: NodeId) -> bool {
     b.ty(v).disjoint(Ty::NUMBER)
 }
 
-/// True if `v` is a double in the graph that is not the double of an int32 (rule A6).
+/// True if `v` is a double in the graph that is not the double of an int32 (rule A6). The element of a
+/// Uint32Array is one only if the site saw it leave int32: a test of its sign gives the int32.
 fn is_double(b: &mut Builder<'_>, v: NodeId) -> bool {
     let form = b.form(v);
-    b.g.node(form).repr == Repr::Float64 && b.known_int32(form).is_none()
+    let node = b.g.node(form);
+    node.repr == Repr::Float64 && node.op != Op::Uint32ToFloat64 && b.known_int32(form).is_none()
 }
 
 /// ToInt32 of `v` by `mode`.

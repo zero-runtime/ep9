@@ -4,10 +4,6 @@
 
 # No optimized code yet. Every output of these programs is right: they run their baseline code. The optimizer refuses
 # each of their hot functions, nearly always because its gain is not worth it (cause 6 of ep9_opt).
-t2 u8 NO-NATIVE no function gets optimized code
-t2 objects NO-NATIVE no function gets optimized code
-t2 lie-cost-2 NO-NATIVE no function gets optimized code
-t2 lie-cost-3 NO-NATIVE no function gets optimized code
 t2 generators NO-NATIVE no function gets optimized code
 t2 classes NO-NATIVE no function gets optimized code
 t2 evals NO-NATIVE no function gets optimized code
@@ -15,51 +11,19 @@ t2 proxy NO-NATIVE no function gets optimized code
 t2 changes NO-NATIVE no function gets optimized code
 t2 shapes-ts NO-NATIVE no function gets optimized code
 t2 hono NO-NATIVE no function gets optimized code
-opt-facts u8 NO-NATIVE no function gets optimized code
-opt-facts nbody NO-NATIVE no function gets optimized code
-opt-facts strings NO-NATIVE no function gets optimized code
-opt-facts mapset NO-NATIVE no function gets optimized code
-opt-facts objects NO-NATIVE no function gets optimized code
-opt-facts bigint64 NO-NATIVE no function gets optimized code
-opt-facts lie-cost-1 NO-NATIVE no function gets optimized code
-opt-facts lie-cost-2 NO-NATIVE no function gets optimized code
-opt-facts lie-cost-3 NO-NATIVE no function gets optimized code
 opt-facts generators NO-NATIVE no function gets optimized code
 opt-facts evals NO-NATIVE no function gets optimized code
 opt-facts proxy NO-NATIVE no function gets optimized code
-opt-facts shapes-ts NO-NATIVE no function gets optimized code
-opt-link u8 NO-NATIVE no function gets optimized code
-opt-link strings NO-NATIVE no function gets optimized code
 opt-link mapset NO-NATIVE no function gets optimized code
 opt-link objects NO-NATIVE no function gets optimized code
-opt-link bigint64 NO-NATIVE no function gets optimized code
-opt-link lie-cost-0 NO-NATIVE no function gets optimized code
-opt-link lie-cost-1 NO-NATIVE no function gets optimized code
-opt-link lie-cost-2 NO-NATIVE no function gets optimized code
-opt-link lie-cost-3 NO-NATIVE no function gets optimized code
 opt-link generators NO-NATIVE no function gets optimized code
 opt-link classes NO-NATIVE no function gets optimized code
 opt-link evals NO-NATIVE no function gets optimized code
 opt-link proxy NO-NATIVE no function gets optimized code
-opt-link changes NO-NATIVE no function gets optimized code
-opt-link queue NO-NATIVE no function gets optimized code
-opt-link shapes-ts NO-NATIVE no function gets optimized code
 opt-link hono NO-NATIVE no function gets optimized code
-opt-both u8 NO-NATIVE no function gets optimized code
-opt-both nbody NO-NATIVE no function gets optimized code
-opt-both strings NO-NATIVE no function gets optimized code
-opt-both mapset NO-NATIVE no function gets optimized code
-opt-both objects NO-NATIVE no function gets optimized code
-opt-both bigint64 NO-NATIVE no function gets optimized code
-opt-both lie-cost-0 NO-NATIVE no function gets optimized code
-opt-both lie-cost-1 NO-NATIVE no function gets optimized code
-opt-both lie-cost-2 NO-NATIVE no function gets optimized code
-opt-both lie-cost-3 NO-NATIVE no function gets optimized code
 opt-both generators NO-NATIVE no function gets optimized code
 opt-both evals NO-NATIVE no function gets optimized code
 opt-both proxy NO-NATIVE no function gets optimized code
-opt-both shapes-ts NO-NATIVE no function gets optimized code
-opt-both hono NO-NATIVE no function gets optimized code
 
 # No function of this program is hot in a training run (8 calls, or 10,000 passes of a loop).
 baseline-facts classes NOT-PROVEN no function with code, and then ep9 prints no counter

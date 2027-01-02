@@ -185,13 +185,13 @@ impl<'a> Optimizer<'a> {
     /// the code of the loop. Else the index of the cause in [`Refused`].
     pub fn optimize(&self, index: usize, f: &Function) -> Result<Vec<One>, usize> {
         let source = self.source();
-        let compile = |links: &Links, header| {
+        let code = |links: &Links, header| {
             let inlinees = source.inlinees(links);
             let request = self.request(index, f, header, links, &inlinees);
             ep9_opt::compile(&request).map_err(|r| usize::from(r.cause()))
         };
         let mut links = source.links(index);
-        let mut whole = compile(&links, None)?;
+        let mut whole = code(&links, None)?;
         let mut headers: Vec<u32> = Instructions::new(&f.bytecode)
             .filter_map(Result::ok)
             .filter(|i| i.opcode == Opcode::JumpLoop)
@@ -201,7 +201,7 @@ impl<'a> Optimizer<'a> {
         headers.dedup();
         headers.truncate(MAX_LOOPS);
         let loops = |links: &Links| -> Vec<Product> {
-            let one = |&h: &u32| compile(links, Some(h)).ok();
+            let one = |&h: &u32| code(links, Some(h)).ok();
             headers.iter().filter_map(one).collect()
         };
         let mut in_loops = loops(&links);
@@ -213,7 +213,7 @@ impl<'a> Optimizer<'a> {
         used.dedup();
         if used.len() < links.count() {
             links = links.only(&used);
-            whole = compile(&links, None)?;
+            whole = code(&links, None)?;
             in_loops = loops(&links);
         }
         let mut out = vec![One::new(index, whole)?];

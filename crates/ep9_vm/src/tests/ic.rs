@@ -1929,13 +1929,10 @@ fn a_view_load_hits_each_number_type_with_the_spec_answer() {
         let v = fixed_view(t.rt(), 5, 8, 0, 2);
         t.take_value_half(0);
         assert_eq!(t.view_load(v, int(1)), (int(0), [1, 0]));
-        assert_eq!(
-            t.take_value_half(0),
-            keyed::INDEX | keyed::OBJECT,
-            "a hit records as cold"
-        );
+        let bits = keyed::INDEX | keyed::OBJECT | keyed::view_code(5);
+        assert_eq!(t.take_value_half(0), bits, "a hit records as cold");
         assert_eq!(t.view_load(v, int(7)), (UNDEFINED, [1, 0]));
-        assert_eq!(t.take_value_half(0), keyed::INDEX | keyed::OBJECT);
+        assert_eq!(t.take_value_half(0), bits | keyed::OUT_OF_BOUNDS);
         black_box(v);
         t.collect();
     });
@@ -2114,11 +2111,11 @@ fn a_view_store_converts_as_the_spec_says() {
 }
 
 /// The StoreKeyed key half with views (`keyed_ic.rs` module `view`): a view store hit
-/// records `INDEX | OBJECT` (the record of its cold store) and leaves the key half alone, so
+/// records `INDEX | OBJECT` and its element type (the record of its cold store) and leaves the key half alone, so
 /// the key half names only Array receivers: views of two types hit at a new site (undefined
 /// stays); an Array's first store is cold and names its shape; a view hit then leaves that
 /// shape, and the next Array store is a monomorphic hit with no record; an out-of-bounds view
-/// store is cold and records `INDEX | OBJECT`. A view site also hits with no vector (threshold
+/// store is cold and records `OUT_OF_BOUNDS` too. A view site also hits with no vector (threshold
 /// `u32::MAX`). Under `ics_only` the hits and key halves are the same and the value half stays
 /// 0.
 #[test]
@@ -2163,21 +2160,21 @@ fn the_store_key_half_with_views_keeps_the_cold_miss_rule() {
         out
     }
     each(|c| {
-        let io = keyed::INDEX | keyed::OBJECT;
-        let ia = keyed::INDEX | keyed::ARRAY;
+        let view = |ty: u8| keyed::INDEX | keyed::OBJECT | keyed::view_code(ty);
+        let (i8s, f64s, ia) = (view(0), view(11), keyed::INDEX | keyed::ARRAY);
         let full = run(c.clone(), crate::Feedback::FULL);
         assert_eq!(
             full,
             [
-                ([0, 1], io, "U"),
-                ([0, 1], io, "U"),
-                ([0, 1], io, "U"),
-                ([0, 1], io, "U"),
+                ([0, 1], i8s, "U"),
+                ([0, 1], i8s, "U"),
+                ([0, 1], f64s, "U"),
+                ([0, 1], f64s, "U"),
                 ([0, 0], ia, "SA"),
-                ([0, 1], io, "SA"),
-                ([0, 1], io, "SA"),
+                ([0, 1], f64s, "SA"),
+                ([0, 1], i8s, "SA"),
                 ([0, 0], 0, "SA"),
-                ([0, 0], io, "SA"),
+                ([0, 0], i8s | keyed::OUT_OF_BOUNDS, "SA"),
             ]
         );
         let ics = run(c, crate::Feedback::ICS_ONLY);
@@ -2209,7 +2206,7 @@ fn the_store_key_half_with_views_keeps_the_cold_miss_rule() {
 /// receiver (§10.4.5.5) and makes no key string: N stores add no atom (without GC stress: the
 /// table is weak; before, one atom per index past 9). Each store is the spec path's value; an
 /// out-of-bounds store throws nothing in strict code; the key half stays undefined (no view
-/// shape is cached) and each store records `INDEX | OBJECT`.
+/// shape is cached) and each store records `INDEX | OBJECT` and the type code of the view.
 #[test]
 fn a_cold_view_store_makes_no_key() {
     use crate::array_buffer as ab;
@@ -2267,11 +2264,13 @@ fn a_cold_view_store_makes_no_key() {
             assert_eq!(t.key_half(1), UNDEFINED, "type {ty}: no view shape cached");
             t.take_value_half(1);
             t.view_store(v, int(1), if ty == 7 { big } else { int(1) });
-            assert_eq!(
-                t.take_value_half(1),
-                keyed::INDEX | keyed::OBJECT,
-                "type {ty}"
-            );
+            // Shared bytes: no type that code could use.
+            let code = match ty {
+                9 => keyed::view_code(9),
+                _ => keyed::VIEW_MANY,
+            };
+            let bits = keyed::INDEX | keyed::OBJECT | code;
+            assert_eq!(t.take_value_half(1), bits, "type {ty}");
             black_box(v);
         }
         // A grow: the auto view takes the new indices (the bound is read at each store).

@@ -1325,7 +1325,7 @@ impl<'a> Walk<'_, 'a> {
         for &o in object.objs() {
             let v = match self.h.thing(o) {
                 Thing::Array(_) => self.h.place(o, k),
-                Thing::Typed(bits) => Val::of(bits | VARIES),
+                Thing::Typed(bits, _) => Val::of(bits | VARIES),
                 Thing::Entry(m) => self.h.pair(m, k),
                 Thing::Literal(_) | Thing::Inst(_) | Thing::Func(_) | Thing::Proto(_) => {
                     let v = self.h.element(o, name::ELEMENT);
@@ -1357,7 +1357,7 @@ impl<'a> Walk<'_, 'a> {
         let v = self.acc;
         for &o in object.objs() {
             match self.h.thing(o) {
-                Thing::Typed(_) => {}
+                Thing::Typed(..) => {}
                 _ => {
                     self.h.store_element(o, key.index(), v);
                     self.small(o, v);
@@ -1386,7 +1386,7 @@ impl<'a> Walk<'_, 'a> {
         for &o in v.objs() {
             let it = match self.h.thing(o) {
                 Thing::Map(_) => self.h.val(Thing::Iterator(o, Over::Entries)),
-                Thing::Array(_) | Thing::Typed(_) | Thing::Set(_) | Thing::Entry(_) => {
+                Thing::Array(_) | Thing::Typed(..) | Thing::Set(_) | Thing::Entry(_) => {
                     self.h.val(Thing::Iterator(o, Over::Values))
                 }
                 Thing::Iterator(..) | Thing::Generator(_) => Val::object(o),
@@ -1665,8 +1665,8 @@ impl<'a> Walk<'_, 'a> {
         if b.owner != Owner::Global {
             return Val::of(ANY);
         }
-        if let Some(bits) = Heap::typed(b.name) {
-            return self.h.val(Thing::Typed(bits));
+        if let Some(array) = Heap::typed(b.name) {
+            return self.h.val(array);
         }
         match b.name {
             "Array" => {
@@ -1753,7 +1753,7 @@ impl<'a> Walk<'_, 'a> {
         let mut out = Val::NONE;
         for &o in this.objs() {
             let v = match self.h.thing(o) {
-                Thing::Typed(bits) => Val::of(bits | VARIES),
+                Thing::Typed(bits, _) => Val::of(bits | VARIES),
                 Thing::Array(_) | Thing::Map(_) | Thing::Set(_) => self.h.element(o, name::ELEMENT),
                 Thing::Entry(m) => self.h.pair(m, 255),
                 _ => Val::of(ANY),
@@ -1800,7 +1800,7 @@ impl<'a> Walk<'_, 'a> {
                 }
                 .all();
                 for &o in this.objs() {
-                    if !matches!(self.h.thing(o), Thing::Typed(_)) {
+                    if !matches!(self.h.thing(o), Thing::Typed(..)) {
                         self.h.store_element(o, None, v);
                         self.h.items(o, |a| a.filled = true);
                         self.small(o, v);

@@ -93,6 +93,29 @@ fn a64() -> Vec<(&'static str, Vec<u8>)> {
         ("fmax d16, d23, d7", fmax(d(16), d(23), d(7))),
         ("clz w0, w1", clz_w(g(0), g(1))),
         ("clz w15, w16", clz_w(g(15), g(16))),
+        ("ldrb w0, [x1, w2, uxtw]", ldrb_uxtw(g(0), g(1), g(2))),
+        ("ldrsb w15, [x9, w3, uxtw]", ldrsb_uxtw(g(15), g(9), g(3))),
+        ("ldrh w0, [x1, w2, uxtw #1]", ldrh_uxtw(g(0), g(1), g(2))),
+        (
+            "ldrsh w15, [x9, w3, uxtw #1]",
+            ldrsh_uxtw(g(15), g(9), g(3)),
+        ),
+        ("ldr w0, [x1, w2, uxtw #2]", ldr_w_uxtw(g(0), g(1), g(2))),
+        (
+            "ldr s1, [x15, w14, uxtw #2]",
+            ldr_s_uxtw(d(1), g(15), g(14)),
+        ),
+        ("strb w0, [x1, w2, uxtw]", strb_uxtw(g(0), g(1), g(2))),
+        ("strh w15, [x9, w3, uxtw #1]", strh_uxtw(g(15), g(9), g(3))),
+        ("str w0, [x1, w2, uxtw #2]", str_w_uxtw(g(0), g(1), g(2))),
+        (
+            "str s31, [x15, w14, uxtw #2]",
+            str_s_uxtw(d(31), g(15), g(14)),
+        ),
+        ("fcvtns w0, d1", fcvtns_w(g(0), d(1))),
+        ("fcvtns w15, d23", fcvtns_w(g(15), d(23))),
+        ("ucvtf d0, w1", ucvtf_dw(d(0), g(1))),
+        ("ucvtf d23, w15", ucvtf_dw(d(23), g(15))),
     ];
     cases
         .into_iter()
@@ -102,7 +125,7 @@ fn a64() -> Vec<(&'static str, Vec<u8>)> {
 
 fn x64() -> Vec<(&'static str, Vec<u8>)> {
     use ep9_masm::enc::x64::Cond;
-    use ep9_opt::mach::enc_x64::Place::{Base, Index};
+    use ep9_opt::mach::enc_x64::Place::{Base, Index, Scaled};
     use ep9_opt::mach::enc_x64::*;
     let cases = [
         (
@@ -286,6 +309,64 @@ fn x64() -> Vec<(&'static str, Vec<u8>)> {
         ("cvtss2sd xmm2, xmm15", cvtss2sd(d(2), d(15))),
         ("bsr r11, r11", bsr_r64(g(11), g(11))),
         ("bsr rax, rcx", bsr_r64(g(0), g(1))),
+        (
+            "movzx eax, byte ptr [rcx + r11]",
+            movzx_load8(g(0), Scaled(g(1), g(11), 0)),
+        ),
+        (
+            "movsx r9d, byte ptr [rbp + r11]",
+            movsx_load8(g(9), Scaled(g(5), g(11), 0)),
+        ),
+        (
+            "movzx esi, word ptr [r8 + 2*r11]",
+            movzx_load16(g(6), Scaled(g(8), g(11), 1)),
+        ),
+        (
+            "movsx r10d, word ptr [r13 + 2*rcx]",
+            movsx_load16(g(10), Scaled(g(13), g(1), 1)),
+        ),
+        (
+            "mov edx, dword ptr [rsi + 4*r11]",
+            mov_load32(g(2), Scaled(g(6), g(11), 2)),
+        ),
+        (
+            "mov byte ptr [rax + r11], cl",
+            mov_store8(Scaled(g(0), g(11), 0), g(1)),
+        ),
+        (
+            "mov byte ptr [rax + rcx], sil",
+            mov_store8(Scaled(g(0), g(1), 0), g(6)),
+        ),
+        (
+            "mov byte ptr [r9 + r11], r10b",
+            mov_store8(Scaled(g(9), g(11), 0), g(10)),
+        ),
+        (
+            "mov word ptr [rax + 2*r11], di",
+            mov_store16(Scaled(g(0), g(11), 1), g(7)),
+        ),
+        (
+            "mov word ptr [r9 + 2*r11], r8w",
+            mov_store16(Scaled(g(9), g(11), 1), g(8)),
+        ),
+        (
+            "mov dword ptr [rdi + 4*r11], r8d",
+            mov_store32(Scaled(g(7), g(11), 2), g(8)),
+        ),
+        (
+            "movss xmm0, dword ptr [rax + 4*r11]",
+            movss_load(d(0), Scaled(g(0), g(11), 2)),
+        ),
+        (
+            "movss dword ptr [r9 + 4*r11], xmm15",
+            movss_store(Scaled(g(9), g(11), 2), d(15)),
+        ),
+        (
+            "movsd xmm3, qword ptr [rdx + 8*r11]",
+            movsd_load(d(3), Scaled(g(2), g(11), 3)),
+        ),
+        ("cvtsd2si eax, xmm15", cvtsd2si_r32(g(0), d(15))),
+        ("cvtsd2si r9d, xmm1", cvtsd2si_r32(g(9), d(1))),
     ];
     cases
         .into_iter()

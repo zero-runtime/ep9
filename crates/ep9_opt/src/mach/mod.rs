@@ -25,7 +25,7 @@ pub mod x64;
 
 use ep9_masm::{Arch, Assembler, CodeDesc, EmitError, Label};
 
-use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr};
+use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr, ViewType};
 use crate::product::UnwindRow;
 
 /// A general register, by its number in the instruction set. The number is also its word in the dump
@@ -82,6 +82,8 @@ pub struct Machine {
     /// The double registers that a value may be in. All are caller-saved. The place in this list is
     /// the word of the double dump.
     pub fp: &'static [Fp],
+    /// A compare of a register with a word of the memory takes a general register ([`Mach::br_index_at`]).
+    pub loads_bound: bool,
     /// The accumulator at the seams and the result of a table call.
     pub acc: Gp,
     /// The two registers that T1 has for the bytecode address and the frame of a leave (its `T0` and
@@ -184,6 +186,15 @@ impl From<MachError> for crate::Refusal {
 /// The result of a method.
 pub type MachResult<T = ()> = Result<T, MachError>;
 
+/// An int32 in a register, as the index of an element. It is not negative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Index {
+    /// The register.
+    pub reg: Gp,
+    /// The high half of the register is 0 (`lower/clean.rs`): x86-64 takes it as it is.
+    pub clean: bool,
+}
+
 /// A memory place. All offsets are in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
@@ -194,7 +205,7 @@ pub enum Place {
         /// The address.
         base: Gp,
         /// The int32 index.
-        index: Gp,
+        index: Index,
         /// The offset.
         disp: i32,
     },
@@ -300,11 +311,12 @@ pub struct Room {
 /// | memory | `load64` `store64` `load32` `load8` `load_unit` `fload` `fstore` `store_imm` `store32_imm` `store32` `copy` `load_ic` `untag_native` `load_data` `heap_const` |
 /// | int32 | `int32` `clz32` |
 /// | double | `float64` `fneg` `float_fn` `int32_to_f64` `truncate_f64` `f64_to_int32` |
+/// | typed arrays | `uint32_to_f64` `clamp_to_uint8` `view_load` `view_store` `view_store_nan` |
 /// | checks | `check_int32` `check_number` `check_bool` `check_cell` `truncate_number` |
 /// | compare | `br_int32` `set_int32` `br_f64` `br_nan` `set_f64` `br_eq64` `set_eq64` `br_bool` `not_bool` `set_truthy_f64` `br_is_int32` `br_index` `br_byte` `br_byte_above` `br_not_in_mask` `br_none32` `br_number` |
 /// | box | `box_int32` `box_f64` `box_bool` `store_boxed` `load_unboxed` |
 /// | address | `add_imm` `shape` `field32` |
-/// | table | `call_rt` `budget_dec` `barrier` |
+/// | table | `call_rt` `budget_dec` `count_down` `barrier` |
 /// | seams | `enter_record` `leave_record` `enter_record_t` `leave_t` `native_stack_check` `pad` `pad_jc` `marker` `direct_entry_off` `fill` `to_site` `spill_alloc` `spill_free` |
 /// | exits | `exit_stub` `dump` `deopt_call` |
 pub trait Mach {
@@ -407,6 +419,19 @@ pub trait Mach {
     /// `dst = a op b` with the meaning of [`Int32Op::eval`]: to `leave` where that gives `None`.
     /// `leave` is `None` if and only if the op is proven. x86-64: the registers of [`Needs`].
     fn int32(&mut self, op: Int32Op, dst: Gp, a: Gp, b: Src, leave: Option<Label>) -> MachResult;
+    /// `dst` = the low half of the product `a b`. To `wide` if it is no int32, and to the first label of `zero`
+    /// if it is 0. The second label is the way back from there: [`Mach::br_negative`] on `a` and `b` can run in
+    /// between, and no other code.
+    fn mul_zero(
+        &mut self,
+        dst: Gp,
+        a: Gp,
+        b: Gp,
+        wide: Option<Label>,
+        zero: (Label, Label),
+    ) -> MachResult;
+    /// To `to` if one of the int32 `a` and `b` is negative, for the cold part of [`Mach::mul_zero`].
+    fn br_negative(&mut self, a: Gp, b: Gp, to: Label) -> MachResult;
     /// `dst` = the zeros above the highest bit of the int32 `a` that is set; 32 for 0.
     fn clz32(&mut self, dst: Gp, a: Gp) -> MachResult;
 
@@ -425,6 +450,22 @@ pub trait Mach {
     fn truncate_f64(&mut self, dst: Gp, src: Fp, leave: Label) -> MachResult;
     /// `dst` = the int32 that is `src`. To `leave` for a fraction, for -0, for a NaN and out of the range.
     fn f64_to_int32(&mut self, dst: Gp, src: Fp, leave: Label) -> MachResult;
+
+    // ---- typed arrays ----
+
+    /// `dst` = the double of the uint32 in the low half of `src`.
+    fn uint32_to_f64(&mut self, dst: Fp, src: Gp) -> MachResult;
+    /// `dst` = [`clamp_to_uint8`](crate::ir::clamp_to_uint8) of `src`.
+    fn clamp_to_uint8(&mut self, dst: Gp, src: Fp) -> MachResult;
+    /// A test: a trap if the high half of a clean index is not 0. Nothing for a CPU that does not care.
+    fn prove_clean(&mut self, index: Index) -> MachResult;
+    /// `to` = element `index` of type `ty` at the address `data`, in the form [`ViewType::repr`]: `to` is a
+    /// register of that form. The index is an int32 that is not negative (rule M4).
+    fn view_load(&mut self, ty: ViewType, to: Bits, data: Gp, index: Index) -> MachResult;
+    /// That element = `from`: the low bits of an int32, or a double that is no NaN.
+    fn view_store(&mut self, ty: ViewType, from: Bits, data: Gp, index: Index) -> MachResult;
+    /// That element = the one NaN of [`ViewType::bits_of`].
+    fn view_store_nan(&mut self, ty: ViewType, data: Gp, index: Index) -> MachResult;
 
     // ---- checks ----
 
@@ -468,6 +509,11 @@ pub trait Mach {
     /// To `out` if the int32 `index` is negative or not below the 32 bits of `limit`: one unsigned
     /// compare.
     fn br_index(&mut self, index: Gp, limit: Gp, out: Label) -> MachResult;
+    /// The same with the limit at `limit`. It may change `temp`.
+    fn br_index_at(&mut self, index: Gp, limit: Place, temp: Gp, out: Label) -> MachResult {
+        self.load32(temp, limit)?;
+        self.br_index(index, temp, out)
+    }
     /// To `to` if (the byte at `p` is `v`) is `when`.
     fn br_byte(&mut self, p: Place, v: u8, when: bool, to: Label) -> MachResult;
     /// To `to` if (the byte at `p` is above `v`, both unsigned) is `when`.
@@ -520,6 +566,8 @@ pub trait Mach {
     fn call_rt(&mut self, entry: u32, off: u32, arg: RtArg) -> MachResult<u32>;
     /// Takes 1 from the budget at `budget` in the isolate; to `poll` when it is 0 or less.
     fn budget_dec(&mut self, budget: u32, poll: Label) -> MachResult;
+    /// `dst = src - 1` in 64 bits; to `poll` when it is 0 or less.
+    fn count_down(&mut self, dst: Gp, src: Gp, poll: Label) -> MachResult;
     /// To `slow` if a store into the cell `host` needs the barrier: its state byte (at `state`) is not
     /// above the threshold byte of the heap (the word at `heap` in the isolate, then `threshold`).
     fn barrier(

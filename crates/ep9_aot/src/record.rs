@@ -13,10 +13,10 @@ use ep9_facts::{
     Access, BinaryHint, BindingSet, CallFacts, CheckedShapes, CompareHint, ElementsKind,
     ElementsKindSet, FactHeader, FactSnapshot, FactSource, FieldPlace, FunctionRef, GlobalFacts,
     IcState, KeySet, KeyedFacts, KeyedHint, LiteralFacts, MAX_CASES, PropertyCase, PropertyFacts,
-    RecordFlags, RecordMeta, SlotFacts, TargetFacts, TypeSet, UnitHash,
+    RecordFlags, RecordMeta, SlotFacts, TargetFacts, TypeSet, UnitHash, ViewSet,
 };
 
-use crate::builtins::{NEXT_ARRAY, NEXT_GENERATOR, NEXT_MAP, NEXT_SET, NEXT_STRING};
+use crate::builtins::{NEXT_ARRAY, NEXT_GENERATOR, NEXT_MAP, NEXT_SET, NEXT_STRING, VIEW_LENGTH};
 use crate::heap::{Found, Heap, Site, Thing};
 use crate::layout::{Layouts, array_kind, fixed_place};
 use crate::program::{Fun, Name, Program, name};
@@ -194,11 +194,25 @@ impl Recorder {
         n: Name,
         v: Val,
     ) {
+        // Each type of a typed array has a shape of its own, and no description says which.
+        let mut arrays = object
+            .objs()
+            .iter()
+            .filter(|&&o| matches!(h.thing(o), Thing::Typed(..)));
+        if arrays.nth(1).is_some() {
+            return;
+        }
         let cases = self.cases(object, |layouts, o| {
             let count = layouts.count(h, p, o, n);
             let receiver = layouts.shape(h, p, o, count)?;
             let access = if matches!(h.thing(o), Thing::Array(_)) {
                 (n == name::LENGTH).then_some(Access::ArrayLength)?
+            } else if matches!(h.thing(o), Thing::Typed(..)) {
+                // The getter of `%TypedArray%.prototype`, two steps up.
+                (n == name::LENGTH).then_some(Access::Getter {
+                    depth: 2,
+                    getter: FunctionRef::Builtin(VIEW_LENGTH),
+                })?
             } else if let Some(field) = fixed_place(h, p, o, n) {
                 Access::OwnField { field }
             } else {
@@ -285,8 +299,10 @@ impl Recorder {
     ///  int32 values, then other numbers  int32 and double: the array changes when the first one comes
     ///  only `a[i] = v`, from `[]`        a store is past the end: the site is generic
     ///  only `a[i] = v`, `new Array(n)`   a store finds a hole: the site is generic
+    ///  (both)                            an array with no value yet is one of int32 values, so that kind too
     ///
-    ///  a typed array                     the hint `object`, beside `array` for a load: the site is generic
+    ///  a typed array                     the hint `object`, beside `array` for a load, and the type of its
+    ///                                    elements; beside another receiver the site is generic
     /// ```
     fn keyed(h: &Heap, object: Val, key: Val, v: Val, store: bool) -> Option<KeyedFacts> {
         let object = object.used();
@@ -298,6 +314,7 @@ impl Recorder {
             return None;
         }
         let mut kinds = ElementsKindSet::EMPTY;
+        let mut views = ViewSet::EMPTY;
         // T0 starts a load as one from an array, so the bit stays beside those of other objects.
         let mut hint = if store {
             KeyedHint::EMPTY
@@ -310,10 +327,13 @@ impl Recorder {
                     hint |= KeyedHint::ARRAY;
                     let (kind, items) = (array_kind(h, o), h.items_of(o));
                     kinds |= ElementsKindSet::of(kind);
-                    if items.ints {
+                    let empty = store && !items.filled;
+                    if items.ints || empty {
                         kinds |= ElementsKindSet::of(match kind {
                             ElementsKind::PackedDouble => ElementsKind::PackedInt32,
                             ElementsKind::HoleyDouble => ElementsKind::HoleyInt32,
+                            ElementsKind::PackedElements if empty => ElementsKind::PackedInt32,
+                            ElementsKind::HoleyElements if empty => ElementsKind::HoleyInt32,
                             k => k,
                         });
                     }
@@ -325,7 +345,14 @@ impl Recorder {
                         };
                     }
                 }
-                Thing::Typed(_) => hint |= KeyedHint::OBJECT,
+                Thing::Typed(_, ty) => {
+                    hint |= KeyedHint::OBJECT;
+                    // A run keeps one type.
+                    views = match views.is_empty() || views == ty {
+                        true => ty,
+                        false => ViewSet::MANY,
+                    };
+                }
                 _ => return None,
             }
         }
@@ -338,6 +365,7 @@ impl Recorder {
             keys: KeySet::INDEX,
             hint,
             kinds,
+            views,
         })
     }
 

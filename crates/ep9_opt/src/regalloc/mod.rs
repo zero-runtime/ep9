@@ -29,21 +29,24 @@
 //! | K3 | A constant has no interval: [`Loc::Const`], and a move makes it again. A frame state may name it |
 //! | K4 | After a hot safepoint no register holds a value but the result. A value that lives on is in a home or in a native slot before it |
 //! | K5 | A cold safepoint does not split an interval. `saves` lists the live registers for its cold block |
-//! | K6 | The values of the frame state of a guard are in their places when the exit stub runs, so at the whole node: the result and the temps of a guard take no register of `state` |
+//! | K6 | The values of the frame state of a guard are in their places when the exit stub runs, so at the whole node: the result and the temps of a guard take no register of `state`. The result of a check that gives its input as it is may take the register of the input: the move comes after the last exit ([`Op::in_place`]) |
 //! | K7 | Moves in one list are parallel: each `from` is read before any `to` is written. `lower` orders them and breaks a cycle (`lower::moves`) |
 //! | K8 | Only registers of [`Machine`]: all are caller-saved, so no seam saves one |
 //! | K9 | Same graph, same allocation: no hash order |
 //! | K10 | [`Loc::Const`] is a place of an input only where the code can take a number in the instruction: [`takes_const`] |
 //! | K11 | Over a call of [`Graph::sites`] no native slot lives. A value that has a slot and lives on gets it again from its home, just below the call: each value that lives on is in the state of the call, so it has a home there |
+//! | K12 | [`Loc::Const`] is also the place of an input that the code does not read ([`Graph::unread`]) |
 
 pub mod intervals;
 mod scan;
 pub mod verify;
 
 use ep9_bytecode::Register;
+use ep9_facts::{ElementsKind, ElementsKindSet};
 
-use crate::ir::{Graph, NodeId, Op};
-use crate::mach::{Fp, Gp, Machine};
+use crate::ir::elem::has_holes;
+use crate::ir::{Graph, NodeId, Op, Repr, Stores};
+use crate::mach::{Fp, Gp, Machine, Needs};
 use crate::pass::Passed;
 use crate::request::Refusal;
 
@@ -87,9 +90,9 @@ pub struct NodeAlloc {
     /// readers find in its home, and for a result that nothing reads. A guard with a result always has
     /// one: its code writes it. A phi may start in a native slot.
     pub out: Option<Loc>,
-    /// The general registers of [`Needs`](crate::mach::Needs).
+    /// The general registers of [`Needs`].
     pub gp_temps: Vec<Gp>,
-    /// The double registers of [`Needs`](crate::mach::Needs).
+    /// The double registers of [`Needs`].
     pub fp_temps: Vec<Fp>,
     /// Rule K5: for the cold block of a cold safepoint, each live register with a native slot.
     pub saves: Vec<Move>,
@@ -117,7 +120,7 @@ pub const MAX_SPILLS: u32 = 256;
 pub const fn takes_const(op: &Op, i: usize) -> bool {
     match op {
         Op::Int32(_) | Op::CompareInt32(_) | Op::RefEqual => i == 1,
-        Op::StoreElement { .. } => i == 2,
+        Op::StoreElement { .. } | Op::GrowElement { .. } => i == 2,
         Op::StoreField { .. }
         | Op::InitField { .. }
         | Op::StoreCases { .. }
@@ -125,6 +128,37 @@ pub const fn takes_const(op: &Op, i: usize) -> bool {
         | Op::AddField { .. } => i == 1,
         _ => false,
     }
+}
+
+/// What the node `n` needs: less than its op, if an [`Op::Elements`] says the kinds of its array.
+pub fn needs(machine: &Machine, g: &Graph, n: NodeId) -> Needs {
+    let node = g.node(n);
+    let mut needs = (machine.needs)(&node.op);
+    let Some(kinds) = g.known_elements(n) else {
+        return needs;
+    };
+    let form = Stores::of(kinds);
+    let bound = machine.loads_bound && g.tests_index(n);
+    let doubles = form == Some(Stores::Doubles);
+    let (gp, fp) = match node.op {
+        Op::LoadElement { .. } => {
+            let number = node.repr == Repr::Float64;
+            let value = match node.repr {
+                _ if doubles => has_holes(kinds),
+                Repr::Int32 => kinds != ElementsKindSet::of(ElementsKind::PackedInt32),
+                repr => repr == Repr::Float64,
+            };
+            let both = form == Some(Stores::Both);
+            (bound || value || both, !number && (doubles || both))
+        }
+        _ => {
+            let value = node.ins.get(2).copied();
+            let number = value.is_some_and(|v| g.node(v).repr == Repr::Float64);
+            (bound || !doubles || has_holes(kinds), doubles && !number)
+        }
+    };
+    (needs.gp_temps, needs.fp_temps) = (gp.into(), fp.into());
+    needs
 }
 
 /// The allocation of `g` for `machine`.

@@ -1,7 +1,8 @@
 //! The exits of the guards and of the added fields: one call instruction for each, and one shared exit.
 //!
 //! ```text
-//!  exit_17:      call shared                     the return address says which guard
+//!  exit_17:      [Cx.budget = its register]      only in a loop of `pass/poll.rs`
+//!                call shared                     the return address says which guard
 //!  shared:       push 32 general words           dump[n] = general register n, dump[31] = text start
 //!                push 16 double words            word i = Machine::fp[i]
 //!                acc = rt.deopt_code(cx, fp, pc of the stub, dump, native fp)
@@ -17,9 +18,9 @@
 use ep9_masm::Label;
 
 use crate::ir::{Graph, NodeId};
-use crate::mach::{Mach, Machine};
+use crate::mach::{Mach, Machine, Place};
 use crate::pass::Passed;
-use crate::regalloc::Allocation;
+use crate::regalloc::{Allocation, Loc};
 use crate::request::{CompileRequest, Refusal};
 
 use super::deopt_meta::{ExitRecord, lost_record, record};
@@ -63,6 +64,15 @@ pub fn emit<M: Mach>(
     let shared = m.new_label();
     for s in sites {
         m.bind(s.label)?;
+        // Rule B3 of `pass/poll.rs`.
+        if g.frame_of(s.guard).is_some_and(|f| f.budget.is_some()) {
+            let to = Place::Cx(req.layout.cx.budget);
+            match alloc.nodes[s.guard.index()].state.last() {
+                Some(&Loc::Gp(r)) => m.store64(r, to)?,
+                Some(&Loc::Spill(k)) => m.copy(to, Place::Spill(k))?,
+                _ => return Err(Refusal::Emit),
+            }
+        }
         let pc = m.exit_stub(shared)?;
         records.push(record(g, passed, alloc, machine, req.layout, s.guard, pc)?);
     }

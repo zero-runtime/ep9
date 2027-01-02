@@ -82,3 +82,19 @@ cvtsd2ss xmm15, xmm2
 cvtss2sd xmm2, xmm15
 bsr r11, r11
 bsr rax, rcx
+movzx eax, byte ptr [rcx + r11]
+movsx r9d, byte ptr [rbp + r11]
+movzx esi, word ptr [r8 + 2*r11]
+movsx r10d, word ptr [r13 + 2*rcx]
+mov edx, dword ptr [rsi + 4*r11]
+mov byte ptr [rax + r11], cl
+mov byte ptr [rax + rcx], sil
+mov byte ptr [r9 + r11], r10b
+mov word ptr [rax + 2*r11], di
+mov word ptr [r9 + 2*r11], r8w
+mov dword ptr [rdi + 4*r11], r8d
+movss xmm0, dword ptr [rax + 4*r11]
+movss dword ptr [r9 + 4*r11], xmm15
+movsd xmm3, qword ptr [rdx + 8*r11]
+cvtsd2si eax, xmm15
+cvtsd2si r9d, xmm1

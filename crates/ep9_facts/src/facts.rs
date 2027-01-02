@@ -27,7 +27,7 @@ use ep9_bytecode::{FeedbackSlotKind, UnitString};
 use crate::FactError;
 use crate::bits::{
     BinaryHint, BindingSet, ClosureCount, CompareHint, ElementsKind, ElementsKindSet, FieldHint,
-    ForInHint, IcState, KeySet, KeyedHint, ObjectKind, PropAttrs, ShapeFlags, TypeSet,
+    ForInHint, IcState, KeySet, KeyedHint, ObjectKind, PropAttrs, ShapeFlags, TypeSet, ViewSet,
     WellKnownSymbol,
 };
 
@@ -338,6 +338,9 @@ pub struct KeyedFacts {
     /// FACT_SCHEMA 2 (M6-PLAN-D4): the elements kinds of the receivers of an index key (the
     /// VM's IC_LAYOUT 4 kinds set, bits 10-25). An open set.
     pub kinds: ElementsKindSet,
+    /// FACT_SCHEMA 3: the element types of the typed arrays that an index key met (the VM's keyed
+    /// bits 27-31).
+    pub views: ViewSet,
 }
 
 /// Call targets or `instanceof` constructors seen at a site.

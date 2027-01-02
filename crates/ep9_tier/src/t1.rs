@@ -171,7 +171,7 @@ pub(crate) fn on_hot_sampled(
         TierState::Idle => {
             let asked = hot && hot_again(f) && f.has_vector();
             let pays = asked && (chosen(f) || pays(cx, f, reason, control));
-            for_t2 = asked && !pays && t2 && pays_in_t2(cx, f, reason);
+            for_t2 = t2 && asked && !pays && pays_in_t2(cx, f, reason, control);
             pays || for_t2
         }
         TierState::Waiting => hot,

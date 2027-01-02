@@ -86,6 +86,9 @@ pub fn weigh(g: &Graph, a: &Analysis) -> Weights {
                 | Op::BoxFloat64
                 | Op::BoxBool
                 | Op::Poll { .. }
+                | Op::BudgetLoad
+                | Op::BudgetPoll { .. }
+                | Op::BudgetStore
                 | Op::Jump
                 | Op::Branch
                 | Op::Return

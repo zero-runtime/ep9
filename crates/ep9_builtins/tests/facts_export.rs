@@ -963,12 +963,12 @@ fn dead_key_cleared(iso: &mut Isolate, hash: &[u8; 32]) -> bool {
 }
 
 /// The H16 "Declared, no writer" items, each with the words that the H16 paragraph names it
-/// by. No code writes them, so a corpus record never holds one (`ep9_vm`
+/// by. (`Access::getter` left the list with FACT_SCHEMA 3: a getter of a builtin table has a
+/// record.) No code writes them, so a corpus record never holds one (`ep9_vm`
 /// `tests::facts_export::the_fields_declared_with_no_writer_have_none` scans the code).
-const NO_WRITER_ITEMS: [(&str, &str); 15] = [
+const NO_WRITER_ITEMS: [(&str, &str); 14] = [
     ("RecordFlags::ran", "`RecordFlags::RAN`"),
     ("RecordFlags::exited", "`RecordFlags::EXITED`"),
-    ("Access::getter", "the Access tags getter and setter"),
     ("Access::setter", "the Access tags getter and setter"),
     ("Access::element", "`Access::Element`"),
     ("PropertyFacts.values", "`PropertyFacts.values`"),

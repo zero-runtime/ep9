@@ -440,4 +440,57 @@ pub const RANGES: &[Row] = &[
         LISTS,
         [3, 0],
     ),
+    // Only bit operations read the sums and the products. The states of the checks below name them, so these
+    // checks go back to an earlier state.
+    (
+        "function f(x, n) { return x + n + 7 & 255; }",
+        TWO,
+        ANY2,
+        [2, 0],
+    ),
+    (
+        "function f(x, n) { var m = x - n; return (m >> 3) + (m & 7) | 0; }",
+        TWO,
+        ANY2,
+        [2, 0],
+    ),
+    (
+        "function f(x, n) { return (x & 0xffff) * (n & 0xffff) + x ^ n; }",
+        TWO,
+        ANY2,
+        [2, 0],
+    ),
+    // 2^62 is no exact double.
+    (
+        "function f(x, n) { return x * n + 1 & 255; }",
+        TWO,
+        ANY2,
+        [0, 0],
+    ),
+    (
+        "function f(p, n) { var m = n * 3 + 1, s = p[1]; return (m & 15) + s; }",
+        LIST,
+        LISTS,
+        [2, 0],
+    ),
+    // A double reads the sum, or it is the result.
+    (
+        "function f(x, n) { var m = x + n; return (m & 15) + m * 0.5; }",
+        TWO,
+        ANY2,
+        [0, 0],
+    ),
+    // The step of a store keeps the frame: no state above it does the store again.
+    (
+        "function f(p, n) { var m = n + 1; p[0] = n; var s = p[1]; return (m & 15) + s; }",
+        LIST,
+        LISTS,
+        [0, 0],
+    ),
+    (
+        "function f(p, n) { var c = 0; for (var i = 0; i < p.length; i++) { var l = p[i] & 255, h = p[i] >> 8, m = n * l + h * 3; l = (m & 15) + p[i] + c; c = (l >> 4) + (m >> 4); p[i] = l & 15; } return c; }",
+        LIST,
+        LISTS,
+        [7, 2],
+    ),
 ];

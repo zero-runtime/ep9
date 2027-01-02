@@ -256,12 +256,60 @@ pub(crate) fn pays(
     ) else {
         return false;
     };
+    pays_as(
+        cx,
+        f,
+        (reason, ask),
+        control,
+        [&Weights::CALL, &Weights::PASS],
+    )
+}
+
+/// The samples of a function in T0 from which on T2 takes it, whatever [`pays`] says ([`pays_in_t2`]).
+const LONG: u32 = 16;
+
+/// The same for a function whose T1 text does not pay by itself and that T2 takes after it (rule P7 of
+/// `crate::t2`). Two kinds of functions:
+///
+/// - One with elements of typed arrays: they count as inline.
+/// - One that is in T0 at so many samples that the entries of its text do not count. Its callers are hot too:
+///   from T2 code the call of a function in T0 costs more than the function, and the call of one in T2 code
+///   costs almost nothing.
+pub(crate) fn pays_in_t2(
+    cx: &TierCx<'_>,
+    f: FunctionRef<'_>,
+    reason: HotReason,
+    control: Control,
+) -> bool {
+    if f.bytecode().len() > SIZE_MAX {
+        return false;
+    }
+    let word = f.tier();
+    let Some(ask) = asks(word.hotness(), word.direct(), reason, cx.records_came()) else {
+        return false;
+    };
+    if word.hotness() >= LONG && f.function_id() != 0 {
+        return true;
+    }
+    let view = |insn: Instruction<'_>| f.view_site(&insn);
+    let weights = [&Weights::CALL_T2, &Weights::PASS_T2];
+    f.instructions().any(view) && pays_as(cx, f, (reason, ask), control, weights)
+}
+
+/// The answer with the weights of a whole function and of 1 pass of a loop.
+fn pays_as(
+    cx: &TierCx<'_>,
+    f: FunctionRef<'_>,
+    (reason, ask): (HotReason, Ask),
+    control: Control,
+    [call, pass]: [&Weights; 2],
+) -> bool {
     let few_calls = f.calls() < IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD;
     // The frame that polls goes on in the code if it is in a loop (form T: `crate::t1`, `enter_loop`).
     let here = control == Control::Threaded && cx.runs(f);
     if here
         && few_calls
-        && let Some(pass) = Pass::at(f, cx.offset())
+        && let Some(pass) = Pass::at(f, cx.offset(), pass)
     {
         return ep9_vm::tier::STRESS || pass.pays(f);
     }
@@ -281,31 +329,16 @@ pub(crate) fn pays(
         Control::Threaded => DISPATCH,
         Control::Nested => DISPATCH_N,
     };
-    let pays =
-        ep9_vm::tier::STRESS || gain_from(f, control, bound).is_some_and(|gain| gain >= bound);
+    let pays = ep9_vm::tier::STRESS
+        || gain_from(f, control, bound, call).is_some_and(|gain| gain >= bound);
     // A long loop in each call pays for the entries with less. (The bound of a generator is small already.)
     let pays = pays
         || here
             && !generator
             && reason == HotReason::LoopPoll
-            && Pass::at(f, cx.offset()).is_some_and(|p| p.pays(f) && p.pays_the_entries(f));
+            && Pass::at(f, cx.offset(), pass).is_some_and(|p| p.pays(f) && p.pays_the_entries(f));
     // The other questions come right after a period with records.
     pays && !(ask == Ask::Direct && cx.waits_for_records(f))
-}
-
-/// The samples of a function in T0 from which on T2 takes it, whatever [`pays`] says ([`pays_in_t2`]).
-const LONG: u32 = 16;
-
-/// The same for a function whose T1 text does not pay by itself and that T2 takes after it (rule P7 of
-/// `crate::t2`): one that is in T0 at so many samples that the entries of its text do not count. Its callers
-/// are hot too: from T2 code the call of a function in T0 costs more than the function, and the call of one
-/// in T2 code costs almost nothing.
-pub(crate) fn pays_in_t2(cx: &TierCx<'_>, f: FunctionRef<'_>, reason: HotReason) -> bool {
-    let word = f.tier();
-    f.bytecode().len() <= SIZE_MAX
-        && f.function_id() != 0
-        && word.hotness() >= LONG
-        && asks(word.hotness(), word.direct(), reason, cx.records_came()).is_some()
 }
 
 /// What 1 pass of a loop gains, from its header to its back edge.
@@ -322,9 +355,9 @@ struct Pass {
 impl Pass {
     /// The outermost loop of `f` around the instruction at bytecode offset `at`, in form T; `None`: no loop
     /// is there. What is not in that loop counts nothing: a frame that comes in at a header runs it once.
-    fn at(f: FunctionRef<'_>, at: u32) -> Option<Pass> {
+    fn at(f: FunctionRef<'_>, at: u32, weights: &Weights) -> Option<Pass> {
         let code = Code::of(f);
-        let mut blocks = blocks(f, Control::Threaded, &code, &Weights::PASS);
+        let mut blocks = blocks(f, Control::Threaded, &code, weights);
         let end = |i: usize| blocks.get(i + 1).map_or(u32::MAX, |b| b.at);
         let loops = blocks.iter().enumerate().flat_map(|(i, b)| {
             let heads = b.to.iter().filter(|&to| to <= b.at);
@@ -431,7 +464,7 @@ fn asks(hotness: u32, direct: u32, reason: HotReason, again: bool) -> Option<Ask
 /// The whole gain of one run of `f` in the form `control`.
 #[cfg(test)]
 fn gain(f: FunctionRef<'_>, control: Control) -> i64 {
-    gain_from(f, control, i64::MIN).unwrap_or(i64::MIN)
+    gain_from(f, control, i64::MIN, &Weights::CALL).unwrap_or(i64::MIN)
 }
 
 /// The gain of one run of `f` in the form `control` (the module docs), or `None` as soon as it cannot
@@ -442,12 +475,12 @@ fn gain(f: FunctionRef<'_>, control: Control) -> i64 {
 /// 2. and the feedback     each block with a gain, as if the others never ran        < bound -> None
 /// 3. and the flow         the blocks that ran (`never_run`)
 /// ```
-fn gain_from(f: FunctionRef<'_>, control: Control, bound: i64) -> Option<i64> {
+fn gain_from(f: FunctionRef<'_>, control: Control, bound: i64, weights: &Weights) -> Option<i64> {
     let code = Code::of(f);
     if code.most() < bound {
         return None;
     }
-    let mut blocks = blocks(f, control, &code, &Weights::CALL);
+    let mut blocks = blocks(f, control, &code, weights);
     let gains = blocks.iter().map(|b| b.gain().max(0));
     if gains.fold(0, i64::saturating_add) < bound {
         return None;
@@ -633,6 +666,8 @@ struct Weights {
     steps: [i64; 3],
     /// A keyed load that no inline path and no routine takes: a typed array, an object with index keys.
     keyed: i64,
+    /// The gain of an element or the `length` of a typed array in the code of T2 ([`pays_in_t2`]).
+    view: Option<i64>,
     /// [`QUICK`].
     quick: i64,
     /// `**`, a [`STEP`].
@@ -658,6 +693,7 @@ impl Weights {
         inline: INLINE,
         steps: [LEAN, LEAN_COLD, STEP],
         keyed: STEP,
+        view: None,
         quick: QUICK,
         exp: STEP,
         mega: MEGA,
@@ -699,6 +735,7 @@ impl Weights {
         // With 60 loops of 1 to 4 such loads, some with stores, took 1.05 to 1.37 times their time in T0. A store
         // costs less.
         keyed: 90,
+        view: None,
         quick: 0,
         // On a Neoverse N2 a loop of 1 `(i & 7) ** 2` takes 1.12 times its time in T0.
         exp: if X64 { 50 } else { 90 },
@@ -709,6 +746,15 @@ impl Weights {
         new_host: 90,
         accessor: -10,
         accessor_hot: -10,
+    };
+    /// [`Weights::CALL`] and [`Weights::PASS`] for the code of T2.
+    const CALL_T2: Weights = Weights {
+        view: Some(INLINE),
+        ..Weights::CALL
+    };
+    const PASS_T2: Weights = Weights {
+        view: Some(9),
+        ..Weights::PASS
     };
 
     fn step(&self, op: Opcode) -> i64 {
@@ -735,6 +781,7 @@ fn blocks(f: FunctionRef<'_>, control: Control, code: &Code<'_>, weights: &Weigh
     let hot = f.tier().hotness() >= ACCESSOR_HOT;
     let weights = match control {
         Control::Threaded => weights,
+        Control::Nested if weights.view.is_some() => &Weights::CALL_T2,
         Control::Nested => &Weights::CALL,
     };
     let accessor = if hot {
@@ -780,6 +827,9 @@ fn blocks(f: FunctionRef<'_>, control: Control, code: &Code<'_>, weights: &Weigh
             // for options, at 1.2 to 1.35 times their time. Loops over a large dictionary lose 6% to 10%.
             (Class::Inline(_), SiteUse::Name) => 0,
             (Class::Inline(_), SiteUse::Char) => inline,
+            (Class::Inline(_), SiteUse::Step) if weights.view.is_some() && f.view_site(&insn) => {
+                weights.view.unwrap_or(0)
+            }
             (Class::Inline(_), SiteUse::Step) if f.accessor_site(&insn) => accessor,
             (Class::Inline(_), SiteUse::Step) if f.private_site(&insn) => inline,
             (Class::Inline(_), SiteUse::Step) if f.text_site(&insn) => -weights.quick,
@@ -1221,8 +1271,8 @@ mod tests {
 
     use super::{
         Ask, Block, Code, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, GENERATOR, HOST, INLINE, LEAN,
-        LEAN_COLD, MOVE, QUICK, RUNS, STEP, Targets, Ways, X64, asks, gain, gain_from, leave_loops,
-        loops_run, never_run,
+        LEAN_COLD, MOVE, QUICK, RUNS, STEP, Targets, Ways, Weights, X64, asks, gain, gain_from,
+        leave_loops, loops_run, never_run,
     };
 
     /// One sample: the name of the function, the reason, its gain, its state after the hook, and its tier
@@ -1247,7 +1297,7 @@ mod tests {
     fn ends(f: FunctionRef<'_>, control: Control, gain: i64) {
         let mut ends = ENDS.get();
         for bound in [0, DISPATCH, EARLY, gain, gain.saturating_add(1)] {
-            let early = gain_from(f, control, bound);
+            let early = gain_from(f, control, bound, &Weights::CALL);
             assert_eq!(
                 early.is_some_and(|g| g >= bound),
                 gain >= bound,

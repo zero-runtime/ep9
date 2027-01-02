@@ -65,6 +65,10 @@ pub(crate) mod fi_flags {
     pub const BUILTIN: u32 = 16384;
 }
 
+/// The bit of [`FunctionInfo::function_id`] of a function of a builtin table; the low bits are its `BuiltinId`. A
+/// unit has no function with such a number, and a host function that an embedder made has `u32::MAX`.
+pub(crate) const BUILTIN_ID: u32 = 1 << 31;
+
 /// Per-function data the VM needs at run time. `repr(C)`: the call path reads the dispatch
 /// slot, counts and flags at fixed offsets. New fields go at the end.
 #[repr(C)]

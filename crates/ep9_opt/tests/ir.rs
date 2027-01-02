@@ -102,18 +102,30 @@ fn the_table_of_the_ops() {
         Op::LoadField { offset: 24 },
         Op::LoadSlotsField { offset: 8 },
         Op::ArrayLength,
-        Op::DoubleElements,
+        Op::Elements {
+            kinds: Stores::Doubles.kinds(),
+        },
+        Op::Elements {
+            kinds: ElementsKindSet::of(ElementsKind::PackedInt32),
+        },
+        Op::CheckGrows,
+        Op::GrowElement {
+            stores: Stores::Both,
+        },
         Op::LoadElement {
             stores: Stores::Both,
             inside: false,
+            kinds: ElementsKindSet::EMPTY,
         },
         Op::LoadElement {
             stores: Stores::Values,
             inside: true,
+            kinds: ElementsKindSet::EMPTY,
         },
         Op::StoreElement {
             stores: Stores::Doubles,
             inside: false,
+            kinds: ElementsKindSet::EMPTY,
         },
         Op::LoadContextSlot { depth: 1, index: 2 },
         Op::StoreContextSlot {
@@ -317,6 +329,7 @@ fn v3_no_guard_after_the_effect_of_its_instruction() {
             Op::StoreElement {
                 stores: Stores::Values,
                 inside: false,
+                kinds: ElementsKindSet::EMPTY,
             },
             &[arr, i, i],
             f,
@@ -1149,6 +1162,7 @@ fn what_each_write_keeps() {
             Op::StoreElement {
                 stores,
                 inside: false,
+                kinds: ElementsKindSet::EMPTY,
             },
             q,
             "yy y n yyy nnn",

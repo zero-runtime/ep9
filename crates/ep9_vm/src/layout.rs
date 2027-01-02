@@ -1382,6 +1382,14 @@ pub const NEW_OBJECT_HEADER: u32 = (ep9_value::Word0::pack(
     0,
 ) >> 32) as u32;
 
+/// The fields inside the `prototype` of a class when the class is made; `derived`: the class has an `extends`.
+pub fn class_prototype_capacity(derived: bool) -> u16 {
+    match derived {
+        false => crate::object::PLAIN,
+        true => u16::from(crate::slack::GENEROUS),
+    }
+}
+
 /// The bytes of the cell of an ordinary object with `capacity` fields inside; `None` for more than such an object
 /// can have.
 pub fn new_object_size(capacity: u16) -> Option<u16> {
@@ -1396,3 +1404,24 @@ pub const KIND_SLOTS: u8 = crate::kinds::SLOTS.get();
 /// third property, after `length` and `name`, which are in the FUNCTION cell. It is not configurable, so it stays
 /// there while the function has a SLOTS cell.
 pub const FUNCTION_PROTOTYPE: u32 = crate::shape::slf::DATA as u32;
+
+// ---- the elements of a typed array and its `length` in T2 code ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+/// OBJECT_LAYOUT. SLOT_OBJECT: the `ObjectClass` id (an int32 Value). The buffer of a view is one.
+pub const SLOT_OBJECT_CLASS: u32 = crate::object::slot_obj::CLASS as u32;
+/// OBJECT_LAYOUT. The class of a SharedArrayBuffer: another thread can write its bytes.
+pub const CLASS_SHARED_BUFFER: i32 = crate::abi::ObjectClass::SharedArrayBuffer.id() as i32;
+/// OBJECT_LAYOUT. Kind id of an IC_HANDLER cell.
+pub const KIND_IC_HANDLER: u8 = crate::kinds::IC_HANDLER.get();
+/// IC_LAYOUT. The handler kind of a getter (`ic::hk::GETTER`): [`IC_HANDLER_LOCATION`] is the place of the
+/// ACCESSOR_PAIR in the holder.
+pub const IC_HANDLER_GETTER: i32 = crate::ic::hk::GETTER;
+/// OBJECT_LAYOUT. ACCESSOR_PAIR cell: the getter, or undefined.
+pub const ACCESSOR_PAIR_GETTER: u32 = crate::accessor::pairf::GET as u32;
+/// VM_LAYOUT. `FunctionInfo::function_id` (u32). A builtin function has [`FUNCTION_ID_BUILTIN`] and its id there.
+pub const FI_FUNCTION_ID: usize = offset_of!(FunctionInfo, function_id);
+/// VM_LAYOUT. The bit of the function id of a builtin; the low bits are its `BuiltinId`.
+pub const FUNCTION_ID_BUILTIN: u32 = crate::function_info::BUILTIN_ID;
+/// The `BuiltinId` of the getter of `%TypedArray%.prototype.length`. `ep9_builtins` has the function and proves
+/// the number (`typed_array/mod.rs`).
+pub const BUILTIN_TYPED_ARRAY_LENGTH: u32 = crate::builtins::BuiltinId::new(41, 7).bits() as u32;

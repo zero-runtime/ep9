@@ -18,7 +18,7 @@ types:
   CallFacts = count u32, callees TargetFacts, result u16 TypeSet
   TargetFacts = state u8 IcState, count u32, FunctionRef[count]
   PropertyFacts = state u8 IcState, count u32, (receiver ShapeIndex, Access)[count], values u16 TypeSet
-  KeyedFacts = PropertyFacts, keys u8 KeySet, hint u8 KeyedHint, kinds u16 ElementsKindSet
+  KeyedFacts = PropertyFacts, keys u8 KeySet, hint u8 KeyedHint, kinds u16 ElementsKindSet, views u16 ViewSet
   GlobalFacts = bindings u8 BindingSet, place FieldPlace, values u16 TypeSet
   LiteralFacts = count u32, shape u32 (ShapeIndex + 1), elements u8 (ElementsKind + 1)
   CloneFacts = state u8 IcState, count u32, (source ShapeIndex, result ShapeIndex)[count]
@@ -88,6 +88,7 @@ bitsets (reserved bits are 0):
   ForInHint u8: 0 enum-cache-keys-and-indices, 1 enum-cache-keys, 2 any
   KeySet u8: 0 index, 1 name, 2 symbol, 3 other
   KeyedHint u8: 0 array, 1 object, 2 string, 3 primitive, 4 out-of-bounds, 5 hole
+  ViewSet u16: 0 int8, 1 uint8, 2 uint8-clamped, 3 int16, 4 uint16, 5 int32, 6 uint32, 7 bigint64, 8 biguint64, 9 float16, 10 float32, 11 float64, 12 many
   BindingSet u8: 0 lexical, 1 data-property, 2 accessor-property, 3 missing
   PropAttrs u8: 0 w, 1 e, 2 c, 3 accessor
   RecordFlags u8: 0 exited, 1 ran

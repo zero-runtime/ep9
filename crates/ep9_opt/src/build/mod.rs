@@ -58,6 +58,7 @@ pub mod memo;
 pub mod num;
 pub mod prop;
 pub mod step;
+pub mod view;
 
 use ep9_bytecode::{Constant, Instruction, Opcode, Register};
 use ep9_facts::{FactSource, RecordFlags, SlotFacts};
@@ -135,7 +136,7 @@ pub enum Family {
     Num,
     /// `cmp.rs`.
     Cmp,
-    /// `elem.rs`.
+    /// `elem.rs` and `view.rs`.
     Elem,
     /// `field.rs` and `prop.rs`.
     Field,

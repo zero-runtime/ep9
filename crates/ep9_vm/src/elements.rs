@@ -945,6 +945,9 @@ pub(crate) fn check(o: u64) -> Result<(), String> {
         return Err(format!("reserved kind {k}"));
     }
     if e == crate::frame::UNDEFINED {
+        if array && !is_holey(k) && object::array_len(o) != 0 {
+            return Err(format!("packed kind {k} with a length and no elements"));
+        }
         return if array || k == kind::PACKED_INT32 || is_holey(k) {
             Ok(())
         } else {
@@ -967,6 +970,11 @@ pub(crate) fn check(o: u64) -> Result<(), String> {
     }
     let cap = crate::frame::int32_of(object::rd(c, elems::CAPACITY)) as u32;
     let len = if array { object::array_len(o) } else { cap };
+    if !is_holey(k) && len > cap {
+        return Err(format!(
+            "packed kind {k} with length {len} and capacity {cap}"
+        ));
+    }
     for i in 0..cap {
         let present = object::element_get(o, i).is_some();
         if !is_holey(k) && i < len && !present {

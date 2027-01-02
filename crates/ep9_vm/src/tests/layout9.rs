@@ -15,7 +15,7 @@ use crate::{Dispatch, kinds, layout, object, shape, versions};
 
 /// The one bump of the TypedArray workflow (TA-D13): OBJECT_LAYOUT 8 -> 9; IC_LAYOUT 4 (the
 /// kinds-set bits 17 and 18 of values 7 and 8 are in it already), VM_LAYOUT 1, FRAME 2,
-/// DEOPT_META 1, the builtin ABI 1, the bytecode ABI 6, Value encoding 1 and FACT_SCHEMA 2 stay.
+/// DEOPT_META 1, the builtin ABI 1, the bytecode ABI 6 and Value encoding 1 stay (FACT_SCHEMA is 3 since the element types of the keyed facts).
 #[test]
 fn layout_9_versions() {
     assert_eq!(black_box(versions::OBJECT_LAYOUT_VERSION), 9);

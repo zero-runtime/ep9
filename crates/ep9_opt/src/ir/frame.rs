@@ -11,11 +11,12 @@
 //! |---|---|
 //! | F1 | `regs` are the registers that are live into `bc`, sorted: the receiver, the parameters, the locals. A register that is live there is never missing: the liveness of `cfg` says which are live, with the handlers of the try ranges |
 //! | F2 | `acc` is set if and only if the accumulator is live into `bc` |
-//! | F3 | A value of a state has a form that boxes with no allocation ([`Repr::is_js`]) and is no [`Op::DoubleElements`] |
+//! | F3 | A value of a state has a form that boxes with no allocation ([`Repr::is_js`]) and is no [`Op::Elements`] |
 //! | F4 | The state of a hot safepoint is also what a throw needs: the handler of this frame runs in T0 with the slots |
 //! | F6 | In a body with a frame ([`Inline`](super::Inline)) `bc` and `acc` are those of the innermost function. `regs` has the registers of every frame, each under the name that it has as a local of the outermost one ([`Inline::name`](super::Inline::name)), and the function of each inline frame |
 //! | F7 | `objects` are the new objects that exist only in T0 after an exit: nothing in the graph reads one, so the code does not make it ([`crate::pass::sink`]). A register that holds one is in `to` of the object and not in `regs`. Only the state of a guard has one, and of a cold safepoint at which no one reads the frame |
 //! | F5 | A state may name a node or any node with the same [`JsValue`]. A pass may change one for the other |
+//! | F8 | `budget` is the budget of the isolate, where it is in a register (`pass/poll.rs`). It is no JS value and in no record: the exit stub writes it to the isolate |
 
 use ep9_bytecode::Register;
 
@@ -34,6 +35,8 @@ pub struct FrameState {
     pub inline: Option<u32>,
     /// The new objects that an exit makes (rule F7).
     pub objects: Vec<Sunk>,
+    /// The budget that a guard writes to the isolate when it leaves (rule F8).
+    pub budget: Option<NodeId>,
 }
 
 /// A new object that only states name (rule F7).
@@ -68,6 +71,7 @@ impl FrameState {
             regs,
             inline: None,
             objects: Vec::new(),
+            budget: None,
         }
     }
 
@@ -79,7 +83,7 @@ impl FrameState {
             .map(|i| self.regs[i].1)
     }
 
-    /// Every value of the state: the registers, the accumulator, the fields of the objects.
+    /// Every JS value of the state: the registers, the accumulator, the fields of the objects.
     pub fn values(&self) -> impl Iterator<Item = NodeId> + '_ {
         let fields = self.objects.iter().flat_map(|o| &o.fields);
         let regs = self.regs.iter().map(|&(_, v)| v);
@@ -89,6 +93,11 @@ impl FrameState {
     /// The place of the accumulator in [`FrameState::values`].
     pub fn acc_place(&self) -> Option<usize> {
         self.acc.map(|_| self.regs.len())
+    }
+
+    /// The values, then the budget: each node that must have a place.
+    pub fn words(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.values().chain(self.budget)
     }
 }
 
@@ -100,6 +109,10 @@ pub enum JsValue {
     Const(u64),
     /// The result of a node that is no constant, no check and no change of form.
     Node(NodeId),
+    /// The number of the 32 bits of a node, read as a uint32: an [`Op::Uint32ToFloat64`] and an
+    /// [`Op::CheckUint32`] of one node are one number. The node itself is another one: its bits are also the int32
+    /// that `x | 0` gives.
+    Uint32(NodeId),
 }
 
 impl Graph {
@@ -121,6 +134,12 @@ impl Graph {
                 Op::ConstFloat64(b) => {
                     return JsValue::Const(self.values.number(f64::from_bits(b)));
                 }
+                Op::Uint32ToFloat64 | Op::CheckUint32 => {
+                    return n
+                        .ins
+                        .first()
+                        .map_or(JsValue::Node(v), |&bits| JsValue::Uint32(bits));
+                }
                 _ => {
                     let input = n.ins.first().copied();
                     let from = input.and_then(|i| self.nodes.get(i.index()));
@@ -140,13 +159,13 @@ impl Graph {
     pub fn const_value(&self, v: NodeId) -> Option<u64> {
         match self.js(v) {
             JsValue::Const(bits) => Some(bits),
-            JsValue::Node(_) => None,
+            JsValue::Node(_) | JsValue::Uint32(_) => None,
         }
     }
 
     /// True if a frame state may name `v` (rule F3).
     pub fn may_be_in_state(&self, v: NodeId) -> bool {
         let n = self.node(v);
-        n.repr.is_js() && n.repr != Repr::None && n.op != Op::DoubleElements
+        n.repr.is_js() && n.repr != Repr::None && !matches!(n.op, Op::Elements { .. })
     }
 }

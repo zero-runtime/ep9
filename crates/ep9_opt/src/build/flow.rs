@@ -18,7 +18,7 @@
 //! | W4 | A phi takes the narrowest form of the value that the edge knows. The phi of a merge gets the form that holds all of them ([`repr::join`]) |
 //! | W6 | The blocks of a body (`leaf.rs`) are made in the middle of the work, so they come after all others. At the end each of them gets its place right after the block of its call: every edge but a back edge goes to a later block again. A body in a body has its blocks between the first ones and the last one of the outer body, so a call can have more than one range |
 //! | W7 | A `SwitchOnSmi` (each `finally`, and so each `for..of`) on an int32 is a chain of compares, in the order of its cases. On a constant it is a jump, and a case that no path reaches has no code: this is the way out of a `for..of` that has no `break` and no `return` |
-//! | W7 | The stores of a body that wait (rule T2 of `leaf.rs`) go over an edge with the memo. Where another path comes in too, they go into the block of the edge |
+//! | W8 | The stores of a body that wait (rule T2 of `leaf.rs`) go over an edge with the memo. Where another path comes in too, they go into the block of the edge |
 //! | W5 | The form and the type of a loop phi are not known before the body is built: it is `Tagged`, and until [`Graph::settle`] its type is `TOP`. `learn.rs` can give it a form for a second round, with a check of its first value above the loop |
 
 use crate::cfg::Cfg;
@@ -330,10 +330,12 @@ impl<'a> Builder<'a> {
         }
         let js = self.g.js(first);
         if ins.iter().all(|&v| self.g.js(v) == js) {
-            return match js {
-                JsValue::Node(n) => Merged::Value(n),
-                JsValue::Const(bits) => Merged::Const(bits),
-            };
+            match js {
+                JsValue::Node(n) => return Merged::Value(n),
+                JsValue::Const(bits) => return Merged::Const(bits),
+                // No node of this number is on each way in.
+                JsValue::Uint32(_) => {}
+            }
         }
         for (v, memo) in ins.iter_mut().zip(memos) {
             *v = form(&self.g, memo, *v);

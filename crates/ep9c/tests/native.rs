@@ -51,7 +51,7 @@ use ep9_vm::debug::{DebugCx, DebugHandle, DebugHost, Debugger, Go, ScriptNote, U
 use ep9_vm::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig};
 use ep9c::build::{FileMode, unit_bytes, unit_bytes_with};
 use ep9c::choice::{BYTECODE_MAX, CANDIDATES_MAX, Choice, facts as facts_of};
-use ep9c::native::{Native, Optimize, Request, native_part};
+use ep9c::native::{Native, OptCounts, Optimize, Request, native_part};
 use ep9c::opt::Take;
 
 /// The language with no builtin: numbers, strings, properties of 1 to 6 shapes, elements, classes
@@ -229,6 +229,30 @@ fn mode_number<'s>(
     Ok(ep9_vm::Local::int32(MODE.get()))
 }
 
+/// `native_frames()` when `mode()` is not 0, else 0.
+fn native_frames_later<'s>(
+    cx: &mut ep9_vm::Cx<'s>,
+    this: ep9_vm::Local<'s>,
+    args: ep9_vm::Args<'s>,
+    nt: ep9_vm::Local<'s>,
+) -> ep9_vm::JsResult<ep9_vm::Local<'s>> {
+    match MODE.get() {
+        0 => mode_number(cx, this, args, nt),
+        _ => native_frames(cx, this, args, nt),
+    }
+}
+
+/// The functions of the programs, always in this order: optimized code guesses the place of a global in the global
+/// object of its training run.
+fn with_functions(iso: &mut Isolate) {
+    iso.register_host_function("print", 1, print);
+    iso.register_host_function("walk", 0, walk);
+    iso.register_host_function("native_frames", 0, native_frames);
+    iso.register_host_function("call", 1, call);
+    iso.register_host_function("mode", 0, mode_number);
+    iso.register_host_function("come", 0, come);
+}
+
 /// `come()`: the debugger client of this thread, if there is one, connects at the next poll.
 fn come<'s>(
     _cx: &mut ep9_vm::Cx<'s>,
@@ -290,12 +314,7 @@ fn run_here(unit: VerifiedUnit, mode: Mode) -> (String, Vec<(&'static str, u64)>
     };
     let mut iso = Isolate::new_with(config, exec).expect("the preset");
     PRINTED.with(|p| p.borrow_mut().clear());
-    iso.register_host_function("print", 1, print);
-    iso.register_host_function("walk", 0, walk);
-    iso.register_host_function("native_frames", 0, native_frames);
-    iso.register_host_function("call", 1, call);
-    iso.register_host_function("mode", 0, mode_number);
-    iso.register_host_function("come", 0, come);
+    with_functions(&mut iso);
     let compiled = unit.unit().clone();
     let r = iso.with_cx_checkpoint(|cx| cx.run_script(unit, "unit.js").map(|_| ()));
     if let Err(e) = r {
@@ -939,24 +958,78 @@ fn optimized_as(text: &str, threaded: bool, least: usize, take: Take) -> Vec<u8>
     let feedback = Feedback::FULL;
     run_here(with_source(text), Mode { feedback, ..FIRST });
     let facts = ep9_facts::decode_set(&FACTS.take()).expect("the facts of the run");
+    let (bytes, counts) = optimized_by(text, threaded, &facts, take);
+    assert!(counts.functions >= least, "{counts:?}");
+    bytes
+}
+
+/// `text` with the optimized code that `facts` give, and its counts.
+fn optimized_by(
+    text: &str,
+    threaded: bool,
+    facts: &[FactSnapshot],
+    take: Take,
+) -> (Vec<u8>, OptCounts) {
     let all = Request {
         options: CodegenOptions {
             threaded,
             ..CodegenOptions::current()
         },
-        facts: &facts,
+        facts,
         opt: Some(Optimize {
-            facts: &facts,
+            facts,
             take,
-            explain: false,
+            explain: true,
         }),
         ..request(Choice::All)
     };
     let host = HostInfo::current();
     let (bytes, counts) =
         unit_bytes_with("unit.js", text, FileMode::SCRIPT, &host, Some(&all)).unwrap();
-    assert!(counts.opt.functions >= least, "{counts:?}");
-    bytes
+    (bytes, counts.opt)
+}
+
+/// The link step has no word of the place of a method. Rule L8 of `links.rs` guesses it, for a class with more
+/// methods than the prototype has room for, for one with an `extends`, and one step further up.
+#[test]
+fn the_link_step_alone_finds_the_methods_of_a_class() {
+    let text = "class A { constructor() { this.v = 1; } a() { return this.v; } b() { return 2; } c() { return 3; } d() { return 4; } e() { return 5; } }\n\
+                class B extends A { constructor() { super(); this.w = 2; } f() { return this.w; } g() { return 7; } h() { return 8; } i() { return 9; } j() { return 10; } }\n\
+                function one(o, n) { let s = 0; for (let i = 0; i < n; i++) s = s + o.a() + o.b() + o.c() + o.d() + o.e(); return s; }\n\
+                function two(o, n) { let s = 0; for (let i = 0; i < n; i++) s = s + o.f() + o.g() + o.h() + o.i() + o.j() + o.a() + o.e(); return s; }\n\
+                const a = new A(), b = new B();\n\
+                for (let k = 0; k < 40; k++) print(one(a, 9), two(b, 9));\n";
+    for &threaded in forms() {
+        let on_one_thread = || {
+            let unit = with_source(text);
+            let whole = [ep9_aot::LinkUnit {
+                unit: &unit,
+                imports: Vec::new(),
+            }];
+            let facts = ep9_aot::link(&whole, 0, &ep9_aot::LinkOptions::default()).snapshots;
+            let (bytes, counts) = optimized_by(text, threaded, &facts, Take::All);
+            for f in ["one", "two"] {
+                let line = counts.lines.iter().find(|l| l.contains(&format!(" {f}:")));
+                let line = line.expect("a line for each function");
+                assert!(
+                    !line.contains("GetNamed") && !line.contains("Call"),
+                    "{line}"
+                );
+            }
+            let (want, _) = run_here(unit, FIRST);
+            let Opened::Native { unit, native } = bunit::open(&bytes, &HostInfo::current()) else {
+                panic!("a unit with native code");
+            };
+            native.code(&unit).expect("the rows lie in pieces").offer();
+            let (got, counts) = run_here(unit, FIRST);
+            assert_eq!(got, want, "form T: {threaded}");
+            assert!(
+                count(&counts, "pinned") == 0 && count(&counts, "exits") < 32,
+                "form T: {threaded}: {counts:?}"
+            );
+        };
+        std::thread::scope(|s| on_a_thread(s, on_one_thread));
+    }
 }
 
 /// Optimized code polls at each pass of a loop: a terminate request ends one with no call and no exit in it.
@@ -1193,6 +1266,48 @@ fn a_site_that_waits_does_not_keep_the_shape() {
                 assert_eq!(count(&counts, "pinned"), 0, "{at}");
                 assert!(count(&counts, "exits") < 8, "{at}");
             }
+        };
+        std::thread::scope(|s| on_a_thread(s, on_one_thread));
+    }
+}
+
+/// `small` runs in the code of `work` only: with `n` 0 `work` gets its code, and no call goes to `small` before that. Its
+/// check is below a sum that can run JS, so the exit goes on in the frame of `small`, and T0 never counts a call of
+/// it: with no vector from the exit each round of the loop leaves.
+#[test]
+fn a_small_function_that_only_its_caller_runs_gets_its_links() {
+    let text = "const m = mode();\n\
+                class P { constructor() { this.a = 1; this.x = 2; } }\n\
+                const p = new P();\n\
+                function small(o, i) { const t = i + 'a'; return o.x + t.length; }\n\
+                function work(o, n) { let s = 0; for (let i = 0; i < n; i++) s = s + small(o, i); return s; }\n\
+                for (let k = 0; k < 14; k++) print(work(p, m || k > 1 ? 6 : 0));\n";
+    for &threaded in forms() {
+        let on_one_thread = || {
+            MODE.set(1);
+            let feedback = Feedback::FULL;
+            run_here(with_source(text), Mode { feedback, ..FIRST });
+            let facts = ep9_facts::decode_set(&FACTS.take()).expect("the facts of the run");
+            let (bytes, _) = optimized_by(text, threaded, &facts, Take::All);
+            MODE.set(0);
+            let (want, _) = run_here(with_source(text), FIRST);
+            let Opened::Native { unit, native } = bunit::open(&bytes, &HostInfo::current()) else {
+                panic!("a unit with native code");
+            };
+            native.code(&unit).expect("the rows lie in pieces").offer();
+            let (threshold, gc_stress) = (8, 1);
+            let hot = Mode {
+                threshold,
+                gc_stress,
+                ..FIRST
+            };
+            let (got, counts) = run_here(unit, hot);
+            assert_eq!(got, want, "form T: {threaded}");
+            let (exits, pinned) = (count(&counts, "exits"), count(&counts, "pinned"));
+            assert!(
+                (1..8).contains(&exits) && pinned == 0,
+                "form T: {threaded}: {counts:?}"
+            );
         };
         std::thread::scope(|s| on_a_thread(s, on_one_thread));
     }
@@ -1536,9 +1651,13 @@ fn a_loop_that_left_goes_on_in_its_optimized_code() {
                         ["opt-loops", "exits", "exits-unfilled", "pinned"]
                             .map(|n| count(&counts, n));
                     match (threaded, m) {
-                        // The inner loop at `p.x`, the outer one at `p.y`: each is empty once.
+                        // The inner loop at `p.x`, and there again until the link of the shape has it ; the outer
+                        // one at `p.y`.
                         (true, 0) => assert!(
-                            (1..=2).contains(&loops) && exits == 2 && unfilled == 2 && pinned == 0,
+                            (1..=2).contains(&loops)
+                                && (2..=3).contains(&exits)
+                                && unfilled == exits
+                                && pinned == 0,
                             "{at}"
                         ),
                         (true, _) => assert!(loops >= 1 && exits >= 16 && pinned == 1, "{at}"),
@@ -1564,10 +1683,7 @@ fn ready(bytes: &[u8]) -> (VerifiedUnit, Isolate) {
     };
     let mut iso = Isolate::new_with(config, ExecOptions::jitless()).expect("the preset");
     PRINTED.with(|p| p.borrow_mut().clear());
-    iso.register_host_function("print", 1, print);
-    iso.register_host_function("native_frames", 0, native_frames);
-    iso.register_host_function("mode", 0, mode_number);
-    iso.register_host_function("come", 0, come);
+    with_functions(&mut iso);
     (unit, iso)
 }
 
@@ -1580,7 +1696,9 @@ fn run_in(iso: &mut Isolate, unit: VerifiedUnit) {
 /// with it. The guess is still right, so however often that happens, the function keeps its optimized code.
 #[test]
 fn a_collection_that_empties_a_cache_takes_no_code_away() {
-    // 8 shapes, each at a site of its own, so each collection is followed by 8 calls that leave.
+    // 8 shapes, each at a site of its own. The links keep those that they have. So after each collection the last site
+    // of both functions leaves: an exit finds the links of the sites before it.
+    const ROUNDS: usize = 48;
     let each = |f: fn(usize) -> String| (0..8).map(f).collect::<String>();
     let text = format!(
         "function f(o, k) {{ {} return 0; }}\n\
@@ -1595,11 +1713,11 @@ fn a_collection_that_empties_a_cache_takes_no_code_away() {
         let (unit, mut iso) = ready(&optimized_as(&text, threaded, 1, Take::All));
         run_in(&mut iso, unit);
         // (From Rust: in a debug build a loop of the interpreter keeps each object that it saw on the native stack.)
-        for _ in 0..16 {
+        for _ in 0..ROUNDS {
             iso.collect_garbage();
             run_in(&mut iso, compiled("print(round());\n"));
         }
-        assert_eq!(PRINTED.with(|p| p.borrow().clone()), "36\n".repeat(16));
+        assert_eq!(PRINTED.with(|p| p.borrow().clone()), "36\n".repeat(ROUNDS));
         let counts = iso.with_cx(|cx| Ok(cx.unit_code_counts())).unwrap();
         // (64 is the bound between two collections, `UNFILLED_MAX` in `unit_hot.rs`.)
         assert!(count(&counts, "exits-unfilled") > 64, "{counts:?}");
@@ -1669,7 +1787,8 @@ fn a_debugger_session_starts_no_code_of_a_unit() {
             iso.with_cx(|cx| cx.debug_poll()).expect("a poll");
             let (all, opt) = installed(&mut iso);
             assert!(all >= 2 && (opt >= 1) == optimize, "{all} {opt}");
-            run_in(&mut iso, compiled("print(f(20), g(3) > 3);\n"));
+            // (The first call of the optimized code leaves: its links have no value yet.)
+            run_in(&mut iso, compiled("g(3); print(f(20), g(3) > 3);\n"));
             let want = "230 0\n".repeat(12) + "3\n230 true\n";
             assert_eq!(PRINTED.with(|p| p.borrow().clone()), want);
         };
@@ -1707,9 +1826,10 @@ fn a_frame_leaves_when_a_debugger_comes() {
                 let client = std::rc::Rc::new(Client(Cell::new(false)));
                 let handle = iso.attach_debugger(client.clone());
                 // (0 in the warm-up, so its second loop ends after 3 rounds.)
-                iso.register_host_function("native_frames", 0, mode_number);
+                iso.register_host_function("native_frames", 0, native_frames_later);
+                MODE.set(0);
                 run_in(&mut iso, unit);
-                iso.register_host_function("native_frames", 0, native_frames);
+                MODE.set(1);
                 CLIENT.set(Some((client, handle)));
                 run_in(&mut iso, compiled("print(f(40, 2));\n"));
                 CLIENT.set(None);

@@ -8,8 +8,8 @@
 //!  a record that is picked   gone | the record of another slot of its kind | each field of it at random:
 //!    states, value types and hints; cases with another access, another field, another shape (a key less, two
 //!    keys in the other order, another kind of field, prototype, elements or capacity); callees that are other
-//!    functions of the unit or other built-ins; places of fields and what they held; counts; exit
-//!    flags
+//!    functions of the unit or other built-ins; places of fields and what they held; element types of typed
+//!    arrays; counts; exit flags
 //! ```
 //!
 //! It prints how many records of each kind it changed.
@@ -249,6 +249,11 @@ impl World {
                 k.keys = KeySet::from_bits_truncate(r.bits() as u8);
                 k.hint = KeyedHint::from_bits_truncate(r.bits() as u8);
                 k.kinds = ElementsKindSet::from_bits_truncate(r.bits() as u16);
+                // One type more often than some: only one type has a plain form.
+                k.views = match r.below(3) {
+                    0 => ViewSet::from_bits_truncate(r.bits() as u16),
+                    _ => r.pick(ViewSet::BITS).0,
+                };
             }
             SlotFacts::Call(c) => {
                 self.targets(r, &mut c.callees);

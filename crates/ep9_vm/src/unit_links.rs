@@ -22,7 +22,9 @@
 //! | N5 | The link of a function never changes once it has a value: a check of a callee holds over a call. The one of a constructor has the same count of fields and the same field initializer for its whole life. Its `prototype` is another link |
 //! | N6 | The value words are strong, so a shape in a link does not die, and its ShapeId goes to no other shape |
 //! | N8 | A load from a prototype at a site that did not run yet has no validity cell. Then the shape gets its link and the cell none: the check of the cell fails (rule N3), T0 makes the cell there, and the exit finds it. Without this rule one site that waits for its first run keeps the shape from all others |
+//! | N9 | The same for a store that adds a field: with no next shape yet, or with no cell, the shape before gets its link and these get none. The code checks both above the store |
 //! | N10 | The link of a validity cell is one chain, and the links of its holders are on that chain: each row that names it starts at the same prototype, also a row whose chain has no cell yet. The unit gives shapes with the same class one such link, but the live shapes can be of two classes. Without this rule a shape of the second class gets its link by rule N8, the cell and the method are those of the first, and the code calls the method of the wrong class |
+//! | N11 | The row of a load from a prototype can name the function of the unit that the field had. First a shape goes to a link only if the field has that function, and then the shapes and the links that are left are asked with no function. Objects of 2 classes with equal fields are alike for the other rules, and with a shape in the link of the other class each call at the site leaves. It is no claim: the code asks the callee for its number |
 //! | N7 | [`link`] allocates nothing and runs no JS |
 
 use std::collections::BTreeMap;
@@ -64,8 +66,9 @@ mod tag {
     pub(super) const STRING: u32 = 9;
 }
 
-/// The words of a row: the function and the slot of the site, the tag, 3 links or numbers, the place.
-const ROW: usize = 7;
+/// The words of a row: the function and the slot of the site, the tag, 3 links or numbers, the place, the function
+/// in the field (rule N11).
+const ROW: usize = 8;
 /// No link.
 const NONE: u32 = u32::MAX;
 /// The bit of a callee that is a builtin; the rest is its `BuiltinId`. Else it is the number of a function of
@@ -148,6 +151,8 @@ struct Row {
     function: u32,
     slot: u32,
     claim: Claim,
+    /// Rule N11.
+    had: Option<u32>,
 }
 
 /// The kinds of the links of `words`, and the words of the rows; `None` for words with another form.
@@ -164,6 +169,15 @@ fn parts(words: &[u32]) -> Option<(&[u32], &[[u32; ROW]])> {
 /// The count of the links that `words` asks for: the more slots of the vector.
 pub(crate) fn count(words: &[u32]) -> usize {
     parts(words).map_or(0, |(kinds, _)| kinds.len())
+}
+
+/// The functions whose sites the rows of `words` name, each one time.
+pub(crate) fn functions(words: &[u32]) -> Vec<u32> {
+    let mut out: Vec<u32> =
+        parts(words).map_or_else(Vec::new, |p| p.1.iter().map(|r| r[0]).collect());
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// The word of the link `k` with no value (rule N3), in the vector `v`.
@@ -189,7 +203,7 @@ fn rows(words: &[u32]) -> Option<Vec<Row>> {
     let shape = |k: u32| (*kinds.get(k as usize)? != is::CELL).then_some(k);
     let cell = |k: u32| (*kinds.get(k as usize)? == is::CELL).then_some(k);
     let row = |r: &[u32; ROW]| {
-        let &[function, slot, t, a, b, c, place] = r;
+        let &[function, slot, t, a, b, c, place, had] = r;
         let place = place as i32;
         let claim = match t {
             tag::OWN => Claim::Own {
@@ -246,6 +260,7 @@ fn rows(words: &[u32]) -> Option<Vec<Row>> {
             function,
             slot,
             claim,
+            had: (had != NONE).then_some(had),
         })
     };
     rows.iter().map(row).collect()
@@ -267,6 +282,8 @@ struct Search<'a> {
     first: Vec<u64>,
     /// What got a value, in the order.
     trail: Vec<Set>,
+    /// True if a row asks for its function (rule N11).
+    strict: bool,
 }
 
 /// A step of [`Search::trail`].
@@ -333,8 +350,17 @@ impl Search<'_> {
         } else if *first != c.first {
             return false;
         }
-        c.valid.is_none_or(|(cell, h)| {
-            holder.is_none_or(|k| self.bind(k, h)) && self.bind(valid, cell)
+        c.valid.is_none_or(|cell| {
+            holder.is_none_or(|k| self.bind(k, c.holder)) && self.bind(valid, cell)
+        })
+    }
+
+    /// Rule N11 for the row `r` with the chain `c`.
+    fn has_function(&self, r: &Row, c: Chained, name: u64) -> bool {
+        let info = r.had.filter(|_| self.strict);
+        let info = info.and_then(|f| self.unit.infos.get(f as usize));
+        info.is_none_or(|info| {
+            claim::value_in(c.holder, name).is_some_and(|f| is_closure(self.rt, f, info))
         })
     }
 
@@ -381,8 +407,9 @@ impl Search<'_> {
                 place,
             } => {
                 self.is(shape) == 0
-                    || claim::proto(rt, self.is(shape), name, place)
-                        .is_some_and(|c| self.on_chain(c, Some(holder), valid))
+                    || claim::proto(rt, self.is(shape), name, place).is_some_and(|c| {
+                        self.has_function(r, c, name) && self.on_chain(c, Some(holder), valid)
+                    })
             }
             Claim::OfString {
                 holder,
@@ -407,7 +434,8 @@ impl Search<'_> {
                         || shape::before(self.is(to)).is_some_and(|s| self.bind(from, s));
                 }
                 claim::add(rt, self.is(from), name, site, place).is_some_and(|(next, c)| {
-                    self.bind(to, next)
+                    // Rule N9.
+                    next.is_none_or(|next| self.bind(to, next))
                         && match (valid, c) {
                             (Some(k), Some(c)) => self.on_chain(c, None, k),
                             (None, None) => true,
@@ -510,12 +538,28 @@ impl Search<'_> {
             Claim::OfString { holder, place, .. } => {
                 let found = self.site(r);
                 let chain = found.and_then(|(name, _)| claim::of_string(self.rt, name, place));
-                if let Some((_, h)) = chain.and_then(|c| c.valid) {
-                    self.attempt(holder, h);
+                if let Some(c) = chain.filter(|c| c.valid.is_some()) {
+                    self.attempt(holder, c.holder);
                 }
             }
             Claim::Call { .. } => {}
         }
+    }
+
+    /// True if the site of `r` has no entry in its inline cache, or its shape has a link and the rest of the row has
+    /// none (rules N8 and N9). Else the site met another shape than the one of the row: a wrong guess.
+    fn did_not_run(&self, r: &Row) -> bool {
+        let has_shape = match r.claim {
+            Claim::Own { .. } | Claim::Lexical { .. } | Claim::Global { .. } => false,
+            Claim::Proto { shape, .. }
+            | Claim::Missing { shape, .. }
+            | Claim::Add { shape, .. } => self.is(shape) != 0,
+            Claim::OfString { .. } => true,
+            Claim::Call { .. } | Claim::New { .. } | Claim::Prototype { .. } => return false,
+        };
+        let v = (self.unit.infos.get(r.function as usize)).and_then(feedback::vector);
+        has_shape
+            || v.is_none_or(|v| crate::ic::state(v, r.slot) == crate::ic::State::Uninitialized)
     }
 
     /// The constructor of the row `r`: the closure that its site ran last, or the one that it can have now.
@@ -560,8 +604,19 @@ impl Search<'_> {
     }
 }
 
+/// What [`link`] found.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Found {
+    /// A link has another value now.
+    pub changed: bool,
+    /// A site that did not run yet, or not with its shape, left a link with no value, and the code can have asked
+    /// for it at the exit: it is one of a row of the slot that failed. At the call of a small function, which has no
+    /// row of this kind, it is one of a row of another function.
+    pub waits: bool,
+}
+
 /// Finds the links of the optimized code of `fi` that has the words `words` anew, after an exit at the slot
-/// `failed`. `first` is the count of the slots of `fi`, `fp` its frame. True if a link has another value now. No GC point.
+/// `failed`. `first` is the count of the slots of `fi`, `fp` its frame. No GC point.
 #[cold]
 #[inline(never)]
 pub(crate) fn link(
@@ -572,14 +627,14 @@ pub(crate) fn link(
     first: usize,
     failed: Option<u32>,
     fp: *mut u64,
-) -> bool {
+) -> Found {
     let (Some((kinds, _)), Some(rows), Some(v)) = (parts(words), rows(words), feedback::vector(fi))
     else {
-        return false;
+        return Found::default();
     };
     let n = kinds.len();
     if feedback::slot_count(v) as usize != first + n {
-        return false;
+        return Found::default();
     }
     let word = |k: usize| feedback::value(v, (first + k) as u32);
     let mut of = vec![Vec::new(); n];
@@ -611,7 +666,7 @@ pub(crate) fn link(
             of[k as usize].push(i);
         }
         let Some(info) = unit.infos.get(r.function as usize) else {
-            return false;
+            return Found::default();
         };
         if !info.code.is_null() {
             names
@@ -629,6 +684,7 @@ pub(crate) fn link(
         value: vec![0; n],
         first: vec![0; n],
         trail: Vec::new(),
+        strict: false,
     };
     // Rule N5: these stay.
     let mut closures = BTreeMap::from([(fi.function_id, FrameRef(fp).callee())]);
@@ -662,8 +718,12 @@ pub(crate) fn link(
     // The site that failed first: its cache has the shape of now.
     let own = |r: &&Row| r.function == fi.function_id && Some(r.slot) == failed;
     let (now, later): (Vec<&Row>, Vec<&Row>) = rows.iter().partition(own);
-    for r in now.into_iter().chain(later) {
-        s.shapes(r);
+    // Rule N11.
+    for strict in [true, false] {
+        s.strict = strict;
+        for r in now.iter().chain(&later) {
+            s.shapes(r);
+        }
     }
     // What had a value and got none: a cache may have lost its entry.
     for k in 0..n {
@@ -686,6 +746,10 @@ pub(crate) fn link(
             closures.insert(what, f);
         }
     }
+    let lacks = |i: usize| (0..n).any(|k| s.value[k] == 0 && s.of[k].contains(&i));
+    let at_slot = rows.iter().any(|r| own(&r));
+    let asked = |r: &Row| own(&r) || !at_slot && r.function != fi.function_id;
+    let waits = (0..rows.len()).any(|i| asked(&rows[i]) && lacks(i) && s.did_not_run(&rows[i]));
     let mut changed = false;
     for (k, &x) in s.value.iter().enumerate() {
         let x = if x == 0 { empty(words, k, v) } else { x };
@@ -694,7 +758,7 @@ pub(crate) fn link(
             changed = true;
         }
     }
-    changed
+    Found { changed, waits }
 }
 
 /// True if `f` is a function cell of `info` in the realm that runs.

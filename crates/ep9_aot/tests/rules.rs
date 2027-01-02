@@ -3,9 +3,10 @@
 mod common;
 
 use common::{module, modules, script};
+use ep9_bytecode::UnitString;
 use ep9_facts::{
-    Access, BinaryHint, CompareHint, ElementsKind, FunctionRef, IcState, KeyedHint, PropertyFacts,
-    SlotFacts, TypeSet,
+    Access, BinaryHint, CompareHint, ElementsKind, ElementsKindSet, FieldRep, FunctionRef, IcState,
+    KeyRef, KeyedHint, PropertyFacts, SlotFacts, TypeSet, ViewSet,
 };
 
 const INT: BinaryHint = BinaryHint::INT32;
@@ -75,6 +76,29 @@ fn the_fields_of_a_class_have_a_place_and_a_kind() {
         c if c.receiver.keys.is_empty() => {}
         c => panic!("the object before the store has {:?}", c.receiver.keys),
     }
+}
+
+/// The store of optimized code must fit the field of the live object, which has the kind of all values that it got.
+#[test]
+fn a_field_has_the_kind_of_its_values() {
+    let l = module(
+        "class P { late; constructor(i) { this.int = i; this.part = i * 0.5; this.text = i ? 'a' : null; this.both = i ? 1 : 'b'; this.late = i; } \
+           get() { return this.int; } }
+         let t = 0; for (let i = 0; i < 9; i++) t += new P(i).get(); print(t);",
+    );
+    let load = &l.loads("get", "int")[0];
+    let s = &property(load).cases[0].receiver;
+    let kind = |name: &str| {
+        let key = |k: &KeyRef| matches!(k, KeyRef::String(t) if *t == UnitString::new(name));
+        let i = s.keys.iter().position(|(k, _)| key(k)).expect("the name");
+        s.fields[i].rep
+    };
+    assert_eq!(kind("int"), FieldRep::Int32);
+    assert_eq!(kind("part"), FieldRep::Double);
+    assert_eq!(kind("text"), FieldRep::Heap);
+    assert_eq!(kind("both"), FieldRep::Any);
+    // `undefined` first, then a number.
+    assert_eq!(kind("late"), FieldRep::Any);
 }
 
 #[test]
@@ -499,6 +523,29 @@ fn a_store_past_the_end_or_in_a_hole_is_said() {
     assert_eq!(at("fill"), KeyedHint::ARRAY | KeyedHint::HOLE);
 }
 
+/// `new Array(n)` is an array of int32 values until the first other one comes, and the store meets both.
+#[test]
+fn a_store_into_an_array_with_no_value_yet_has_the_first_kind_too() {
+    let l = module(
+        "function half(n) { const a = new Array(n); for (let i = 0; i < n; i++) a[i] = i * 0.5; return a; }
+         function text(n) { const a = new Array(n); for (let i = 0; i < n; i++) a[i] = 'x'; return a; }
+         print(half(3).length + text(3).length);",
+    );
+    let kinds = |f: &str| match &l.ops(f, "SetKeyedProperty")[0] {
+        Some(SlotFacts::StoreKeyed(k)) => k.kinds,
+        other => panic!("{other:?}"),
+    };
+    let first = ElementsKindSet::of(ElementsKind::HoleyInt32);
+    assert_eq!(
+        kinds("half"),
+        first | ElementsKindSet::of(ElementsKind::HoleyDouble)
+    );
+    assert_eq!(
+        kinds("text"),
+        first | ElementsKindSet::of(ElementsKind::HoleyElements)
+    );
+}
+
 #[test]
 fn a_typed_array_is_no_array() {
     let l = module(
@@ -515,6 +562,22 @@ fn a_typed_array_is_no_array() {
         keyed(&l.ops("g", "SetKeyedProperty")[0]).1,
         KeyedHint::ARRAY | KeyedHint::OBJECT
     );
+}
+
+#[test]
+fn a_typed_array_has_the_type_of_its_elements() {
+    let l = module(
+        "function one(a, i) { return a[i]; } one(new Uint8ClampedArray(4), 1); \
+         function two(a, i) { return a[i]; } two(new Int8Array(4), 1); two(new Float32Array(4), 1); \
+         function big(a, i) { return a[i]; } big(new BigInt64Array(4), 1);",
+    );
+    let views = |f: &str| match &l.ops(f, "GetKeyedProperty")[0] {
+        Some(SlotFacts::LoadKeyed(k)) => k.views,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(views("one"), ViewSet::UINT8_CLAMPED);
+    assert_eq!(views("two"), ViewSet::MANY);
+    assert_eq!(views("big"), ViewSet::MANY);
 }
 
 #[test]

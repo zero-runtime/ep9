@@ -379,6 +379,7 @@ impl<'a> Mirror<'a> {
         let record = self.out(arena, self.t.record);
         arena.set_word(REALM + o.realm_lexical as usize, record);
         arena.set_cx(LAYOUT.cx.realm, arena.base() + REALM as u64);
+        super::world::set_roots(arena, true);
         arena.set_cx(LAYOUT.cx.global_this, self.out(arena, self.t.global));
         self.write_shapes(arena);
     }
@@ -530,7 +531,9 @@ impl<'a> Mirror<'a> {
         unit.expect("an index in the string")
     }
 
-    /// Takes the elements and the fields that the code stored. It writes no other word of a cell.
+    /// Takes the elements and the fields that the code stored. An array that has room may be longer, each new
+    /// element with a value ([`GrowElement`](ep9_opt::ir::Op::GrowElement)). The code writes no other word of a
+    /// cell.
     pub fn pull(&mut self, arena: &Arena) {
         self.pull_new(arena, super::HEAP);
         let e = &LAYOUT.array;
@@ -544,14 +547,15 @@ impl<'a> Mirror<'a> {
                 continue;
             }
             let (at, data) = self.cells[i];
-            let (Cell::Array { items, .. }, Some(d)) = (&self.t.heap[i], data) else {
+            let (Cell::Array { items, frozen, .. }, Some(d)) = (&self.t.heap[i], data) else {
                 continue;
             };
-            let length = arena.word(at + e.length as usize);
-            assert_eq!(
-                length,
-                V.int32(items.len() as i32),
-                "the length of cell {i}"
+            let word = arena.word(at + e.length as usize);
+            let (length, old) = (word as u32 as usize, items.len());
+            let most = if *frozen { old } else { old.max(d.capacity) };
+            assert!(
+                V.is_int32(word) && (old..=most).contains(&length),
+                "the length {length} of cell {i}, which had {old}"
             );
             let read = |k: usize| {
                 let bits = arena.word(d.at + e.data as usize + 8 * k);
@@ -561,8 +565,9 @@ impl<'a> Mirror<'a> {
                     (bits != V.hole).then(|| self.back(arena, bits))
                 }
             };
-            let now: Vec<Option<u64>> = (0..items.len()).map(read).collect();
+            let now: Vec<Option<u64>> = (0..length).map(read).collect();
             assert!(!now.contains(&Some(POISON)), "a bad element in cell {i}");
+            assert!(!now[old..].contains(&None), "a new hole in cell {i}");
             let Cell::Array { items, .. } = &mut self.t.heap[i] else {
                 unreachable!()
             };

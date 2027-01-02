@@ -26,7 +26,7 @@ use ep9_opt::effects::for_each_read;
 use ep9_opt::ir::eval::{
     Args, ArrayInfo, End, Host, Options, POISON, Slots, Stored, T0 as Did, run,
 };
-use ep9_opt::ir::{FieldAt, FloatCall, FrameWord, Graph, RealmCell};
+use ep9_opt::ir::{FieldAt, FloatCall, FrameWord, Graph, RealmCell, Stores};
 use ep9_opt::request::{LiveIds, MathFn};
 
 use super::object::{Hold, How, Live, Object, Shape, Site, Tables};
@@ -1841,6 +1841,11 @@ pub struct Facts {
 }
 
 /// The kind of an array of `kind` after `value` is stored.
+/// The elements cell of an array of the kind has doubles.
+pub fn is_double(kind: ElementsKind) -> bool {
+    matches!(kind, ElementsKind::PackedDouble | ElementsKind::HoleyDouble)
+}
+
 fn kind_with(kind: ElementsKind, value: u64, holes: bool) -> ElementsKind {
     use ElementsKind::*;
     let double = V.as_number(value).is_some() && !V.is_int32(value);
@@ -2006,6 +2011,43 @@ impl Host for T0<'_> {
             }
             _ => None,
         }
+    }
+
+    // An array has room for each element here.
+    fn elements(&mut self, array: u64, kinds: ElementsKindSet) -> Option<bool> {
+        match self.cell(array) {
+            Some(Cell::Array { kind, items, .. }) => {
+                Some(items.is_empty() || kinds.contains(*kind))
+            }
+            _ => None,
+        }
+    }
+
+    fn grows(&mut self, array: u64) -> Option<bool> {
+        match self.cell(array) {
+            Some(Cell::Array { frozen, .. }) => Some(!frozen),
+            _ => None,
+        }
+    }
+
+    fn grow(&mut self, array: u64, index: i32, value: u64, stores: Stores) -> Option<Stored> {
+        let Some(Cell::Array { kind, items, .. }) = self.cell_mut(array) else {
+            return None;
+        };
+        let form = match stores {
+            Stores::Doubles => is_double(*kind),
+            Stores::Values => !is_double(*kind),
+            Stores::Both => true,
+        };
+        let i = usize::try_from(index).ok()?;
+        if !form || i > items.len() || kind_with(*kind, value, false) != *kind {
+            return Some(Stored::Slow);
+        }
+        if i == items.len() {
+            items.push(None);
+        }
+        items[i] = Some(value);
+        Some(Stored::Done)
     }
 
     fn store(&mut self, array: u64, index: i32, value: u64) -> Option<Stored> {

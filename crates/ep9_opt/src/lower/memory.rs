@@ -5,9 +5,10 @@
 //!    │ length (an int32 Value)
 //!    └ elements ─────> cell { kind byte, capacity, data: Values or raw doubles }
 //!
-//!  LoadElement a, i, cell      cell != 0 :  i < length ; load ; hole ?              (the hot path of a loop)
-//!                              cell == 0 :  the full test
-//!  full test                   i < length ; elements != undefined ; i < capacity ; kind byte ; hole ?
+//!  LoadElement a, i, data      i < length ; load ; hole ?                               (in a loop: `pass::hoist`)
+//!  LoadElement a, i            the full test
+//!  LoadElement a, i            packed kind ; i < length ; load                          (one kind seen: E10)
+//!  full test                   elements != undefined ; i < capacity ; kind byte ; load ; hole ?
 //! ```
 //!
 //! | Rule | Text |
@@ -17,14 +18,18 @@
 //! | E3 | A store tests the element first: only an element that is there takes a store (it is no hole). Every test comes before the write |
 //! | E4 | A cell of Values may belong to an array of an int32 kind. A value that is no int32 then goes through `step1`, which changes the kind. So the code reads the kind of the array, not only the cell |
 //! | E5 | A cell of Values that takes a cell needs the barrier. A number, a boolean and `undefined` need none |
-//! | E7 | An op that is `inside` has no test by the length. The full test still compares with the capacity: that the capacity is not below the length is known only below a [`DoubleElements`](crate::ir::Op::DoubleElements) that gave a cell |
 //! | E6 | A cell of doubles gets one NaN only, so no store makes a hole by chance |
+//! | E7 | The full test compares the index with the capacity only: a slot at or past the length is a hole (`ep9_vm::elements::check`), and the op leaves for a hole. With an [`Op::Elements`] the test is one by the length, and none at all if the op is `inside` |
+//! | E8 | [`Op::GrowElement`] also stores into a hole and at the length, if the cell has the room and the kind stays. All else goes through `step1`, which grows the cell or changes the kind. No JS runs there (`CheckGrows`), but for an index that is no index key: those leave |
+//! | E9 | Only JS and the steps that run it take an element away. So an op on an element that the block read or wrote before, with no step between, has no test of the index, and a store no test of the old element |
+//! | E10 | A packed array has an element for each index below its length, in a cell of the form of its kind (`ep9_vm::elements::check`). So a load where only one packed kind was seen tests the kind of the array and the length, and then it reads nothing of the cell but the element: the words before the elements are often in another line of the cache |
 
 use ep9_facts::{ElementsKind, ElementsKindSet};
 use ep9_masm::Label;
 
-use crate::ir::{NodeId, Op, Repr, Stores};
-use crate::mach::{Fp, Gp, Mach, Place, RtArg, Src, Src64};
+use crate::ir::elem::has_holes;
+use crate::ir::{Cond, Int32Op, NodeId, Op, Repr, Stores, ViewType};
+use crate::mach::{Bits, Fp, Gp, Index, Mach, Place, RtArg, Src, Src64};
 use crate::regalloc::Loc;
 use crate::request::Refusal;
 
@@ -33,8 +38,6 @@ use super::{Cold, Lower, NOT_BELOW, acc_below, near};
 /// A cold part of an element op.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Arm {
-    /// The full test of a load or a store whose [`Op::DoubleElements`] gave 0.
-    Full { n: NodeId, back: Label },
     /// A loaded double is a NaN: is it the hole?
     Hole {
         value: Fp,
@@ -46,6 +49,19 @@ pub(super) enum Arm {
     Nan { to: Place, back: Label },
     /// A double for a cell of an array of an int32 kind.
     Narrow { n: NodeId, to: Place, back: Label },
+    /// A double for a typed array is a NaN (`view.rs`).
+    ViewNan {
+        n: NodeId,
+        ty: ViewType,
+        back: Label,
+    },
+    /// A product of two int32 is 0: with a negative factor it is -0.
+    Zero {
+        a: Gp,
+        b: Gp,
+        exit: Label,
+        back: Label,
+    },
     /// The store runs in T0.
     Slow { n: NodeId, back: Label },
     /// The store that adds a field runs in T0. Then the object must have the shape `to`.
@@ -55,6 +71,9 @@ pub(super) enum Arm {
     /// The VM reads the unit of a string whose units are not in its cell.
     Unit { n: NodeId, back: Label },
 }
+
+/// No [`Op::Elements`] says anything of the kind.
+const ANY: ElementsKindSet = ElementsKindSet::EMPTY;
 
 /// The kinds whose cells take any Value.
 fn general() -> u32 {
@@ -68,6 +87,11 @@ impl<M: Mach> Lower<'_, M> {
             [a, b] => Ok((a, b)),
             _ => Err(Refusal::Emit),
         }
+    }
+
+    /// The one temp of an op with [`known_elements`](crate::ir::Graph::known_elements), or the second of two.
+    fn last_temp(&self, n: NodeId) -> Result<Gp, Refusal> {
+        self.alloc(n).gp_temps.last().copied().ok_or(Refusal::Emit)
     }
 
     pub(super) fn arm(&mut self, arm: Arm) -> Label {
@@ -105,14 +129,14 @@ impl<M: Mach> Lower<'_, M> {
         }
         self.m.load_ic(t, key)?;
         self.m.load32(u, near(a, self.l.object.shape_id)?)?;
-        self.m.br_int32(crate::ir::Cond::Ne, u, Src::Reg(t), exit)?;
+        self.m.br_int32(Cond::Ne, u, Src::Reg(t), exit)?;
         self.m.load_ic(t, key + 1)?;
         self.m.br_eq64(t, Src64::Imm(handler), false, exit)?;
         Ok(self.m.mov(dst, a)?)
     }
 
     /// `dst` = the elements kind of the array `a`; `t` = the address of its shape.
-    fn elements_kind(&mut self, dst: Gp, t: Gp, a: Gp) -> Result<(), Refusal> {
+    pub(super) fn elements_kind(&mut self, dst: Gp, t: Gp, a: Gp) -> Result<(), Refusal> {
         let o = self.l.object;
         self.m.shape(t, a, o.shape_id, o.cage_align)?;
         self.m.load32(dst, near(t, o.shape_counts)?)?;
@@ -129,6 +153,9 @@ impl<M: Mach> Lower<'_, M> {
         self.m.check_cell(a, exit)?;
         self.m
             .br_byte(near(a, o.kind)?, self.l.array.kind, false, exit)?;
+        if kinds.is_empty() && !writable {
+            return Ok(self.m.mov(dst, a)?);
+        }
         self.elements_kind(u, t, a)?;
         self.m.br_not_in_mask(u, u32::from(kinds.bits()), exit)?;
         if writable {
@@ -143,136 +170,230 @@ impl<M: Mach> Lower<'_, M> {
         Ok(self.m.mov(dst, a)?)
     }
 
-    pub(super) fn double_elements(&mut self, n: NodeId) -> Result<(), Refusal> {
-        let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
-        let (length, t) = self.temps(n)?;
+    pub(super) fn elements(&mut self, n: NodeId, kinds: ElementsKindSet) -> Result<(), Refusal> {
+        let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+        let &[length, cell, t] = &self.alloc(n).gp_temps[..] else {
+            return Err(Refusal::Emit);
+        };
+        let form = Stores::of(kinds).ok_or(Refusal::Emit)?;
         let e = self.l.array;
-        let (none, done) = (self.m.new_label(), self.m.new_label());
+        let [empty, done, room] = [0; 3].map(|_| self.m.new_label());
         self.m.load32(length, near(a, e.length)?)?;
-        // `dst` may be `a`: this is the last read of it.
-        self.m.load64(dst, near(a, e.elements)?)?;
+        self.m.load64(cell, near(a, e.elements)?)?;
+        self.m.br_int32(Cond::Eq, length, Src::Imm(0), empty)?;
+        // The kind byte of the cell says the rest.
+        if kinds != form.kinds() {
+            self.elements_kind(t, t, a)?;
+            self.m.br_not_in_mask(t, u32::from(kinds.bits()), exit)?;
+        }
         let undefined = Src64::Imm(self.l.values.undefined);
-        self.m.br_eq64(dst, undefined, true, none)?;
-        let kind = near(dst, self.l.object.kind)?;
-        self.m.br_byte(kind, e.kind_doubles, false, none)?;
-        self.m.load32(t, near(dst, e.capacity)?)?;
-        // Out of the test if the capacity is not below the length.
-        self.m.br_index(t, length, done)?;
-        self.m.bind(none)?;
+        self.m.br_eq64(cell, undefined, true, exit)?;
+        self.m.load32(t, near(cell, e.capacity)?)?;
+        // It leaves the test if the capacity is not below the length.
+        self.m.br_index(t, length, room)?;
+        self.m.jmp(exit)?;
+        self.m.bind(room)?;
+        let kind = near(cell, self.l.object.kind)?;
+        if form != Stores::Doubles {
+            let doubles = self.m.new_label();
+            if form == Stores::Both {
+                self.m.br_byte(kind, e.kind_doubles, true, doubles)?;
+            }
+            self.m.br_byte(kind, e.kind_values, false, exit)?;
+            self.m.mov(dst, cell)?;
+            let bit = u32::from(form == Stores::Both);
+            self.m.add_imm(dst, e.data + bit)?;
+            self.m.jmp(done)?;
+            self.m.bind(doubles)?;
+        }
+        if form != Stores::Values {
+            if form == Stores::Doubles {
+                self.m.br_byte(kind, e.kind_doubles, false, exit)?;
+            }
+            self.m.mov(dst, cell)?;
+            self.m.add_imm(dst, e.data)?;
+            self.m.jmp(done)?;
+        }
+        self.m.bind(empty)?;
         self.m.imm64(dst, 0)?;
         Ok(self.m.bind(done)?)
     }
 
     // ---- elements ----
 
-    /// `cell` = the elements cell of the array of the op `n`, with the index in its bounds. It changes `t`.
+    /// `cell` = the elements cell of the array of the op `n`, with the index in its capacity (rule E7). It
+    /// changes `t`.
     fn bounds(&mut self, n: NodeId, cell: Gp, t: Gp) -> Result<(), Refusal> {
         let (a, i, exit) = (self.gp(n, 0)?, self.gp(n, 1)?, self.exit(n)?);
         let e = self.l.array;
-        if !self.is_inside(n) {
-            self.m.load32(t, near(a, e.length)?)?;
-            self.m.br_index(i, t, exit)?;
-        }
         self.m.load64(cell, near(a, e.elements)?)?;
         let undefined = Src64::Imm(self.l.values.undefined);
         self.m.br_eq64(cell, undefined, true, exit)?;
-        self.m.load32(t, near(cell, e.capacity)?)?;
-        Ok(self.m.br_index(i, t, exit)?)
+        // Rule E9.
+        if !self.g.is_there(n) {
+            self.m.br_index_at(i, near(cell, e.capacity)?, t, exit)?;
+        }
+        Ok(())
     }
 
-    /// The index of the element op `n` needs no test by the length (rule E7).
-    fn is_inside(&self, n: NodeId) -> bool {
-        matches!(
-            self.g.node(n).op,
-            Op::LoadElement { inside: true, .. } | Op::StoreElement { inside: true, .. }
-        )
+    /// The index of the element op or the view op `n`, below its test.
+    pub(super) fn index(&mut self, n: NodeId) -> Result<Index, Refusal> {
+        let reg = self.gp(n, 1)?;
+        let &v = self.g.node(n).ins.get(1).ok_or(Refusal::Emit)?;
+        let index = Index {
+            reg,
+            clean: self.clean[v.index()],
+        };
+        if self.req.tests.poison {
+            self.m.prove_clean(index)?;
+        }
+        Ok(index)
     }
 
-    /// The element `i` of the cell `cell`.
-    fn item(&self, cell: Gp, i: Gp) -> Result<Place, Refusal> {
+    /// The element of the op `n` in the cell `cell`.
+    fn item(&mut self, cell: Gp, n: NodeId) -> Result<Place, Refusal> {
         let disp = i32::try_from(self.l.array.data).map_err(|_| Refusal::Emit)?;
         Ok(Place::Item {
             base: cell,
-            index: i,
+            index: self.index(n)?,
             disp,
         })
     }
 
-    /// The hot path of an element op with a [`Op::DoubleElements`]: the place of the element, below the
-    /// bound test. A 0 goes to the full test.
-    fn known_cell(&mut self, n: NodeId, i: usize, back: Label) -> Result<Place, Refusal> {
-        let (a, index, cell) = (self.gp(n, 0)?, self.gp(n, 1)?, self.gp(n, i)?);
-        let (exit, (t, _)) = (self.exit(n)?, self.temps(n)?);
-        let full = self.arm(Arm::Full { n, back });
-        self.m.br_eq64(cell, Src64::Imm(0), true, full)?;
-        if !self.is_inside(n) {
-            self.m.load32(t, near(a, self.l.array.length)?)?;
-            self.m.br_index(index, t, exit)?;
+    /// The place of the element of an op with an [`Op::Elements`] as its input `i`, below the bound test.
+    /// `disp` goes to the address.
+    fn known_cell(&mut self, n: NodeId, i: usize, disp: i32) -> Result<Place, Refusal> {
+        let (index, base) = (self.index(n)?, self.gp(n, i)?);
+        Ok(Place::Item { base, index, disp })
+    }
+
+    /// The bound test of an op with an [`Op::Elements`] (rules E7 and E9).
+    fn known_bounds(&mut self, n: NodeId) -> Result<(), Refusal> {
+        if !self.g.tests_index(n) {
+            return Ok(());
         }
-        self.item(cell, index)
+        let (a, index, exit) = (self.gp(n, 0)?, self.gp(n, 1)?, self.exit(n)?);
+        // x86-64 compares with the memory and has no register for the length.
+        let t = self.alloc(n).gp_temps.last().copied().unwrap_or(index);
+        let length = near(a, self.l.array.length)?;
+        Ok(self.m.br_index_at(index, length, t, exit)?)
     }
 
     pub(super) fn load_element(&mut self, n: NodeId) -> Result<(), Refusal> {
-        let done = self.m.new_label();
-        if self.g.node(n).ins.len() == 3 {
-            let from = self.known_cell(n, 2, done)?;
-            self.load_double(n, from)?;
-        } else {
-            self.load_full(n)?;
-        }
-        Ok(self.m.bind(done)?)
-    }
-
-    fn load_full(&mut self, n: NodeId) -> Result<(), Refusal> {
-        let Op::LoadElement { stores, .. } = self.g.node(n).op else {
-            return Err(Refusal::Emit);
+        let Some(kinds) = self.g.known_elements(n) else {
+            return self.load_full(n);
         };
-        let (i, exit) = (self.gp(n, 1)?, self.exit(n)?);
-        let (cell, t) = self.temps(n)?;
-        let e = self.l.array;
-        self.bounds(n, cell, t)?;
-        let kind = near(cell, self.l.object.kind)?;
-        let from = self.item(cell, i)?;
-        match stores {
-            Stores::Values => {
-                self.m.br_byte(kind, e.kind_values, false, exit)?;
-                self.load_value(n, from)
-            }
-            Stores::Doubles => {
-                self.m.br_byte(kind, e.kind_doubles, false, exit)?;
-                self.load_double(n, from)
-            }
-            Stores::Both => {
-                let (doubles, done) = (self.m.new_label(), self.m.new_label());
-                self.m.br_byte(kind, e.kind_doubles, true, doubles)?;
-                self.m.br_byte(kind, e.kind_values, false, exit)?;
-                self.load_value(n, from)?;
+        self.known_bounds(n)?;
+        let from = self.known_cell(n, 2, 0)?;
+        match Stores::of(kinds) {
+            Some(Stores::Doubles) => self.load_double(n, from, kinds),
+            Some(Stores::Values) => self.load_value(n, from, kinds),
+            _ => {
+                let (values, done) = (self.m.new_label(), self.m.new_label());
+                let (base, t) = (self.gp(n, 2)?, self.last_temp(n)?);
+                self.m.field32(t, base, 0, 1)?;
+                self.m.br_bool(t, true, values)?;
+                self.load_double(n, from, kinds)?;
                 self.m.jmp(done)?;
-                self.m.bind(doubles)?;
-                self.load_double(n, from)?;
+                self.m.bind(values)?;
+                let from = self.known_cell(n, 2, -1)?;
+                self.load_value(n, from, kinds)?;
                 Ok(self.m.bind(done)?)
             }
         }
     }
 
-    /// The result of the load `n` from a cell of Values.
-    fn load_value(&mut self, n: NodeId, from: Place) -> Result<(), Refusal> {
-        let exit = self.exit(n)?;
-        if self.repr(n) == Repr::Float64 {
-            // The hole is no number.
-            let (dst, (_, t)) = (self.fout(n)?, self.temps(n)?);
-            self.m.load64(t, from)?;
-            return Ok(self.m.check_number(dst, t, exit)?);
+    fn load_full(&mut self, n: NodeId) -> Result<(), Refusal> {
+        let Op::LoadElement { stores, kinds, .. } = self.g.node(n).op else {
+            return Err(Refusal::Emit);
+        };
+        let (i, exit) = (self.gp(n, 1)?, self.exit(n)?);
+        let (cell, t) = self.temps(n)?;
+        let e = self.l.array;
+        // Rule E10.
+        if !has_holes(kinds) && kinds.kinds().count() == 1 && !self.g.is_there(n) {
+            let a = self.gp(n, 0)?;
+            self.elements_kind(t, cell, a)?;
+            self.m.br_not_in_mask(t, u32::from(kinds.bits()), exit)?;
+            self.m.br_index_at(i, near(a, e.length)?, t, exit)?;
+            self.m.load64(cell, near(a, e.elements)?)?;
+            let from = self.item(cell, n)?;
+            return match stores {
+                Stores::Values => self.load_value(n, from, kinds),
+                Stores::Doubles => self.load_double(n, from, kinds),
+                Stores::Both => Err(Refusal::Emit),
+            };
         }
-        let dst = self.out(n)?;
-        self.m.load64(dst, from)?;
-        let hole = Src64::Imm(self.l.values.hole);
-        Ok(self.m.br_eq64(dst, hole, true, exit)?)
+        self.bounds(n, cell, t)?;
+        let kind = near(cell, self.l.object.kind)?;
+        let from = self.item(cell, n)?;
+        match stores {
+            Stores::Values => {
+                self.m.br_byte(kind, e.kind_values, false, exit)?;
+                self.load_value(n, from, ANY)
+            }
+            Stores::Doubles => {
+                self.m.br_byte(kind, e.kind_doubles, false, exit)?;
+                self.load_double(n, from, ANY)
+            }
+            Stores::Both => {
+                let (doubles, done) = (self.m.new_label(), self.m.new_label());
+                self.m.br_byte(kind, e.kind_doubles, true, doubles)?;
+                self.m.br_byte(kind, e.kind_values, false, exit)?;
+                self.load_value(n, from, ANY)?;
+                self.m.jmp(done)?;
+                self.m.bind(doubles)?;
+                self.load_double(n, from, ANY)?;
+                Ok(self.m.bind(done)?)
+            }
+        }
     }
 
-    /// The result of the load `n` from a cell of doubles.
-    fn load_double(&mut self, n: NodeId, from: Place) -> Result<(), Refusal> {
-        let (exit, (_, temp)) = (self.exit(n)?, self.temps(n)?);
+    /// The result of the load `n` from a cell of Values, of an array with one of the kinds `kinds`.
+    fn load_value(
+        &mut self,
+        n: NodeId,
+        from: Place,
+        kinds: ElementsKindSet,
+    ) -> Result<(), Refusal> {
+        let exit = self.exit(n)?;
+        match self.repr(n) {
+            // The hole is no number.
+            Repr::Float64 => {
+                let (dst, t) = (self.fout(n)?, self.last_temp(n)?);
+                self.m.load64(t, from)?;
+                Ok(self.m.check_number(dst, t, exit)?)
+            }
+            // The number is the low half of its Value.
+            Repr::Int32 if ElementsKindSet::of(ElementsKind::PackedInt32) == kinds => {
+                let dst = self.out(n)?;
+                Ok(self.m.load64(dst, from)?)
+            }
+            Repr::Int32 => {
+                let (dst, t) = (self.out(n)?, self.last_temp(n)?);
+                self.m.load64(t, from)?;
+                Ok(self.m.check_int32(dst, t, exit)?)
+            }
+            _ => {
+                let dst = self.out(n)?;
+                self.m.load64(dst, from)?;
+                if has_holes(kinds) {
+                    let hole = Src64::Imm(self.l.values.hole);
+                    self.m.br_eq64(dst, hole, true, exit)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The result of the load `n` from a cell of doubles, of an array with one of the kinds `kinds`.
+    fn load_double(
+        &mut self,
+        n: NodeId,
+        from: Place,
+        kinds: ElementsKindSet,
+    ) -> Result<(), Refusal> {
+        let exit = self.exit(n)?;
         let number = self.repr(n) == Repr::Float64;
         let value = if number {
             self.fout(n)?
@@ -280,15 +401,17 @@ impl<M: Mach> Lower<'_, M> {
             *self.alloc(n).fp_temps.first().ok_or(Refusal::Emit)?
         };
         self.m.fload(value, from)?;
-        let back = self.m.new_label();
-        let nan = self.arm(Arm::Hole {
-            value,
-            temp,
-            exit,
-            back,
-        });
-        self.m.br_nan(value, nan)?;
-        self.m.bind(back)?;
+        if has_holes(kinds) {
+            let (temp, back) = (self.last_temp(n)?, self.m.new_label());
+            let nan = self.arm(Arm::Hole {
+                value,
+                temp,
+                exit,
+                back,
+            });
+            self.m.br_nan(value, nan)?;
+            self.m.bind(back)?;
+        }
         if !number {
             let dst = self.out(n)?;
             self.m.box_f64(dst, value)?;
@@ -298,11 +421,19 @@ impl<M: Mach> Lower<'_, M> {
 
     pub(super) fn store_element(&mut self, n: NodeId) -> Result<(), Refusal> {
         let done = self.m.new_label();
-        if self.g.node(n).ins.len() == 4 {
-            let to = self.known_cell(n, 3, done)?;
-            self.store_double(n, to, done)?;
-        } else {
+        let Some(kinds) = self.g.known_elements(n) else {
             self.store_full(n, done)?;
+            return Ok(self.m.bind(done)?);
+        };
+        self.known_bounds(n)?;
+        let to = self.known_cell(n, 3, 0)?;
+        match Stores::of(kinds) {
+            Some(Stores::Doubles) => self.store_double(n, to, done)?,
+            // An int32: each kind takes it.
+            Some(Stores::Values) if self.stored(n)?.1 == Repr::Int32 => {
+                self.store_value(n, to, done)?;
+            }
+            _ => return Err(Refusal::Emit),
         }
         Ok(self.m.bind(done)?)
     }
@@ -312,12 +443,12 @@ impl<M: Mach> Lower<'_, M> {
         let Op::StoreElement { stores, .. } = self.g.node(n).op else {
             return Err(Refusal::Emit);
         };
-        let (i, exit) = (self.gp(n, 1)?, self.exit(n)?);
+        let exit = self.exit(n)?;
         let (cell, t) = self.temps(n)?;
         let e = self.l.array;
         self.bounds(n, cell, t)?;
         let kind = near(cell, self.l.object.kind)?;
-        let to = self.item(cell, i)?;
+        let to = self.item(cell, n)?;
         match stores {
             Stores::Values => {
                 self.m.br_byte(kind, e.kind_values, false, exit)?;
@@ -361,12 +492,9 @@ impl<M: Mach> Lower<'_, M> {
 
     /// A write into a cell of doubles.
     fn store_double(&mut self, n: NodeId, to: Place, done: Label) -> Result<(), Refusal> {
-        let (exit, (_, t)) = (self.exit(n)?, self.temps(n)?);
         let v = self.l.values;
-        let hole = Src64::Imm(self.l.array.double_hole);
-        self.m.load64(t, to)?;
-        self.m.br_eq64(t, hole, true, exit)?;
-        let temp = *self.alloc(n).fp_temps.first().ok_or(Refusal::Emit)?;
+        self.old_element(n, to, self.l.array.double_hole)?;
+        let temp = || self.alloc(n).fp_temps.first().copied().ok_or(Refusal::Emit);
         let (value, form, loc) = self.stored(n)?;
         match (form, loc) {
             (_, Loc::Const) => {
@@ -380,6 +508,7 @@ impl<M: Mach> Lower<'_, M> {
                 }
             }
             (Repr::Int32, Loc::Gp(r)) => {
+                let temp = temp()?;
                 self.m.int32_to_f64(temp, r)?;
                 self.m.fstore(temp, to)?;
             }
@@ -392,7 +521,7 @@ impl<M: Mach> Lower<'_, M> {
             }
             // A Value has the one NaN already.
             (Repr::Tagged, Loc::Gp(r)) => {
-                let slow = self.slow(n, done);
+                let (temp, slow) = (temp()?, self.slow(n, done));
                 self.m.check_number(temp, r, slow)?;
                 self.m.fstore(temp, to)?;
             }
@@ -403,16 +532,15 @@ impl<M: Mach> Lower<'_, M> {
 
     /// A write into a cell of Values.
     fn store_value(&mut self, n: NodeId, to: Place, done: Label) -> Result<(), Refusal> {
-        let (exit, a, (cell, t)) = (self.exit(n)?, self.gp(n, 0)?, self.temps(n)?);
-        let v = self.l.values;
-        self.m.load64(t, to)?;
-        self.m.br_eq64(t, Src64::Imm(v.hole), true, exit)?;
+        let (v, t) = (self.l.values, self.last_temp(n)?);
+        self.old_element(n, to, v.hole)?;
         let (value, form, loc) = self.stored(n)?;
         match (form, loc) {
             (_, Loc::Const) => {
                 let bits = self.g.const_value(value).ok_or(Refusal::Emit)?;
                 if !v.is_int32(bits) {
                     let slow = self.slow(n, done);
+                    let a = self.gp(n, 0)?;
                     self.elements_kind(t, t, a)?;
                     self.m.br_not_in_mask(t, general(), slow)?;
                 }
@@ -425,6 +553,7 @@ impl<M: Mach> Lower<'_, M> {
             (Repr::Float64, Loc::Fp(r)) => {
                 let back = self.m.new_label();
                 let narrow = self.arm(Arm::Narrow { n, to, back });
+                let a = self.gp(n, 0)?;
                 self.elements_kind(t, t, a)?;
                 self.m.br_not_in_mask(t, general(), narrow)?;
                 self.m.box_f64(t, r)?;
@@ -436,9 +565,11 @@ impl<M: Mach> Lower<'_, M> {
                 let write = self.m.new_label();
                 let o = self.l.object;
                 self.m.br_is_int32(r, true, write)?;
+                let a = self.gp(n, 0)?;
                 self.elements_kind(t, t, a)?;
                 self.m.br_not_in_mask(t, general(), slow)?;
                 self.m.check_cell(r, write)?;
+                let (cell, _) = self.temps(n)?;
                 let (heap, threshold) = (self.l.cx.heap, self.l.runtime.barrier_threshold);
                 self.m.barrier(cell, o.gc_state, heap, threshold, slow)?;
                 self.m.bind(write)?;
@@ -449,18 +580,95 @@ impl<M: Mach> Lower<'_, M> {
         Ok(())
     }
 
+    // ---- elements that are not there ----
+
+    pub(super) fn check_grows(&mut self, n: NodeId) -> Result<(), Refusal> {
+        let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+        let (t, u) = self.temps(n)?;
+        let (o, e) = (self.l.object, self.l.array);
+        self.m.load64(t, Place::Cx(self.l.cx.roots))?;
+        self.m.load64(t, near(t, e.fuses)?)?;
+        self.m.check_cell(t, exit)?;
+        self.m.load32(u, near(t, e.no_elements)?)?;
+        let intact = Src::Imm(e.intact as i32);
+        self.m.br_int32(Cond::Ne, u, intact, exit)?;
+        self.m.shape(t, a, o.shape_id, o.cage_align)?;
+        self.m.load32(u, near(t, o.shape_flags)?)?;
+        self.m.field32(u, u, e.extensible_bit, 1)?;
+        self.m.br_bool(u, false, exit)?;
+        // The header is 8 bytes.
+        let (byte, bit) = e.prototype;
+        self.m.load32(u, near(a, 4)?)?;
+        let bit = byte.checked_sub(4).ok_or(Refusal::Emit)? * 8 + bit;
+        self.m.field32(u, u, bit, 1)?;
+        self.m.br_bool(u, true, exit)?;
+        Ok(self.m.mov(dst, a)?)
+    }
+
+    /// Rule E8. The tests are those of `ep9_vm::keyed_ic::grow_in_place`.
+    pub(super) fn grow_element(&mut self, n: NodeId, stores: Stores) -> Result<(), Refusal> {
+        let (a, i) = (self.gp(n, 0)?, self.gp(n, 1)?);
+        let (cell, t) = self.temps(n)?;
+        let e = self.l.array;
+        let (stored, done) = (self.m.new_label(), self.m.new_label());
+        let slow = self.slow(n, done);
+        self.m.load64(cell, near(a, e.elements)?)?;
+        let undefined = Src64::Imm(self.l.values.undefined);
+        self.m.br_eq64(cell, undefined, true, slow)?;
+        self.m.br_index_at(i, near(cell, e.capacity)?, t, slow)?;
+        // Past the length the kind can change.
+        self.m.load32(t, near(a, e.length)?)?;
+        self.m.br_int32(Cond::Gt, i, Src::Reg(t), slow)?;
+        let kind = near(cell, self.l.object.kind)?;
+        let to = self.item(cell, n)?;
+        match stores {
+            Stores::Values => {
+                self.m.br_byte(kind, e.kind_values, false, slow)?;
+                self.store_value(n, to, done)?;
+            }
+            Stores::Doubles => {
+                self.m.br_byte(kind, e.kind_doubles, false, slow)?;
+                self.store_double(n, to, done)?;
+            }
+            Stores::Both => {
+                let doubles = self.m.new_label();
+                self.m.br_byte(kind, e.kind_doubles, true, doubles)?;
+                self.m.br_byte(kind, e.kind_values, false, slow)?;
+                self.store_value(n, to, done)?;
+                self.m.jmp(stored)?;
+                self.m.bind(doubles)?;
+                self.store_double(n, to, done)?;
+            }
+        }
+        self.m.bind(stored)?;
+        self.m.load32(t, near(a, e.length)?)?;
+        self.m.br_int32(Cond::Lt, i, Src::Reg(t), done)?;
+        self.m.int32(Int32Op::AddIn, t, i, Src::Imm(1), None)?;
+        self.m
+            .store_boxed(Repr::Int32, Bits::Gp(t), near(a, e.length)?)?;
+        Ok(self.m.bind(done)?)
+    }
+
+    /// The store `n` leaves if the old element at `to` is a hole (rule E9).
+    fn old_element(&mut self, n: NodeId, to: Place, hole: u64) -> Result<(), Refusal> {
+        let grows = matches!(self.g.node(n).op, Op::GrowElement { .. });
+        let packed = self
+            .g
+            .known_elements(n)
+            .is_some_and(|kinds| !has_holes(kinds));
+        if grows || packed || self.g.is_there(n) {
+            return Ok(());
+        }
+        let (exit, t) = (self.exit(n)?, self.last_temp(n)?);
+        self.m.load64(t, to)?;
+        Ok(self.m.br_eq64(t, Src64::Imm(hole), true, exit)?)
+    }
+
     // ---- the cold parts ----
 
     pub(super) fn memory_arm(&mut self, arm: Arm) -> Result<(), Refusal> {
         let v = self.l.values;
         match arm {
-            Arm::Full { n, back } => {
-                match self.g.node(n).op {
-                    Op::LoadElement { .. } => self.load_full(n)?,
-                    _ => self.store_full(n, back)?,
-                }
-                self.m.jmp(back)?;
-            }
             Arm::Hole {
                 value,
                 temp,
@@ -487,7 +695,20 @@ impl<M: Mach> Lower<'_, M> {
                 self.m.store64(t, to)?;
                 self.m.jmp(back)?;
             }
+            Arm::ViewNan { n, ty, back } => {
+                self.store_view_nan(n, ty)?;
+                self.m.jmp(back)?;
+            }
+            Arm::Zero { a, b, exit, back } => {
+                self.m.br_negative(a, b, exit)?;
+                self.m.jmp(back)?;
+            }
             Arm::Slow { n, back } => {
+                if let Op::GrowElement { .. } = self.g.node(n).op {
+                    let (i, exit) = (self.gp(n, 1)?, self.exit(n)?);
+                    self.m.br_int32(Cond::Lt, i, Src::Imm(0), exit)?;
+                    self.m.br_int32(Cond::Ge, i, Src::Imm(1 << 30), exit)?;
+                }
                 self.store_slow(n)?;
                 self.restore(n)?;
                 self.m.jmp(back)?;
@@ -523,6 +744,15 @@ impl<M: Mach> Lower<'_, M> {
         }
         self.sync(n)?;
         let state = g.frame_of(n).ok_or(Refusal::Emit)?;
+        // Rule B2 of `pass/poll.rs`.
+        if state.budget.is_some() {
+            let to = Place::Cx(self.l.cx.budget);
+            match self.alloc(n).state.last() {
+                Some(&Loc::Gp(r)) => self.m.store64(r, to)?,
+                Some(&Loc::Spill(k)) => self.m.copy(to, Place::Spill(k))?,
+                _ => return Err(Refusal::Emit),
+            }
+        }
         let arg = match state.acc {
             None => RtArg::Imm(self.l.values.undefined),
             Some(_) if below.is_some() => {

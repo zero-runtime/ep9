@@ -30,7 +30,7 @@ use ep9_bytecode::{FeedbackSlotKind, UnitString};
 use crate::bits::{
     BinaryHint, BindingSet, ClosureCount, CompareHint, ElementsKind, ElementsKindSet, FactSource,
     FieldHint, FieldRep, ForInHint, IcState, KeySet, KeyedHint, ObjectKind, PropAttrs, RecordFlags,
-    ShapeFlags, TypeSet, WellKnownSymbol,
+    ShapeFlags, TypeSet, ViewSet, WellKnownSymbol,
 };
 use crate::facts::{
     Access, CallFacts, CloneCase, CloneFacts, ClosureFacts, FieldPlace, FunctionRef, GlobalFacts,
@@ -196,6 +196,7 @@ impl<'a> Writer<'a> {
         self.u8(k.keys.bits());
         self.u8(k.hint.bits());
         self.u16(k.kinds.bits());
+        self.u16(k.views.bits());
     }
 
     fn place(&mut self, p: FieldPlace) {
@@ -690,11 +691,13 @@ impl<'a> Reader<'a> {
         let raw = self.u16()?;
         let kinds = ElementsKindSet::from_bits_truncate(raw);
         self.folded |= kinds.bits() != raw;
+        let views = ViewSet::from_bits(self.u16()?).ok_or(FactError::Reserved)?;
         Ok(KeyedFacts {
             property,
             keys,
             hint,
             kinds,
+            views,
         })
     }
 

@@ -8,8 +8,8 @@
 use ep9_baseline::ops::{UnwindReg, UnwindRow};
 use ep9_opt::OptLayout;
 use ep9_opt::request::{
-    ArrayFacts, ContextFacts, CxFacts, FeedbackFacts, FrameFacts, FunctionFacts, ObjectFacts,
-    RtFacts, RuntimeFacts, TlabFacts, ValueBits,
+    ArrayFacts, ContextFacts, CxFacts, FeedbackFacts, FrameFacts, FunctionFacts, GetterFacts,
+    ObjectFacts, RtFacts, RuntimeFacts, TlabFacts, ValueBits, ViewFacts,
 };
 use ep9_vm::Value;
 use ep9_vm::layout;
@@ -77,6 +77,7 @@ pub(crate) fn layout() -> OptLayout {
             heap: layout::CX_HEAP as u32,
             global_this: layout::CX_GLOBAL_THIS as u32,
             realm: layout::CX_REALM as u32,
+            roots: layout::CX_ROOTS as u32,
         },
         frame: FrameFacts {
             caller_fp: layout::FP_CALLER_FP as i32,
@@ -186,6 +187,35 @@ pub(crate) fn layout() -> OptLayout {
             capacity: layout::ELEMENTS_CAPACITY,
             data: layout::ELEMENTS_DATA,
             double_hole: layout::ELEMENTS_DOUBLE_HOLE,
+            extensible_bit: layout::SHAPE_EXTENSIBLE_BIT,
+            prototype: layout::HEADER_PROTOTYPE,
+            fuses: layout::ROOTS_FUSES,
+            no_elements: layout::FUSE_NO_ELEMENTS,
+            intact: layout::FUSE_INTACT,
+        },
+        view: ViewFacts {
+            first: layout::KIND_FIRST_VIEW,
+            last: layout::KIND_LAST_VIEW,
+            buffer: layout::VIEW_BUFFER,
+            data: layout::VIEW_DATA,
+            length: layout::VIEW_LENGTH,
+            fixed: layout::ELEMENTS_KIND_TYPED_FIXED,
+            buffer_class: layout::SLOT_OBJECT_CLASS,
+            shared: layout::CLASS_SHARED_BUFFER,
+        },
+        getter: GetterFacts {
+            handler: layout::KIND_IC_HANDLER,
+            sort: layout::IC_HANDLER_KIND,
+            getter: layout::IC_HANDLER_GETTER,
+            valid: layout::IC_HANDLER_CELL,
+            holder: layout::IC_HANDLER_REF,
+            location: layout::IC_HANDLER_LOCATION,
+            get: layout::ACCESSOR_PAIR_GETTER,
+            function: layout::KIND_FUNCTION,
+            info: layout::FUNCTION_INFO as u32,
+            id: layout::FI_FUNCTION_ID as u32,
+            builtin: layout::FUNCTION_ID_BUILTIN,
+            view_length: layout::BUILTIN_TYPED_ARRAY_LENGTH,
         },
         context: ContextFacts {
             kind: layout::KIND_CONTEXT,

@@ -778,11 +778,14 @@ pub(crate) fn new_object(rt: &Runtime, proto: u64) -> u64 {
     new_object_with_capacity(rt, proto, usual_capacity(rt, proto))
 }
 
+/// The in-object slots of an object with the prototype %Object.prototype% whose fields nobody counted.
+pub(crate) const PLAIN: u16 = 4;
+
 /// The in-object slots of an object with the prototype `proto` whose fields nobody counted.
 #[inline(always)]
 fn usual_capacity(rt: &Runtime, proto: u64) -> usize {
     if proto == rt.root(Root::ObjectPrototype) {
-        4
+        usize::from(PLAIN)
     } else {
         usize::from(crate::slack::GENEROUS)
     }

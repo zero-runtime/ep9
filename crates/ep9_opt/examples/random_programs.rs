@@ -8,12 +8,15 @@
 //!  400 calls with the arguments of the training ; then the other arguments, one after the other, 3 times each
 //!  after each group a line: the results, and what is left in the objects
 //!
-//!  each fifth seed: arrays that lose and get elements at their start, in the loop that reads and writes them
+//!  each 10th seed from 4 on: arrays that lose and get elements at their start, in the loop that reads and writes
+//!  them; each 10th from 9 on is a program over typed arrays: the one that `ep9_tier` `tests/t2_random.rs` runs
 //! ```
 #![forbid(unsafe_code)]
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[path = "../../ep9_tier/tests/common/views.rs"]
+mod views;
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
@@ -228,7 +231,7 @@ fn queues(seed: u64) -> String {
     }
     let mut array = || format!("mk({}, (i) => {})", pick(LENGTHS), pick(OF));
     let arrays = [array(), array(), array()].join(", ");
-    let t = ["new Float64Array(16)", "new Int32Array(16)"][(seed / 5 % 2) as usize];
+    let t = ["new Float64Array(16)", "new Int32Array(16)"][(seed / 10 % 2) as usize];
     let _ = writeln!(
         out,
         "const A = [{arrays}], t = {t};\n\
@@ -239,19 +242,45 @@ fn queues(seed: u64) -> String {
     out
 }
 
+fn write(folder: &str, kind: &str, seed: u64, text: &str) -> Result<(), ExitCode> {
+    let path = format!("{folder}/{kind}-{seed}.mjs");
+    std::fs::write(&path, text).map_err(|e| {
+        eprintln!("random_programs: {path}: {e}");
+        ExitCode::from(2)
+    })
+}
+
 fn main() -> ExitCode {
+    match make() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(code) => code,
+    }
+}
+
+fn make() -> Result<(), ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [folder, first, count] = args.as_slice() else {
         eprintln!("usage: random_programs <folder> <first seed> <count>");
-        return ExitCode::from(2);
+        return Err(ExitCode::from(2));
     };
     let (Ok(first), Ok(count)) = (first.parse::<u64>(), count.parse::<u64>()) else {
         eprintln!("random_programs: the seed and the count are numbers");
-        return ExitCode::from(2);
+        return Err(ExitCode::from(2));
     };
     for seed in first..first.saturating_add(count) {
-        let (kind, text, train, more) = match seed % 4 {
-            _ if seed % 5 == 4 => ("queues", String::new(), programs::TRAIN, programs::MORE),
+        // A script that ends with its log, so a module prints it.
+        if seed % 10 == 9 {
+            let text = views::script(seed);
+            let last = text.rfind("out.join").expect("the last line of the script");
+            let text = format!("{}console.log(out.join('\\n'));\n", &text[..last]);
+            write(folder, "views", seed, &text)?;
+            continue;
+        }
+        if seed % 10 == 4 {
+            write(folder, "queues", seed, &queues(seed))?;
+            continue;
+        }
+        let (kind, text, train, more) = match seed % 5 {
             0 => (
                 "source",
                 programs::source(seed),
@@ -277,16 +306,7 @@ fn main() -> ExitCode {
                 programs::MORE_METHODS,
             ),
         };
-        let path = format!("{folder}/{kind}-{seed}.mjs");
-        let text = if text.is_empty() {
-            queues(seed)
-        } else {
-            program(kind, &text, train, more)
-        };
-        if let Err(e) = std::fs::write(&path, text) {
-            eprintln!("random_programs: {path}: {e}");
-            return ExitCode::from(2);
-        }
+        write(folder, kind, seed, &program(kind, &text, train, more))?;
     }
-    ExitCode::SUCCESS
+    Ok(())
 }

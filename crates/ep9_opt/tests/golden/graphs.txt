@@ -346,7 +346,7 @@ function 1: 2 parameters, 0 registers
 b0 @0
   v1 = Param(a0) : tagged any unknown
   v2 = Param(a1) : tagged any unknown
-  v3 = CheckArray(packed-int32|holey-int32|packed-elements|holey-elements) v1 : tagged array runtime ; f0 slot 0
+  v3 = CheckArray() v1 : tagged array runtime ; f0 slot 0
   v4 = CheckInt32 v2 : int32 int32 runtime ; f0 slot 0
   v5 = LoadElement(values) v3 v4 : tagged any runtime ; f0 slot 0
   Return v5
@@ -361,7 +361,7 @@ b0 @0 -> b1
   v25 = ConstInt32(0) : int32 int32 proven
   v7 = CheckArray(packed-int32|holey-int32|packed-double|holey-double|packed-elements|holey-elements) v1 : tagged array runtime ; f6 slot 0
   v8 = ArrayLength v7 : int32 int32 unknown
-  v26 = DoubleElements v7 : tagged other unknown
+  v26 = Elements(packed-double) v7 : tagged other unknown ; f6 slot 2
   Jump
 b1 @6 loop 1 <- b0 b2 -> b2 b3 ; entry f0
   v5 = Phi v24 v14 : float64 number proven
@@ -397,7 +397,7 @@ b0 @0 -> b1
   v7 = CheckArray(packed-int32|holey-int32|packed-double|holey-double|packed-elements|holey-elements, store) v1 : tagged array runtime ; f7 slot 0
   v8 = ArrayLength v7 : int32 int32 unknown
   v13 = CheckNumber v2 : float64 number runtime ; f7 slot 3
-  v25 = DoubleElements v7 : tagged other unknown
+  v25 = Elements(packed-double) v7 : tagged other unknown ; f7 slot 2
   Jump
 b1 @3 loop 1 <- b0 b2 -> b2 b3 ; entry f0
   v6 = Phi v24 v18 : int32 int32 runtime in 0..=2147483647

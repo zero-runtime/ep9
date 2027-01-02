@@ -316,3 +316,9 @@ pub const MODULE: BuiltinModule = BuiltinModule {
     intrinsics: INTRINSICS,
     props: PROPS,
 };
+
+// Compiled code knows this getter by its number: it reads the length of the view itself.
+const _: () = assert!(
+    MODULE.id(def::LENGTH).bits() as u32 == ep9_vm::layout::BUILTIN_TYPED_ARRAY_LENGTH,
+    "the id of get length"
+);

@@ -44,6 +44,9 @@ fn ops(g: &Graph) -> Vec<String> {
                     | Op::Return
                     | Op::Branch
                     | Op::Poll { .. }
+                    | Op::BudgetLoad
+                    | Op::BudgetPoll { .. }
+                    | Op::BudgetStore
                     | Op::SlotLoad(_)
                     | Op::FrameWord(_)
                     | Op::UnitConst(_)
@@ -283,7 +286,16 @@ const MEMORY: &[Row] = &[
         &[&[DOUBLES, N(1.0)]],
         "CheckArray CheckNumber StoreElement",
     ),
-    ("a[9] = b", &[&[INTS, N(1.0)]], "Step(step1)"),
+    (
+        "a[9] = b",
+        &[&[INTS, N(1.0)]],
+        "CheckArray CheckGrows GrowElement",
+    ),
+    (
+        "a[a.length] = b",
+        &[&[INTS, N(1.0)]],
+        "CheckArray ArrayLength CheckArray CheckGrows GrowElement",
+    ),
     // A store has no implicit bits: this one never ran.
     ("a[0] = b", &[], "Step(step1)"),
     ("a.x", &[&[O(&[("x", U)])]], "CheckShape LoadField"),

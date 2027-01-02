@@ -16,7 +16,7 @@
 //! | A1 | A value that is not in a register is a constant, or in its home, or in its slot. So to take a register away costs nothing at that place: the next reader finds the value |
 //! | A2 | A slot is written once, just below the definition: it is right at each later place. In a loop that is one store in a round, and no store at each reader |
 //! | A3 | The register that goes is the one whose value has the farthest next use in a register. A use past a table call counts as far: no register lives over it. A use behind the loop counts as farther than one in the next round |
-//! | A4 | A loop header has the values in registers that its loop reads most, but some registers stay free for the body. A loop with a table call in each round has only phis there: any other value would be loaded again anyway |
+//! | A4 | A loop header has the values in registers that its loop reads most, but some registers stay free for the body: as many as the values and the temps of the body take at one node, and at most `RESERVE` ([`Scan::body`]). A loop with a table call in each round has only phis there: any other value would be loaded again anyway |
 //! | A5 | Two values share a slot if their intervals, taken with no holes, do not meet |
 //! | A6 | Every choice is by a number and then by the order of the registers or of the nodes (rule K9) |
 
@@ -30,9 +30,9 @@ use crate::pass::sync::Homes;
 use crate::request::Refusal;
 
 use super::intervals::{Intervals, Range, intervals};
-use super::{Allocation, Loc, MAX_SPILLS, Move, takes_const};
+use super::{Allocation, Loc, MAX_SPILLS, Move, needs, takes_const};
 
-/// The general and the double registers that a loop header leaves to the body.
+/// The most general and double registers that a loop header leaves to the body.
 const RESERVE: (usize, usize) = (3, 3);
 /// Added to the distance of a use that a table call comes before.
 const LOST: u32 = 1 << 24;
@@ -141,7 +141,7 @@ impl<'a> Scan<'a> {
                     hot.push(at);
                 }
                 for (i, &v) in g.node(n).ins.iter().enumerate() {
-                    if !(takes_const(op, i) && g.const_node(v)) {
+                    if !(takes_const(op, i) && g.const_node(v) || g.unread(n, i)) {
                         uses[v.index()].push(at);
                     }
                 }
@@ -460,12 +460,10 @@ impl<'a> Scan<'a> {
         };
         let mut file = File::EMPTY;
         let mut later = Vec::new();
-        let limit = |class: Class| {
-            let (n, keep) = match class {
-                Class::Gp => (self.machine.gp.len(), RESERVE.0),
-                Class::Fp => (self.machine.fp.len(), RESERVE.1),
-            };
-            if header.is_some() { n - keep } else { n }
+        let keep = header.map_or((0, 0), |l| self.body(l));
+        let limit = |class: Class| match class {
+            Class::Gp => self.machine.gp.len() - keep.0,
+            Class::Fp => self.machine.fp.len() - keep.1,
         };
         let mut count = [0usize; 2];
         for &(_, _, v) in &wanted {
@@ -513,6 +511,67 @@ impl<'a> Scan<'a> {
             }
         }
         file
+    }
+
+    /// Rule A4: the general and the double registers that the values and the temps of the body of the loop `l`
+    /// take at one node, next to the values of the header.
+    fn body(&self, l: usize) -> (usize, usize) {
+        let (g, span) = (self.g, self.spans[l]);
+        let of = &self.passed.analysis.loops[l];
+        let hot = self.hot.partition_point(|&h| h < span.from);
+        if self.hot.get(hot).is_some_and(|&h| h < span.to) {
+            return RESERVE;
+        }
+        // Each phi of the header with the end of its last range.
+        let phis: Vec<(NodeId, u32)> = (self.live.list.iter())
+            .filter(|x| g.node(x.value).op == Op::Phi && g.node(x.value).block == of.header)
+            .map(|x| (x.value, x.ranges.last().map_or(0, |r| r.to)))
+            .collect();
+        // By number: the values that the body made and that live there.
+        let mut live = vec![[0i32; 2]; (span.to - span.from) as usize + 1];
+        let place = |n: u32| (n.clamp(span.from, span.to) - span.from) as usize;
+        for x in &self.live.list {
+            let node = g.node(x.value);
+            let inside = of.blocks.contains(&node.block);
+            if !inside || node.op == Op::Phi && node.block == of.header {
+                continue;
+            }
+            // The next value of a phi takes the register of the phi if nothing reads the old one any more.
+            let made = self.live.at[x.value.index()] + 2;
+            let takes = |&(p, end): &(NodeId, u32)| end <= made && g.node(p).ins.contains(&x.value);
+            if phis.iter().any(takes) {
+                continue;
+            }
+            let class = usize::from(self.class(x.value) == Class::Fp);
+            for r in &x.ranges {
+                live[place(r.from)][class] += 1;
+                live[place(r.to)][class] -= 1;
+            }
+        }
+        let (mut now, mut most) = ([0i32; 2], [0i32; 2]);
+        let mut from = 0;
+        for &b in &of.blocks {
+            for &n in &g.block(b).nodes {
+                let at = self.live.at[n.index()];
+                let (read, written) = (place(at), place(at + 1));
+                // The blocks of a loop are in order, and so are the numbers.
+                for d in live.get(from..=read).unwrap_or_default() {
+                    now = [now[0] + d[0], now[1] + d[1]];
+                }
+                from = from.max(read + 1);
+                let needs = needs(self.machine, g, n);
+                let fixed = usize::from(needs.fixed.is_some()) + needs.clobbers.len();
+                let own = [usize::from(needs.gp_temps) + fixed, needs.fp_temps.into()];
+                // The result lives with the inputs that live on, and with the temps.
+                let after = live.get(from..=written).unwrap_or_default();
+                let after = after.iter().fold(now, |a, d| [a[0] + d[0], a[1] + d[1]]);
+                for (k, most) in most.iter_mut().enumerate() {
+                    *most = (*most).max(now[k].max(after[k]) + own[k] as i32);
+                }
+            }
+        }
+        let most = most.map(|m| usize::try_from(m).unwrap_or(0));
+        (most[0].min(RESERVE.0), most[1].min(RESERVE.1))
     }
 
     /// Rule A4: each value with how often its loop reads it, and its first use there.
@@ -670,11 +729,11 @@ impl<'a> Scan<'a> {
         }
         let node = g.node(n);
         let op = &node.op;
-        let needs = (self.machine.needs)(op);
+        let needs = needs(self.machine, g, n);
         let at = self.live.at[n.index()];
         let guard = op.is_guard();
         let hot = op.safepoint() == Safepoint::Hot;
-        let state: Vec<NodeId> = g.frame_of(n).into_iter().flat_map(|s| s.values()).collect();
+        let state: Vec<NodeId> = g.frame_of(n).into_iter().flat_map(|s| s.words()).collect();
         let old = *file;
         let clobbers: Vec<Loc> = needs.clobbers.iter().map(|&r| Loc::Gp(r)).collect();
         let fixed = needs
@@ -736,7 +795,8 @@ impl<'a> Scan<'a> {
         let mut locked = taken.clone();
         for pass in 0..2 {
             for (i, &v) in node.ins.iter().enumerate() {
-                if fixed.is_some_and(|f| f.0 == i) || (takes_const(op, i) && g.const_node(v)) {
+                let constant = takes_const(op, i) && g.const_node(v);
+                if fixed.is_some_and(|f| f.0 == i) || constant || g.unread(n, i) {
                     continue;
                 }
                 let found = self.find(file, v, &clobbers);
@@ -787,13 +847,15 @@ impl<'a> Scan<'a> {
                     Loc::Fp(r) => fp_temps.contains(&r),
                     _ => false,
                 };
+                let same = ins.first().copied().filter(|_| op.in_place());
                 let open = |l: Loc| {
                     !temp(l)
                         && !clobbers.contains(&l)
                         && match file.get(l) {
                             None => !fixed.is_some_and(|f| f.1 == l),
                             Some(v) => {
-                                !(self.wanted(v, at, b, after) || guard && state.contains(&v))
+                                let named = guard && state.contains(&v) && same != Some(l);
+                                !(self.wanted(v, at, b, after) || named)
                                     || (!ins.contains(&l) && self.find(file, v, &[l]).is_some())
                             }
                         }
@@ -820,7 +882,7 @@ impl<'a> Scan<'a> {
         let mut places = Vec::with_capacity(state.len());
         for &v in &state {
             let mut not = clobbers.clone();
-            if guard {
+            if guard && !(op.in_place() && out == ins.first().copied()) {
                 not.extend(out);
             }
             let l = match self.find(file, v, &not) {

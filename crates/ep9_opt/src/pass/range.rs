@@ -4,6 +4,7 @@
 //! ```text
 //!  guess   the claims of the loop phis: the values at the entry, wider in each round until they hold
 //!  sharpen two more rounds from there: a limit of the loop goes into the claim
+//!  low     Int32Add -> Int32AddLow where only bit operations read the sum (`low.rs`); then the search again
 //!  use     Int32Add -> Int32AddIn ; Int32Mul -> MulZero, MulWide, MulIn ; LoadElement -> inside
 //! ```
 //!
@@ -13,10 +14,13 @@
 //! | S2 | An operation that lost its last check is no guard: it has no state, so its result can go away, and the values of the state need no place |
 //! | S3 | The first time a claim grows, it takes what one round of the loop gives: a mask or a remainder is in it already. After that it grows to the next step (0, then the end of int32), so the rounds end soon. After `ROUNDS` rounds each claim that is there is dropped |
 //! | S4 | Only `run` makes these ops: `build`, `hoist` and `gvn` see the checked forms |
+//! | S5 | A [`Op::CheckIndex`] goes away if it is inside for each view op that takes it, at the place of that op: then they take the index itself and are `inside`. `verify` asks the same question for each of them |
 
 use crate::ir::analysis::Analysis;
 use crate::ir::range::{Range, Ranges, sees_zero};
 use crate::ir::{Graph, Int32Op, NodeId, Op};
+use crate::pass::forms::Subst;
+use crate::pass::low;
 
 /// The most rounds of the search.
 const ROUNDS: usize = 8;
@@ -29,13 +33,19 @@ pub fn run(g: &mut Graph) {
     }
     let a = Analysis::new(g);
     let mut ranges = Ranges::new(g, &a);
-    let claims = search(g, &mut ranges);
+    let mut claims = search(g, &mut ranges);
+    let low = low::run(g, &a, &work, &ranges);
+    if !low.is_empty() {
+        // The range of such an operation is wider than that of one with a check.
+        claims = search(g, &mut ranges);
+        low::exact(g, &ranges, &low);
+    }
     // The checks with a range as their reason.
     let mut zeros = Vec::new();
     let mut new: Vec<(NodeId, Op)> = Vec::new();
     for n in work {
         let op = match g.node(n).op {
-            Op::Int32(op) => {
+            Op::Int32(op) if !op.is_low() => {
                 let Some(l) = ranges.leaves(g, n) else {
                     continue;
                 };
@@ -50,13 +60,15 @@ pub fn run(g: &mut Graph) {
                 }
                 Op::Int32(op)
             }
-            Op::LoadElement { stores, .. } if ranges.is_inside(g, n) => Op::LoadElement {
+            Op::LoadElement { stores, kinds, .. } if ranges.is_inside(g, n) => Op::LoadElement {
                 stores,
                 inside: true,
+                kinds,
             },
-            Op::StoreElement { stores, .. } if ranges.is_inside(g, n) => Op::StoreElement {
+            Op::StoreElement { stores, kinds, .. } if ranges.is_inside(g, n) => Op::StoreElement {
                 stores,
                 inside: true,
+                kinds,
             },
             op => op,
         };
@@ -64,10 +76,12 @@ pub fn run(g: &mut Graph) {
             new.push((n, op));
         }
     }
+    let gone = indexes(g, &ranges, &mut new);
     for &(n, op) in &new {
         put(g, n, op);
     }
-    let mut changed = !new.is_empty();
+    gone.apply(g);
+    let mut changed = !new.is_empty() || !low.is_empty();
     if !zeros.is_empty() {
         // Without the states of the checks that are gone.
         let sees = sees_zero(g);
@@ -91,8 +105,56 @@ fn can_change(op: Op) -> bool {
     match op {
         Op::Int32(op) => op.free() != op,
         Op::LoadElement { inside, .. } | Op::StoreElement { inside, .. } => !inside,
+        Op::CheckIndex => true,
         _ => false,
     }
+}
+
+/// A [`Op::CheckIndex`] with the view ops that it is for.
+struct Group {
+    check: NodeId,
+    /// Each op is inside by the ranges.
+    inside: bool,
+    /// The ops, as they are with no check.
+    ops: Vec<(NodeId, Op)>,
+}
+
+/// Rule S5: the view ops that are inside go to `new`, and the checks of their indexes go away.
+fn indexes(g: &Graph, ranges: &Ranges<'_>, new: &mut Vec<(NodeId, Op)>) -> Subst {
+    let mut gone = Subst::new(g);
+    // In the order of the graph.
+    let mut checks: Vec<Group> = Vec::new();
+    for n in g.order() {
+        let node = g.node(n);
+        let inside = match node.op {
+            Op::CheckIndex => {
+                checks.push(Group {
+                    check: n,
+                    inside: true,
+                    ops: Vec::new(),
+                });
+                continue;
+            }
+            Op::LoadView { ty, .. } => Op::LoadView { ty, inside: true },
+            Op::StoreView { ty, .. } => Op::StoreView { ty, inside: true },
+            _ => continue,
+        };
+        let index = node.ins.get(1).copied();
+        if let Some(c) = checks.iter_mut().find(|c| Some(c.check) == index) {
+            c.inside &= ranges.is_inside(g, n);
+            c.ops.push((n, inside));
+        }
+    }
+    for c in checks {
+        if let Some(&index) = g.node(c.check).ins.first()
+            && c.inside
+            && !c.ops.is_empty()
+        {
+            gone.set(c.check, index);
+            new.extend(c.ops);
+        }
+    }
+    gone
 }
 
 /// Rule S2.

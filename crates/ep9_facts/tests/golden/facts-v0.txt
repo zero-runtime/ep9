@@ -20,22 +20,22 @@ shapes 16
 records 30
   f1 slot 0 Call flags={} confidence=0: count=9 polymorphic [js:self#2, js:a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5#7, builtin:3.5] result={int32,double}
   f1 slot 1 LoadNamed flags={exited} confidence=0: polymorphic [s0 missing depth=1, s2 own-field 1, s3 proto-field depth=1 3 at=6 holds builtin:0.9, s14 getter depth=0 js:self#3] values={int32,undefined}
-  f1 slot 2 LoadKeyed flags={ran} confidence=128: polymorphic [s2 array-length, s15 element dictionary] values={int32,double,undefined,null,boolean,string,symbol,bigint,plain-object,array,function,other-object} keys={index,name} hint={array,out-of-bounds,hole} kinds={packed-int32,holey-elements}
+  f1 slot 2 LoadKeyed flags={ran} confidence=128: polymorphic [s2 array-length, s15 element dictionary] values={int32,double,undefined,null,boolean,string,symbol,bigint,plain-object,array,function,other-object} keys={index,name} hint={array,out-of-bounds,hole} kinds={packed-int32,holey-elements} views={}
   f1 slot 3 StoreNamed flags={} confidence=0: monomorphic [s2 add-field s3 2] values={double}
-  f1 slot 4 StoreKeyed flags={} confidence=0: monomorphic [s14 setter depth=2 js:a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5#7] values={string} keys={symbol,other} hint={object,primitive} kinds={}
+  f1 slot 4 StoreKeyed flags={} confidence=0: monomorphic [s14 setter depth=2 js:a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5#7] values={string} keys={symbol,other} hint={object,primitive} kinds={} views={uint8}
   f1 slot 5 DefineNamedOwn flags={} confidence=0: megamorphic [] values={function}
-  f1 slot 6 DefineKeyedOwn flags={} confidence=0: uninitialized [] values={} keys={} hint={} kinds={}
+  f1 slot 6 DefineKeyedOwn flags={} confidence=0: uninitialized [] values={} keys={} hint={} kinds={} views={}
   f2 slot 0 LoadGlobal flags={} confidence=0: bindings={lexical,data-property} values={plain-object}
   f2 slot 1 LoadGlobalInsideTypeof flags={} confidence=0: bindings={missing} values={undefined}
   f2 slot 2 StoreGlobal flags={} confidence=0: bindings={accessor-property} at=slots+9 values={null,boolean}
-  f2 slot 3 HasKeyed flags={} confidence=0: monomorphic [s0 string-length] values={} keys={name} hint={string} kinds={dictionary}
+  f2 slot 3 HasKeyed flags={} confidence=0: monomorphic [s0 string-length] values={} keys={name} hint={string} kinds={dictionary} views={}
   f2 slot 4 BinaryOp flags={exited,ran} confidence=255: {int32,int32-overflow,number,oddball,string,bigint,other}
   f2 slot 5 CompareOp flags={ran} confidence=1: {int32,number,boolean,nullish,atom,string,symbol,bigint,receiver,other}
   f2 slot 6 TypeOf flags={} confidence=0: {symbol,bigint,array,other-object}
   f3 slot 0 InstanceOf flags={} confidence=0: monomorphic [js:self#2]
   f3 slot 1 Literal flags={} confidence=0: count=3 shape=s2 elements=packed-int32
   f3 slot 2 CloneObject flags={} confidence=0: polymorphic [s2 -> s0, s14 -> s15]
-  f3 slot 3 StoreInArrayLiteral flags={} confidence=0: polymorphic [s3 element holey-double, s15 generic] values={int32} keys={index} hint={array} kinds={holey-double}
+  f3 slot 3 StoreInArrayLiteral flags={} confidence=0: polymorphic [s3 element holey-double, s15 generic] values={int32} keys={index} hint={array} kinds={holey-double} views={}
   f3 slot 4 ForIn flags={} confidence=0: {enum-cache-keys-and-indices,any}
   f3 slot 5 JumpLoop flags={} confidence=0: back-edges=16909060
   f3 slot 6 CreateClosure flags={} confidence=0: closures=one
@@ -44,7 +44,7 @@ records 30
   f4 slot 2 CreateClosure flags={} confidence=0: closures=none
   f4 slot 3 ForIn flags={} confidence=0: {enum-cache-keys}
   f4 slot 4 Literal flags={} confidence=0: count=1 shape=s6 elements=holey-elements
-  f4 slot 5 LoadKeyed flags={} confidence=0: polymorphic [s5 element holey-int32, s7 element packed-double, s8 element packed-elements, s9 generic] values={int32} keys={index} hint={array} kinds={packed-double}
-  f4 slot 6 StoreKeyed flags={} confidence=0: polymorphic [s1 generic, s10 element none, s11 element packed-int32] values={} keys={index} hint={array,object,string,primitive,out-of-bounds,hole} kinds={packed-int32,holey-int32,packed-double,holey-double,packed-elements,holey-elements,dictionary}
+  f4 slot 5 LoadKeyed flags={} confidence=0: polymorphic [s5 element holey-int32, s7 element packed-double, s8 element packed-elements, s9 generic] values={int32} keys={index} hint={array} kinds={packed-double} views={many}
+  f4 slot 6 StoreKeyed flags={} confidence=0: polymorphic [s1 generic, s10 element none, s11 element packed-int32] values={} keys={index} hint={array,object,string,primitive,out-of-bounds,hole} kinds={packed-int32,holey-int32,packed-double,holey-double,packed-elements,holey-elements,dictionary} views={int8,uint8,uint8-clamped,int16,uint16,int32,uint32,bigint64,biguint64,float16,float32,float64,many}
   f4 slot 7 Literal flags={} confidence=0: count=2 shape=s4 elements=holey-int32
   f4 slot 8 LoadNamed flags={} confidence=0: polymorphic [s12 string-length, s13 generic] values={}

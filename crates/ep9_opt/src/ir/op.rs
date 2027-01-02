@@ -11,19 +11,24 @@
 //!              CheckString CheckObject CheckTag CheckIs Float64ToInt32      guard   -
 //!              CheckTarget CheckIter                                        guard   -
 //!              CheckKnown CheckPrototype                                    guard   reads
+//!              CheckView CheckIndex CheckUint32                             guard   -
+//!              CheckGetter                                                  guard   reads
 //!  int32       Int32(And Or Xor Shl Sar Min Max Imul) Clz32                 -       -
 //!              Int32(Add Sub Mul Div Mod Shr)                               guard   -
 //!  double      Float64(Add Sub Mul Div Min Max) Float64Neg Int32ToFloat64   -       -
+//!              Uint32ToFloat64 ClampToUint8                                 -       -
 //!              Float64Fn(Sqrt Abs Floor Ceil Trunc Round Fround Sign)       -       -
 //!              Float64Call(Sin Cos Pow Mod ..): a routine of the VM         -       -
 //!  compare     CompareInt32 CompareFloat64 IsTrue IsFalse IsNullish         -       -
 //!              RefEqual BoolNot Float64ToBool Is Truthy IsTarget
 //!  box         BoxInt32 BoxFloat64 BoxBool                                  -       -
-//!  memory      LoadField LoadSlotsField ArrayLength DoubleElements          -       reads
+//!  memory      LoadField LoadSlotsField ArrayLength Elements                -       reads
 //!              LoadElement LoadContextSlot LoadCases                        guard   reads
 //!              StoreElement StoreCases StoreContextSlot                     guard   reads, writes
 //!              StoreField AddField                                          -       reads, writes
 //!              NewObject InitField                                          -       -
+//!              ViewLength ViewData LoadView                                 -       reads
+//!              StoreView                                                    -       writes
 //!              StringLength                                                 -       -
 //!              CodeUnit                                                     yes     cold
 //!  safepoints  Step StepBranch CallAny                                      T0      writes all
@@ -42,7 +47,7 @@
 use core::fmt;
 
 use ep9_bytecode::Register;
-use ep9_facts::{ElementsKind, ElementsKindSet};
+use ep9_facts::{ElementsKind, ElementsKindSet, ViewSet};
 
 use super::ty::{Repr, Ty};
 use super::{CaseList, CellRef, IdSet, ShapeSpan};
@@ -94,11 +99,17 @@ pub enum Int32Op {
     ModIn,
     /// [`Int32Op::Shr`] whose result has no sign bit.
     ShrIn,
+    /// The low 32 bits of a sum: each use reads no more of it (`ir/low.rs`).
+    AddLow,
+    /// The low 32 bits of a difference.
+    SubLow,
+    /// The low 32 bits of a product.
+    MulLow,
 }
 
 impl Int32Op {
     /// Every operation.
-    pub const ALL: [Int32Op; 21] = [
+    pub const ALL: [Int32Op; 24] = [
         Int32Op::And,
         Int32Op::Or,
         Int32Op::Xor,
@@ -120,14 +131,17 @@ impl Int32Op {
         Int32Op::MulWide,
         Int32Op::ModIn,
         Int32Op::ShrIn,
+        Int32Op::AddLow,
+        Int32Op::SubLow,
+        Int32Op::MulLow,
     ];
 
-    /// The operation with every check: another name for one of the last seven.
+    /// The operation with every check: another name for one of the last ten.
     pub const fn checked(self) -> Int32Op {
         match self {
-            Int32Op::AddIn => Int32Op::Add,
-            Int32Op::SubIn => Int32Op::Sub,
-            Int32Op::MulIn | Int32Op::MulZero | Int32Op::MulWide => Int32Op::Mul,
+            Int32Op::AddIn | Int32Op::AddLow => Int32Op::Add,
+            Int32Op::SubIn | Int32Op::SubLow => Int32Op::Sub,
+            Int32Op::MulIn | Int32Op::MulZero | Int32Op::MulWide | Int32Op::MulLow => Int32Op::Mul,
             Int32Op::ModIn => Int32Op::Mod,
             Int32Op::ShrIn => Int32Op::Shr,
             op => op,
@@ -144,6 +158,21 @@ impl Int32Op {
             Int32Op::Shr => Int32Op::ShrIn,
             op => op,
         }
+    }
+
+    /// The low 32 bits of a sum, of a difference or of a product.
+    pub const fn low(self) -> Option<Int32Op> {
+        match self.checked() {
+            Int32Op::Add => Some(Int32Op::AddLow),
+            Int32Op::Sub => Some(Int32Op::SubLow),
+            Int32Op::Mul => Some(Int32Op::MulLow),
+            _ => None,
+        }
+    }
+
+    /// True for an op that [`Int32Op::low`] gives.
+    pub const fn is_low(self) -> bool {
+        matches!(self, Int32Op::AddLow | Int32Op::SubLow | Int32Op::MulLow)
     }
 
     /// True if the op needs no guard: the result is an int32 for any inputs, or for those that it has.
@@ -163,6 +192,9 @@ impl Int32Op {
                 | Int32Op::MulIn
                 | Int32Op::ModIn
                 | Int32Op::ShrIn
+                | Int32Op::AddLow
+                | Int32Op::SubLow
+                | Int32Op::MulLow
         )
     }
 
@@ -207,7 +239,9 @@ impl Int32Op {
             }
             Int32Op::Min => Some(if a < b { a } else { b }),
             Int32Op::Max => Some(if a > b { a } else { b }),
-            Int32Op::Imul => Some(a.wrapping_mul(b)),
+            Int32Op::Imul | Int32Op::MulLow => Some(a.wrapping_mul(b)),
+            Int32Op::AddLow => Some(a.wrapping_add(b)),
+            Int32Op::SubLow => Some(a.wrapping_sub(b)),
         }
     }
 
@@ -235,6 +269,9 @@ impl Int32Op {
             Int32Op::MulWide => "MulWide",
             Int32Op::ModIn => "ModIn",
             Int32Op::ShrIn => "ShrIn",
+            Int32Op::AddLow => "AddLow",
+            Int32Op::SubLow => "SubLow",
+            Int32Op::MulLow => "MulLow",
         }
     }
 }
@@ -619,6 +656,24 @@ impl Stores {
         }
     }
 
+    /// The kinds whose cell has one of the forms.
+    pub fn kinds(self) -> ElementsKindSet {
+        let all = ElementsKind::ALL.iter().map(|&k| ElementsKindSet::of(k));
+        let mine = all.filter(|&k| match Stores::of(k) {
+            Some(form) => self == Stores::Both || self == form,
+            None => false,
+        });
+        mine.fold(ElementsKindSet::EMPTY, ElementsKindSet::union)
+    }
+
+    /// The forms that are in both.
+    pub fn intersect(self, o: Stores) -> Option<Stores> {
+        match (self, o) {
+            (Stores::Both, s) | (s, Stores::Both) => Some(s),
+            (a, b) => (a == b).then_some(a),
+        }
+    }
+
     /// The name in a printed graph.
     pub const fn name(self) -> &'static str {
         match self {
@@ -627,6 +682,127 @@ impl Stores {
             Stores::Both => "both",
         }
     }
+}
+
+/// The element type of a typed array whose element is one load or store (rule W1 of `build/view.rs`). The
+/// numbers are the places in spec Table 71, which are those of the VM: the kind byte of a view is that of the
+/// first view and this number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ViewType {
+    /// Int8Array.
+    Int8 = 0,
+    /// Uint8Array.
+    Uint8 = 1,
+    /// Uint8ClampedArray.
+    Uint8Clamped = 2,
+    /// Int16Array.
+    Int16 = 3,
+    /// Uint16Array.
+    Uint16 = 4,
+    /// Int32Array.
+    Int32 = 5,
+    /// Uint32Array.
+    Uint32 = 6,
+    /// Float32Array.
+    Float32 = 10,
+    /// Float64Array.
+    Float64 = 11,
+}
+
+impl ViewType {
+    /// Every type.
+    pub const ALL: [ViewType; 9] = [
+        ViewType::Int8,
+        ViewType::Uint8,
+        ViewType::Uint8Clamped,
+        ViewType::Int16,
+        ViewType::Uint16,
+        ViewType::Int32,
+        ViewType::Uint32,
+        ViewType::Float32,
+        ViewType::Float64,
+    ];
+
+    /// The one type of the set, if it has a plain form.
+    pub fn of(set: ViewSet) -> Option<ViewType> {
+        let one = |t: &ViewType| ViewSet::from_bits(1 << t.number()) == Some(set);
+        ViewType::ALL.into_iter().find(one)
+    }
+
+    /// The place in spec Table 71.
+    pub const fn number(self) -> u8 {
+        self as u8
+    }
+
+    /// The bytes of an element, as a power of 2.
+    pub const fn shift(self) -> u8 {
+        match self {
+            ViewType::Int8 | ViewType::Uint8 | ViewType::Uint8Clamped => 0,
+            ViewType::Int16 | ViewType::Uint16 => 1,
+            ViewType::Int32 | ViewType::Uint32 | ViewType::Float32 => 2,
+            ViewType::Float64 => 3,
+        }
+    }
+
+    /// The form of an element. The one of a Uint32Array is the int32 with the same bits: a
+    /// [`Op::Uint32ToFloat64`] or a [`Op::CheckUint32`] of it is the number.
+    pub const fn repr(self) -> Repr {
+        match self {
+            ViewType::Float32 | ViewType::Float64 => Repr::Float64,
+            _ => Repr::Int32,
+        }
+    }
+
+    /// The int32 of the element with these bits. For the types with [`Repr::Int32`].
+    pub const fn int32(self, bits: u64) -> i32 {
+        match self {
+            ViewType::Int8 => bits as i8 as i32,
+            ViewType::Uint8 | ViewType::Uint8Clamped => bits as u8 as i32,
+            ViewType::Int16 => bits as i16 as i32,
+            ViewType::Uint16 => bits as u16 as i32,
+            _ => bits as i32,
+        }
+    }
+
+    /// The double of the element with these bits. For the types with [`Repr::Float64`].
+    pub fn float64(self, bits: u64) -> f64 {
+        match self {
+            ViewType::Float32 => f64::from(f32::from_bits(bits as u32)),
+            _ => f64::from_bits(bits),
+        }
+    }
+
+    /// The bits of an element that gets the double `v`: one NaN, as T0 writes it.
+    pub fn bits_of(self, v: f64) -> u64 {
+        match self {
+            ViewType::Float32 if v.is_nan() => u64::from(f32::NAN.to_bits()),
+            ViewType::Float32 => u64::from((v as f32).to_bits()),
+            _ if v.is_nan() => f64::NAN.to_bits(),
+            _ => v.to_bits(),
+        }
+    }
+
+    /// The name in a printed graph.
+    pub const fn name(self) -> &'static str {
+        match self {
+            ViewType::Int8 => "int8",
+            ViewType::Uint8 => "uint8",
+            ViewType::Uint8Clamped => "uint8-clamped",
+            ViewType::Int16 => "int16",
+            ViewType::Uint16 => "uint16",
+            ViewType::Int32 => "int32",
+            ViewType::Uint32 => "uint32",
+            ViewType::Float32 => "float32",
+            ViewType::Float64 => "float64",
+        }
+    }
+}
+
+/// ToUint8Clamp of a double: 0 for a NaN, and a half goes to the even number.
+pub fn clamp_to_uint8(v: f64) -> i32 {
+    // A NaN stays one, and its int32 is 0.
+    v.clamp(0.0, 255.0).round_ties_even() as i32
 }
 
 /// The runtime table entry that runs one instruction in T0. The three have one ABI:
@@ -760,8 +936,13 @@ impl Mem {
     pub const FRAME: Mem = Mem(1 << 7);
     /// The state of the validity cells: which objects are on a prototype chain, and what they have.
     pub const CHAIN: Mem = Mem(1 << 8);
+    /// The bytes and the length that a typed array has: only JS and the host change them (a buffer that is
+    /// detached).
+    pub const VIEW: Mem = Mem(1 << 9);
+    /// The bytes of the buffers: two typed arrays can be on the same ones.
+    pub const BYTES: Mem = Mem(1 << 10);
     /// Everything.
-    pub const ALL: Mem = Mem(0x1FF);
+    pub const ALL: Mem = Mem(0x7FF);
 
     /// The classes of both.
     pub const fn union(self, o: Mem) -> Mem {
@@ -846,7 +1027,8 @@ pub enum Op {
     },
     /// The Value is an Array and its elements kind is one of `kinds`.
     CheckArray {
-        /// The kinds that pass. A dictionary is never one of them.
+        /// The kinds that pass. A dictionary is never one of them. The empty set asks for no kind: any Array
+        /// passes.
         kinds: ElementsKindSet,
         /// True for the array of a store: a frozen array leaves too.
         writable: bool,
@@ -894,6 +1076,22 @@ pub enum Op {
     /// The result object of a step of such an iterator, which nobody makes: `build/iter.rs` answers each read of
     /// it, so no node takes it.
     IterResult,
+    // typed arrays (build/view.rs)
+    /// The Value is a typed array of this type, or of any type for `None`. It has a fixed length below 2^31, or 0
+    /// since its buffer was detached, and its bytes are not shared. None of that ever changes, but for that 0.
+    CheckView(Option<ViewType>),
+    /// The int32 index of the inputs `index, length` is not negative and below the length.
+    CheckIndex,
+    /// The int32 is not negative: then the number with its bits, as a uint32, is the int32.
+    CheckUint32,
+    /// The Value is an object with the shape of the IC entry at `cell`, and the handler of the entry is a getter
+    /// that lies on its prototype chain now: the builtin with this function id.
+    CheckGetter {
+        /// The key word of the feedback slot.
+        cell: CellRef,
+        /// The word of the FunctionInfo that names the builtin.
+        getter: u32,
+    },
 
     // ---- int32 ----
     /// An int32 operation.
@@ -912,6 +1110,11 @@ pub enum Op {
     Float64Fn(FloatFn),
     /// A function of one or two doubles, by a call of the VM ([`FloatCall`]).
     Float64Call(FloatCall),
+    // typed arrays (build/view.rs)
+    /// The double of the uint32 with the bits of an int32.
+    Uint32ToFloat64,
+    /// ToUint8Clamp of a double ([`clamp_to_uint8`]).
+    ClampToUint8,
 
     // ---- compare ----
     /// Two int32 values.
@@ -959,20 +1162,27 @@ pub enum Op {
     },
     /// The `length` of an Array.
     ArrayLength,
-    /// The elements cell of an Array if it is a cell of doubles and `length` is not above its
-    /// capacity; else 0. Never in a frame state. Only the element ops take it: with a cell they
-    /// test the bounds by `length` and the hole; with 0 they do the full test.
-    DoubleElements,
-    /// `array[index]`, inputs `array, index` and a [`Op::DoubleElements`] or not. Leaves when the
+    /// The address of element 0 of the elements cell of an Array that has room for each index below `length`.
+    /// Leaves when the array has another kind or the cell has less room; an array with the length 0 passes with any cell,
+    /// and then the result is 0. Never in a frame state. Only the element ops take it: they test the bounds
+    /// by `length` and the hole.
+    Elements {
+        /// The kinds that pass, never a dictionary. With kinds of both forms of the cell the lowest bit of the
+        /// result is set for a cell of Values.
+        kinds: ElementsKindSet,
+    },
+    /// `array[index]`, inputs `array, index` and a [`Op::Elements`] or not. Leaves when the
     /// index is not in the bounds, when the element is a hole, when the cell is of no form in
-    /// `stores`, and, for a Float64 result, when the element is no number.
+    /// `stores`, and, for a Float64 or an Int32 result, when the element is no such number.
     LoadElement {
         /// The forms of the elements cell.
         stores: Stores,
         /// The index is below `length` and not negative, so there is no test of it (rule V13 of `verify`).
         inside: bool,
+        /// The kinds that the site saw: a hint for [`Op::Elements`], no claim.
+        kinds: ElementsKindSet,
     },
-    /// `array[index] = value`, inputs `array, index, value` and a [`Op::DoubleElements`] or not. It
+    /// `array[index] = value`, inputs `array, index, value` and a [`Op::Elements`] or not. It
     /// leaves as [`Op::LoadElement`] does: only an element that is there takes the store. A value
     /// that the cell can not take as it is (a kind change, or a store barrier that must run) goes
     /// through `step1` in a cold block.
@@ -981,6 +1191,19 @@ pub enum Op {
         stores: Stores,
         /// The index is below `length` and not negative, so there is no test of it (rule V13 of `verify`).
         inside: bool,
+        /// The kinds that the site saw: a hint for [`Op::Elements`], no claim.
+        kinds: ElementsKindSet,
+    },
+    // ---- elements that are not there (build/elem.rs) ----
+    /// The input, below a [`Op::CheckArray`]: an extensible array that is no prototype, in a realm where no
+    /// prototype has an index key. So a store of an element that is not there runs no JS.
+    CheckGrows,
+    /// `array[index] = value`, inputs `array, index, value`: also into a hole and at the length. What needs
+    /// another kind or another elements cell goes through `step1` in a cold block. It leaves for an index
+    /// that is negative or 2^30 and more.
+    GrowElement {
+        /// The forms of the elements cell.
+        stores: Stores,
     },
     /// Slot `index` of the context `depth` steps out from the input. Leaves when a cell on the way
     /// is no context or has no such slot. The slot may hold the hole.
@@ -1055,6 +1278,28 @@ pub enum Op {
         /// The field.
         at: FieldAt,
     },
+    // typed arrays (build/view.rs)
+    /// The length of a typed array below its [`Op::CheckView`].
+    ViewLength,
+    /// The address of element 0 of a typed array below its [`Op::CheckView`]. With no bytes it is no address, and
+    /// then the length is 0. Never in a frame state: only the view ops take it. The bytes live as long as a state
+    /// of T0 can read them (rule W6 of `build/view.rs`).
+    ViewData,
+    /// The element of the inputs `data, index`. The index is a [`Op::CheckIndex`] by the length of the same
+    /// view, or it is `inside`.
+    LoadView {
+        /// The type.
+        ty: ViewType,
+        /// The index is below the length and not negative, so there is no test of it (rule V13 of `verify`).
+        inside: bool,
+    },
+    /// The element of the inputs `data, index, value` gets the value: the low bits of an int32, or a double.
+    StoreView {
+        /// The type.
+        ty: ViewType,
+        /// As [`Op::LoadView`].
+        inside: bool,
+    },
 
     // ---- safepoints ----
     /// The instruction in T0. The input is the accumulator, if it is live into the instruction (with
@@ -1080,6 +1325,15 @@ pub enum Op {
         /// The feedback slot of the `JumpLoop`.
         slot: u32,
     },
+    /// The budget of the isolate, as a word (`pass/poll.rs`).
+    BudgetLoad,
+    /// The poll of a loop that has the budget in a register: the input less 1, or the budget after the poll.
+    BudgetPoll {
+        /// The feedback slot of the `JumpLoop`.
+        slot: u32,
+    },
+    /// The budget of the isolate gets the input.
+    BudgetStore,
 
     // ---- control ----
     /// To the only successor.
@@ -1125,6 +1379,7 @@ impl Op {
             | Op::Poll { .. }
             | Op::NewObject { .. }
             | Op::CheckKnown(_)
+            | Op::BudgetLoad
             | Op::Jump
             | Op::Exit => (0, 0),
             Op::CallAny => (0, 1),
@@ -1167,10 +1422,20 @@ impl Op {
             | Op::LoadField { .. }
             | Op::LoadSlotsField { .. }
             | Op::ArrayLength
-            | Op::DoubleElements
+            | Op::Elements { .. }
             | Op::LoadContextSlot { .. }
             | Op::StringLength
             | Op::LoadCases(_)
+            | Op::CheckView(_)
+            | Op::CheckGrows
+            | Op::CheckUint32
+            | Op::CheckGetter { .. }
+            | Op::Uint32ToFloat64
+            | Op::ClampToUint8
+            | Op::ViewLength
+            | Op::ViewData
+            | Op::BudgetPoll { .. }
+            | Op::BudgetStore
             | Op::Branch
             | Op::Return => (1, 1),
             Op::Int32(_)
@@ -1183,7 +1448,10 @@ impl Op {
             | Op::StoreCases { .. }
             | Op::StoreContextSlot { .. }
             | Op::CodeUnit
-            | Op::AddField { .. } => (2, 2),
+            | Op::AddField { .. }
+            | Op::CheckIndex
+            | Op::LoadView { .. } => (2, 2),
+            Op::StoreView { .. } | Op::GrowElement { .. } => (3, 3),
             Op::LoadElement { .. } => (2, 3),
             Op::StoreElement { .. } => (3, 4),
             Op::Step { .. } | Op::StepBranch { .. } | Op::LeaveT0 => (0, 1),
@@ -1202,14 +1470,22 @@ impl Op {
             | Op::Float64Call(_)
             | Op::CompareFloat64(_)
             | Op::Float64ToBool
+            | Op::ClampToUint8
             | Op::BoxFloat64 => Takes::Is(Repr::Float64),
-            Op::Int32(_) | Op::Clz32 | Op::Int32ToFloat64 | Op::CompareInt32(_) | Op::BoxInt32 => {
-                Takes::Is(Repr::Int32)
-            }
+            Op::Int32(_)
+            | Op::Clz32
+            | Op::Int32ToFloat64
+            | Op::CompareInt32(_)
+            | Op::CheckIndex
+            | Op::CheckUint32
+            | Op::Uint32ToFloat64
+            | Op::BoxInt32 => Takes::Is(Repr::Int32),
+            Op::LoadView { .. } | Op::StoreView { .. } if i == 1 => Takes::Is(Repr::Int32),
+            Op::StoreView { ty, .. } if i == 2 => Takes::Is(ty.repr()),
             Op::BoolNot | Op::BoxBool | Op::Branch => Takes::Is(Repr::Bool),
             Op::LoadElement { .. } | Op::CodeUnit if i == 1 => Takes::Is(Repr::Int32),
-            Op::StoreElement { .. } if i == 1 => Takes::Is(Repr::Int32),
-            Op::StoreElement { .. } if i == 2 => Takes::Number,
+            Op::StoreElement { .. } | Op::GrowElement { .. } if i == 1 => Takes::Is(Repr::Int32),
+            Op::StoreElement { .. } | Op::GrowElement { .. } if i == 2 => Takes::Number,
             Op::StoreField { .. }
             | Op::InitField { .. }
             | Op::StoreCases { .. }
@@ -1227,7 +1503,7 @@ impl Op {
     pub const fn gives(&self, r: Repr) -> bool {
         match self {
             Op::Phi => r.is_js(),
-            Op::LoadElement { .. } => matches!(r, Repr::Tagged | Repr::Float64),
+            Op::LoadElement { .. } => matches!(r, Repr::Tagged | Repr::Float64 | Repr::Int32),
             _ => self.repr() as u8 == r as u8,
         }
     }
@@ -1263,12 +1539,19 @@ impl Op {
             | Op::BoxBool
             | Op::LoadField { .. }
             | Op::LoadSlotsField { .. }
-            | Op::DoubleElements
+            | Op::Elements { .. }
             | Op::LoadElement { .. }
             | Op::LoadContextSlot { .. }
             | Op::NewObject { .. }
+            | Op::CheckView(_)
+            | Op::CheckGrows
+            | Op::CheckGetter { .. }
+            | Op::ViewData
+            | Op::BudgetLoad
+            | Op::BudgetPoll { .. }
             | Op::Step { .. }
             | Op::CallAny => Repr::Tagged,
+            Op::LoadView { ty, .. } => ty.repr(),
             Op::ConstInt32(_)
             | Op::CheckInt32
             | Op::TruncateInt32
@@ -1276,6 +1559,10 @@ impl Op {
             | Op::Float64ToInt32
             | Op::Int32(_)
             | Op::Clz32
+            | Op::CheckIndex
+            | Op::CheckUint32
+            | Op::ClampToUint8
+            | Op::ViewLength
             | Op::ArrayLength
             | Op::StringLength
             | Op::CodeUnit => Repr::Int32,
@@ -1285,6 +1572,7 @@ impl Op {
             | Op::Float64Neg
             | Op::Float64Fn(_)
             | Op::Float64Call(_)
+            | Op::Uint32ToFloat64
             | Op::Int32ToFloat64 => Repr::Float64,
             Op::CheckBool
             | Op::CompareInt32(_)
@@ -1306,8 +1594,11 @@ impl Op {
             | Op::StoreCases { .. }
             | Op::StoreContextSlot { .. }
             | Op::AddField { .. }
+            | Op::GrowElement { .. }
+            | Op::StoreView { .. }
             | Op::StepBranch { .. }
             | Op::Poll { .. }
+            | Op::BudgetStore
             | Op::Jump
             | Op::Branch
             | Op::Return
@@ -1343,9 +1634,17 @@ impl Op {
             | Op::Int32(_)
             | Op::Clz32
             | Op::BoxInt32
+            | Op::CheckIndex
+            | Op::CheckUint32
+            | Op::ClampToUint8
+            | Op::ViewLength
             | Op::ArrayLength
             | Op::StringLength
             | Op::CodeUnit => Ty::INT32,
+            Op::LoadView { ty, .. } => match ty.repr() {
+                Repr::Int32 => Ty::INT32,
+                _ => Ty::NUMBER,
+            },
             Op::ConstFloat64(_)
             | Op::CheckNumber
             | Op::Float64(_)
@@ -1353,6 +1652,7 @@ impl Op {
             | Op::Float64Fn(_)
             | Op::Float64Call(_)
             | Op::Int32ToFloat64
+            | Op::Uint32ToFloat64
             | Op::BoxFloat64 => Ty::NUMBER,
             Op::CheckBool
             | Op::CompareInt32(_)
@@ -1383,10 +1683,16 @@ impl Op {
             Op::CheckTag(false) => first.without(Ty::NUMBER),
             Op::CheckIs(_) => first.intersect(Ty::CELL),
             Op::CheckTarget(_) => first.intersect(Ty::FUNCTION),
-            Op::CheckArray { .. } => first.intersect(Ty::ARRAY),
-            Op::DoubleElements => Ty::OTHER,
+            Op::CheckArray { .. } | Op::CheckGrows => first.intersect(Ty::ARRAY),
+            Op::CheckView(_) => first.intersect(Ty::OBJECT),
+            Op::CheckGetter { .. } => first.intersect(Ty::RECEIVER),
+            Op::Elements { .. } | Op::ViewData | Op::BudgetLoad | Op::BudgetPoll { .. } => {
+                Ty::OTHER
+            }
             Op::LoadElement { stores, .. } => {
-                if repr as u8 == Repr::Float64 as u8 || *stores == Stores::Doubles {
+                if repr as u8 == Repr::Int32 as u8 {
+                    Ty::INT32
+                } else if repr as u8 == Repr::Float64 as u8 || *stores == Stores::Doubles {
                     Ty::NUMBER
                 } else {
                     Ty::ANY
@@ -1402,8 +1708,11 @@ impl Op {
             | Op::StoreCases { .. }
             | Op::StoreContextSlot { .. }
             | Op::AddField { .. }
+            | Op::GrowElement { .. }
+            | Op::StoreView { .. }
             | Op::StepBranch { .. }
             | Op::Poll { .. }
+            | Op::BudgetStore
             | Op::Jump
             | Op::Branch
             | Op::Return
@@ -1434,6 +1743,8 @@ impl Op {
             | Op::Float64Fn(_)
             | Op::Float64Call(_)
             | Op::Int32ToFloat64
+            | Op::Uint32ToFloat64
+            | Op::ClampToUint8
             | Op::CompareInt32(_)
             | Op::CompareFloat64(_)
             | Op::IsTrue
@@ -1486,6 +1797,13 @@ impl Op {
             | Op::StoreCases { .. }
             | Op::StoreContextSlot { .. }
             | Op::CodeUnit
+            | Op::CheckView(_)
+            | Op::CheckIndex
+            | Op::CheckUint32
+            | Op::CheckGetter { .. }
+            | Op::CheckGrows
+            | Op::GrowElement { .. }
+            | Op::Elements { .. }
             | Op::Exit => true,
             Op::Int32(o) => !o.proven(),
             _ => false,
@@ -1497,7 +1815,9 @@ impl Op {
         match self {
             Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Safepoint::Hot,
             Op::Poll { .. }
+            | Op::BudgetPoll { .. }
             | Op::StoreElement { .. }
+            | Op::GrowElement { .. }
             | Op::StoreField { barrier: true, .. }
             | Op::StoreCases { barrier: true, .. }
             | Op::StoreContextSlot { barrier: true, .. }
@@ -1536,16 +1856,20 @@ impl Op {
             Op::CheckShape { .. } | Op::CheckShapes(_) => Mem::SHAPE,
             Op::CheckValid { .. } | Op::CheckKnown(_) => Mem::CHAIN,
             Op::CheckArray { .. } => Mem::KIND,
+            Op::CheckGrows => Mem::KIND.union(Mem::CHAIN),
             Op::LoadField { .. } | Op::LoadSlotsField { .. } => Mem::FIELD,
             Op::CheckPrototype { .. } => Mem::FIELD.union(Mem::SHAPE),
             Op::ArrayLength => Mem::LENGTH,
-            Op::DoubleElements => Mem::STORE.union(Mem::LENGTH),
-            Op::LoadElement { .. } | Op::StoreElement { .. } => {
+            Op::Elements { .. } => Mem::STORE.union(Mem::LENGTH),
+            Op::LoadElement { .. } | Op::StoreElement { .. } | Op::GrowElement { .. } => {
                 Mem::STORE.union(Mem::LENGTH).union(Mem::ELEMENT)
             }
             Op::LoadContextSlot { .. } => Mem::CONTEXT,
             Op::LoadCases(_) => Mem::SHAPE.union(Mem::FIELD).union(Mem::CHAIN),
             Op::StoreCases { .. } => Mem::SHAPE,
+            Op::CheckGetter { .. } => Mem::SHAPE.union(Mem::CHAIN),
+            Op::ViewLength | Op::ViewData => Mem::VIEW,
+            Op::LoadView { .. } => Mem::BYTES,
             Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Mem::ALL,
             _ => Mem::NONE,
         }
@@ -1564,9 +1888,16 @@ impl Op {
                 .union(Mem::STORE)
                 .union(Mem::SHAPE)
                 .union(Mem::CHAIN),
+            Op::GrowElement { .. } => Mem::ELEMENT
+                .union(Mem::KIND)
+                .union(Mem::STORE)
+                .union(Mem::SHAPE)
+                .union(Mem::CHAIN)
+                .union(Mem::LENGTH),
             Op::StoreField { .. } | Op::StoreCases { .. } => Mem::FIELD,
             Op::StoreContextSlot { .. } => Mem::CONTEXT,
             Op::AddField { .. } => Mem::FIELD.union(Mem::SHAPE),
+            Op::StoreView { .. } => Mem::BYTES,
             Op::Step { .. } | Op::StepBranch { .. } | Op::CallAny | Op::LeaveT0 => Mem::ALL,
             _ => Mem::NONE,
         }
@@ -1584,7 +1915,10 @@ impl Op {
         !self.is_guard()
             && !self.is_effect()
             && !self.is_terminator()
-            && !matches!(self, Op::Poll { .. })
+            && !matches!(
+                self,
+                Op::Poll { .. } | Op::BudgetPoll { .. } | Op::BudgetStore
+            )
     }
 
     /// True if the value of the node is an input that a check passed on: the JS value of the two is
@@ -1598,6 +1932,7 @@ impl Op {
                 | Op::CheckNotHole
                 | Op::CheckShape { .. }
                 | Op::CheckArray { .. }
+                | Op::CheckGrows
                 | Op::CheckShapes(_)
                 | Op::CheckString
                 | Op::CheckObject
@@ -1605,11 +1940,34 @@ impl Op {
                 | Op::CheckIs(_)
                 | Op::CheckTarget(_)
                 | Op::CheckIter
+                | Op::CheckView(_)
+                | Op::CheckIndex
+                | Op::CheckGetter { .. }
                 | Op::Float64ToInt32
                 | Op::Int32ToFloat64
                 | Op::BoxInt32
                 | Op::BoxFloat64
                 | Op::BoxBool
+        )
+    }
+
+    /// The check gives its input as it is, and the code moves it after the last exit: the result may be in the
+    /// register of the input, also if a state names that.
+    pub const fn in_place(&self) -> bool {
+        matches!(
+            self,
+            Op::CheckInt32
+                | Op::CheckNotHole
+                | Op::CheckShape { .. }
+                | Op::CheckArray { .. }
+                | Op::CheckGrows
+                | Op::CheckShapes(_)
+                | Op::CheckString
+                | Op::CheckObject
+                | Op::CheckTag(_)
+                | Op::CheckIs(_)
+                | Op::CheckView(_)
+                | Op::CheckIndex
         )
     }
 
@@ -1648,6 +2006,16 @@ impl Op {
             Op::CheckTag(false) => "CheckNoNumber",
             Op::CheckIs(_) => "CheckIs",
             Op::Float64ToInt32 => "Float64ToInt32",
+            Op::CheckView(_) => "CheckView",
+            Op::CheckIndex => "CheckIndex",
+            Op::CheckUint32 => "CheckUint32",
+            Op::CheckGetter { .. } => "CheckGetter",
+            Op::Uint32ToFloat64 => "Uint32ToFloat64",
+            Op::ClampToUint8 => "ClampToUint8",
+            Op::ViewLength => "ViewLength",
+            Op::ViewData => "ViewData",
+            Op::LoadView { .. } => "LoadView",
+            Op::StoreView { .. } => "StoreView",
             Op::Int32(_) => "Int32",
             Op::Clz32 => "Clz32",
             Op::Float64(_) => "Float64",
@@ -1671,9 +2039,11 @@ impl Op {
             Op::LoadField { .. } => "LoadField",
             Op::LoadSlotsField { .. } => "LoadSlotsField",
             Op::ArrayLength => "ArrayLength",
-            Op::DoubleElements => "DoubleElements",
+            Op::Elements { .. } => "Elements",
             Op::LoadElement { .. } => "LoadElement",
             Op::StoreElement { .. } => "StoreElement",
+            Op::CheckGrows => "CheckGrows",
+            Op::GrowElement { .. } => "GrowElement",
             Op::LoadContextSlot { .. } => "LoadContextSlot",
             Op::StoreContextSlot { .. } => "StoreContextSlot",
             Op::StringLength => "StringLength",
@@ -1690,6 +2060,9 @@ impl Op {
             Op::StepBranch { .. } => "StepBranch",
             Op::CallAny => "CallAny",
             Op::Poll { .. } => "Poll",
+            Op::BudgetLoad => "BudgetLoad",
+            Op::BudgetPoll { .. } => "BudgetPoll",
+            Op::BudgetStore => "BudgetStore",
             Op::Jump => "Jump",
             Op::Branch => "Branch",
             Op::Return => "Return",
@@ -1763,6 +2136,12 @@ impl fmt::Display for OpText {
                 }
                 f.write_str(if writable { ", store)" } else { ")" })
             }
+            Op::CheckView(ty) => write!(f, "{name}({})", ty.map_or("any", ViewType::name)),
+            Op::CheckGetter { cell, getter } => write!(f, "{name}({cell}, {getter:#x})"),
+            Op::LoadView { ty, inside } | Op::StoreView { ty, inside } => {
+                let inside = if inside { ", inside" } else { "" };
+                write!(f, "{name}({}{inside})", ty.name())
+            }
             Op::Int32(o) => write!(f, "{name}{}", o.name()),
             Op::Float64(o) => write!(f, "{name}{}", o.name()),
             Op::Float64Fn(o) => write!(f, "{name}{}", o.name()),
@@ -1773,9 +2152,17 @@ impl fmt::Display for OpText {
             Op::LoadField { offset } | Op::LoadSlotsField { offset } => {
                 write!(f, "{name}(+{offset})")
             }
-            Op::LoadElement { stores, inside } | Op::StoreElement { stores, inside } => {
+            Op::LoadElement { stores, inside, .. } | Op::StoreElement { stores, inside, .. } => {
                 let inside = if inside { ", inside" } else { "" };
                 write!(f, "{name}({}{inside})", stores.name())
+            }
+            Op::GrowElement { stores } => write!(f, "{name}({})", stores.name()),
+            Op::Elements { kinds } => {
+                write!(f, "{name}(")?;
+                for (i, k) in kinds.kinds().enumerate() {
+                    write!(f, "{}{}", if i > 0 { "|" } else { "" }, k.name())?;
+                }
+                f.write_str(")")
             }
             Op::LoadContextSlot { depth, index } => write!(f, "{name}(^{depth}, {index})"),
             Op::Step { entry, writes } => {
@@ -1786,7 +2173,7 @@ impl fmt::Display for OpText {
                 f.write_str(")")
             }
             Op::StepBranch { entry } => write!(f, "{name}({})", entry.name()),
-            Op::Poll { slot } => write!(f, "{name}(slot {slot})"),
+            Op::Poll { slot } | Op::BudgetPoll { slot } => write!(f, "{name}(slot {slot})"),
             _ => f.write_str(name),
         }
     }

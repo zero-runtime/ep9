@@ -18,7 +18,7 @@
 //! | P3 | A slot whose check failed in 2 codes of the function has no check in the next one. The second code must be newer than the first failure: an older one has the record of that time too, and says nothing about the wider form |
 //! | P4 | A function gets [`MAX`] codes at most; then it stays in T1 (in T0 with a forced tier) |
 //! | P6 | A frame that is still in a loop when its function has T2 code gets code of its own for that loop, in form T: it goes on there at the header ([`LoopCode`]). An exit goes to T0. The next poll of the loop goes into the T1 code, whose steps leave the record of the new case, and the one after it into T2 code again |
-//! | P7 | A function whose T1 text does not pay gets it all the same after many samples (`choose::pays_in_t2`): its steps leave the records that T2 needs. If T2 refuses it, it goes back to T0 |
+//! | P7 | A function whose T1 text does not pay by itself gets it all the same if T2 can do it better (`choose::pays_in_t2`): one with elements of typed arrays, which T2 code reads inline, or one that is still in T0 after many samples. The steps of its T1 text leave the records that T2 needs, and T0 leaves few of them. If T2 refuses it, it goes back to T0 |
 //! | P5 | A refusal is for ever, but the one for no room in the code memory |
 //! | P8 | T0 keeps no record of a double, and T1 code does. So a compile that takes the body of a function with no code gives that function T1 code and waits for one sample (once per code). Without the records a double looks like an int32: the check in the body fails, and the call that failed has no body in any later code |
 

@@ -72,6 +72,10 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         // the test itself: the compare that made it stays next to the branch (rule T3).
         O::JumpIfFalse if b.g.node(b.form(acc)).repr == Repr::Bool => Some(Test::Node(b.form(acc))),
         O::JumpIfTrue => Some(is_boolean(b, acc, true)),
+        // The key of `a[k] += v`: an object would run its `toString` first.
+        O::JumpIfJSReceiver if b.ty(acc).disjoint(Ty::RECEIVER.union(Ty::OTHER)) => {
+            Some(Test::Is(false))
+        }
         // Rule T9.
         O::JumpIfJSReceiver if b.ty(acc).is(Ty::RECEIVER) => Some(Test::Is(true)),
         O::JumpIfJSReceiver if b.ty(acc).disjoint(Ty::RECEIVER) => None,

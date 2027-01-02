@@ -17,6 +17,7 @@
 //! | O7 | A read of a name on an object that the step does not know ([`Heap::holders`]): the object is one of those that have a field of that name, if they are at most as many as a value names. Not for a name that an object of the engine has as well: `length` and `get` of a built-in object, `value` of a step of an iterator, `writable` of a descriptor ([`OF_ENGINE`]) |
 
 use ep9_bytecode::{Constant, Instructions, Opcode, ScopeKind};
+use ep9_facts::ViewSet;
 
 use crate::builtins::{BUILTINS, Builtin, NUMBERS, Owner};
 use crate::map::Map;
@@ -58,8 +59,8 @@ pub(crate) enum Thing {
     Map(Site),
     /// `Set`, `WeakSet`.
     Set(Site),
-    /// A typed array, by the kinds of its elements.
-    Typed(u32),
+    /// A typed array, by the kinds of its elements and the type of them.
+    Typed(u32, ViewSet),
     Promise(Site),
     /// The generator object of a function.
     Generator(Fun),
@@ -768,7 +769,7 @@ impl Heap {
             Thing::Array(_) | Thing::Entry(_) => Err(Some(Owner::Arr)),
             Thing::Map(_) => Err(Some(Owner::Map)),
             Thing::Set(_) => Err(Some(Owner::Set)),
-            Thing::Typed(_) => Err(Some(Owner::Typed)),
+            Thing::Typed(..) => Err(Some(Owner::Typed)),
             Thing::Promise(_) => Err(Some(Owner::Promise)),
             Thing::RegExp => Err(Some(Owner::RegExp)),
             Thing::Builtin(row) => Err(BUILTINS[row as usize].members.or(Some(Owner::Function))),
@@ -897,7 +898,7 @@ impl Heap {
     pub fn load(&mut self, o: Obj, n: Name) -> Val {
         match (self.thing(o), n) {
             (Thing::Array(_), name::LENGTH) => return Val::of(INT | VARIES),
-            (Thing::Typed(_), name::LENGTH) => return Val::of(INT | VARIES),
+            (Thing::Typed(..), name::LENGTH) => return Val::of(INT | VARIES),
             (Thing::Map(_) | Thing::Set(_), name::SIZE) => return Val::of(INT | VARIES),
             (Thing::Func(_), name::LENGTH) => return Val::of(INT),
             (Thing::Func(f), name::PROTOTYPE) if self.own(o, n).is_none() => {
@@ -972,11 +973,11 @@ impl Heap {
             }
             Thing::Iterator(o, over) => match (self.thing(o), over) {
                 (Thing::Map(_), Over::Keys) => self.element(o, name::KEY),
-                (Thing::Array(_) | Thing::Typed(_), Over::Keys) => Val::of(INT | VARIES),
+                (Thing::Array(_) | Thing::Typed(..), Over::Keys) => Val::of(INT | VARIES),
                 (_, Over::Entries) => self.val(Thing::Entry(o)),
                 (Thing::Entry(m), Over::Values) => self.pair(m, k),
                 (Thing::Array(_), Over::Values) => self.place(o, k),
-                (Thing::Typed(bits), Over::Values) => Val::of(bits | VARIES),
+                (Thing::Typed(bits, _), Over::Values) => Val::of(bits | VARIES),
                 (Thing::Set(_) | Thing::Map(_), _) => self.element(o, name::ELEMENT),
                 // No object: the characters of a string.
                 (Thing::None, _) => Val::of(STRING),
@@ -994,7 +995,7 @@ impl Heap {
             _ => Val::of(INT | VARIES),
         };
         let value = match self.thing(m) {
-            Thing::Typed(bits) => Val::of(bits | VARIES),
+            Thing::Typed(bits, _) => Val::of(bits | VARIES),
             _ => self.element(m, name::ELEMENT),
         };
         match k {
@@ -1047,15 +1048,23 @@ impl Heap {
     }
 
     /// The elements of a typed array with this constructor.
-    pub fn typed(name: &str) -> Option<u32> {
-        Some(match name {
-            "Float64Array" | "Float32Array" => FRACTION,
-            "Int32Array" => FULL,
-            "Uint32Array" => WIDE,
-            "Int16Array" | "Uint16Array" | "Int8Array" | "Uint8Array" | "Uint8ClampedArray" => INT,
-            "BigInt64Array" | "BigUint64Array" => BIGINT,
+    pub fn typed(name: &str) -> Option<Thing> {
+        let (kinds, ty) = match name {
+            "Float64Array" => (FRACTION, ViewSet::FLOAT64),
+            "Float32Array" => (FRACTION, ViewSet::FLOAT32),
+            "Float16Array" => (FRACTION, ViewSet::FLOAT16),
+            "Int32Array" => (FULL, ViewSet::INT32),
+            "Uint32Array" => (WIDE, ViewSet::UINT32),
+            "Int16Array" => (INT, ViewSet::INT16),
+            "Uint16Array" => (INT, ViewSet::UINT16),
+            "Int8Array" => (INT, ViewSet::INT8),
+            "Uint8Array" => (INT, ViewSet::UINT8),
+            "Uint8ClampedArray" => (INT, ViewSet::UINT8_CLAMPED),
+            // As a run says it.
+            "BigInt64Array" | "BigUint64Array" => (BIGINT, ViewSet::MANY),
             _ => return None,
-        })
+        };
+        Some(Thing::Typed(kinds, ty))
     }
 
     pub fn builtin(&self, row: u16) -> &'static Builtin {

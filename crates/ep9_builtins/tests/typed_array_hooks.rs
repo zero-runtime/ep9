@@ -185,7 +185,10 @@ fn check_view_facts(src: &str, stress: bool) {
         assert_eq!(s.proto, ProtoRef::Intrinsic(*proto as u32), "{name}");
         assert_eq!(s.elements, None, "{name}");
         assert!(s.keys.is_empty(), "{name}");
-        assert_eq!(c.access, Access::Generic, "{name}: the length getter");
+        let length = ep9_vm::layout::BUILTIN_TYPED_ARRAY_LENGTH as u16;
+        let getter = ep9_facts::FunctionRef::Builtin(length);
+        let access = Access::Getter { depth: 2, getter };
+        assert_eq!(c.access, access, "{name}: the length getter");
     }
     let c = named("own");
     assert_eq!(c.receiver.kind, ObjectKind::TypedArray);

@@ -32,7 +32,7 @@ use ep9_facts::{Access, FieldRep, ObjectKind, PropertyCase, PropertyFacts, SlotF
 
 use super::{Builder, Done, field, leaf, make};
 use crate::ir::{Case, FieldAt, Get, Guard, IdSet, NodeId, Op, Repr, Ty};
-use crate::request::{LiveAccess, LiveCase, OptLayout, Refusal};
+use crate::request::{LiveAccess, LiveCase, OptLayout, Refusal, Target};
 
 /// The most rows of a typed site: the IC has at most 4 cases.
 const MOST: usize = 4;
@@ -379,6 +379,10 @@ pub(super) fn store(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         if let Some((to, valid)) = add {
             if let Some(cell) = valid {
                 b.valid(cell, cell, guard)?;
+            }
+            // In a unit the link of the next shape can have none yet.
+            if b.req.target != Target::Jit {
+                b.check(Op::CheckKnown(to), &[], guard)?;
             }
             let value = b.fitting(value, fits, guard)?;
             let from = b.g.ids_of(ids).to_vec();

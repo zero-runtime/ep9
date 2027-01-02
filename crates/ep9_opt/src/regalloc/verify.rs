@@ -27,7 +27,7 @@ use crate::mach::{Machine, Out};
 use crate::pass::Passed;
 use crate::pass::sync::Homes;
 
-use super::{Allocation, Loc, Move, takes_const};
+use super::{Allocation, Loc, Move, needs, takes_const};
 
 /// What is wrong with an allocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,20 +198,24 @@ impl Walk<'_> {
             .g
             .frame_of(n)
             .into_iter()
-            .flat_map(|s| s.values())
+            .flat_map(|s| s.words())
             .collect();
         if a.ins.len() != node.ins.len() || a.state.len() != state.len() {
             return Err(Wrong::Shape(n));
         }
         self.moves(n, &a.before, held, homes)?;
-        for (&v, &loc) in node.ins.iter().zip(&a.ins) {
+        for (i, (&v, &loc)) in node.ins.iter().zip(&a.ins).enumerate() {
+            // Rule K12.
+            if loc == Loc::Const && self.g.unread(n, i) {
+                continue;
+            }
             self.holds(n, v, loc, held, homes)?;
             if loc != Loc::Const {
                 self.class(n, loc, self.g.node(v).repr)?;
             }
         }
         for (i, &loc) in a.ins.iter().enumerate() {
-            if loc == Loc::Const && !takes_const(&node.op, i) {
+            if loc == Loc::Const && !takes_const(&node.op, i) && !self.g.unread(n, i) {
                 return Err(Wrong::Class(n, loc));
             }
         }
@@ -220,7 +224,7 @@ impl Walk<'_> {
         }
 
         // What the op takes for itself.
-        let needs = (self.machine.needs)(&node.op);
+        let needs = needs(self.machine, self.g, n);
         let temps = a.gp_temps.len() == usize::from(needs.gp_temps)
             && a.fp_temps.len() == usize::from(needs.fp_temps);
         if !temps {
@@ -256,7 +260,10 @@ impl Walk<'_> {
             }
             own.push(l);
         }
-        for l in own.iter().chain(&a.out) {
+        let same = a
+            .out
+            .filter(|&l| node.op.in_place() && a.ins.first() == Some(&l));
+        for l in own.iter().chain(a.out.iter().filter(|&&l| same != Some(l))) {
             // The exit stub and the cold block read the state after the op began.
             if a.state.contains(l) && node.frame.is_some() && node.op.is_guard() {
                 return Err(Wrong::Clash(n, *l));

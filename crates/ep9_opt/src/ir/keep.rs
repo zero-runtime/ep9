@@ -20,6 +20,8 @@
 //! | K5 | `hoist` asks the same question the other way round: may `what` move above `by`? So a load of the place that a store writes is never kept, but for rule K6 |
 //! | K7 | The fields of an iterator ([`Op::CheckIter`]) are no properties: no named access of any object is at the place of one. So a store into an iterator changes only loads from iterators, and a store into a property changes none of those |
 //! | K6 | Two objects that have, at one time, shapes from two sets with nothing in common are two objects. The set of an object is that of the check that it went through ([`Graph::shapes_of`]). Between two steps an object keeps its shape, but for an added field and for an array: the ids of both are in [`Graph::loose`], and a set with one of them says nothing. At a step nothing holds anyway |
+//! | K9 | A store of an element changes no named property, also where its slow arm changes the kind of an array that is a prototype. A field store writes no accessor. So a [`Op::CheckGetter`] still holds for what it is asked. An added field can be on the object of the check itself |
+//! | K8 | A [`Op::GrowElement`] is about an array that is no prototype. So it makes no index key on a prototype, and [`Op::CheckGrows`] holds below it. The array can get the kind DICTIONARY: its elements cell then has no room, so each element op leaves, and its length stays below 2^30 + 1 |
 
 use super::analysis::Analysis;
 use super::hash::Set;
@@ -51,10 +53,15 @@ impl Graph {
         match (by.op, what) {
             // Rule K2.
             (
-                Op::StoreElement { .. },
-                Op::CheckArray { .. } | Op::CheckShape { .. } | Op::CheckShapes(_),
+                Op::StoreElement { .. } | Op::GrowElement { .. },
+                Op::CheckArray { .. }
+                | Op::CheckGrows
+                | Op::CheckShape { .. }
+                | Op::CheckShapes(_)
+                // Rule K9.
+                | Op::CheckGetter { .. },
             )
-            | (Op::AddField { .. }, Op::CheckArray { .. }) => true,
+            | (Op::AddField { .. }, Op::CheckArray { .. } | Op::CheckGrows) => true,
             (Op::AddField { from, .. }, Op::CheckShapes(ids)) => {
                 let from = self.ids_of(from);
                 !self.ids_of(ids).iter().any(|id| from.contains(id))
@@ -148,12 +155,14 @@ impl Graph {
         self.loose.extend(ids);
     }
 
-    /// The inputs under which an earlier node of `op` is found. A field load reads the object: which
-    /// check of it is the input says nothing.
+    /// The inputs under which an earlier node of `op` is found. A field load and the length of a typed array
+    /// read the object: which check of it is the input says nothing.
     pub fn key(&self, op: Op, ins: &[NodeId]) -> Ins {
         let mut key = Ins::new(ins);
-        if matches!(op, Op::LoadField { .. } | Op::LoadSlotsField { .. })
-            && let Some(o) = key.first_mut()
+        if matches!(
+            op,
+            Op::LoadField { .. } | Op::LoadSlotsField { .. } | Op::ViewLength
+        ) && let Some(o) = key.first_mut()
             && let JsValue::Node(root) = self.js(*o)
         {
             *o = root;

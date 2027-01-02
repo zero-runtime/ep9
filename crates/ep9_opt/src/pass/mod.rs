@@ -1,12 +1,12 @@
 //! The passes between `build` and `regalloc`, in one fixed order.
 //!
 //! ```text
-//!  Graph ──> repr ──> hoist ──> gvn ──> range ──> sink ──> dce ──> worth ──> verify ──> sync ──> Passed
-//!            forms    checks    the     checks    objects  unused  is it     the rules  what each safepoint
-//!            of phis  of loops  same    that can  that do  nodes   worth it             writes and what each
-//!                               again   not fail  not                                   exit lists
-//!                                                 leave
-//!            └───────────────────── front half ──────────────────────────┘   └────── prepare() ──────┘
+//!  Graph ──> repr ──> hoist ──> gvn ──> range ──> sink ──> names ──> dce ──> worth ──> poll ──> verify ──> sync ──> Passed
+//!            forms    checks    the     checks    objects  states    unused  is it     the       the rules  what each
+//!            of phis  of loops  same    that can  that do  name the  nodes   worth it  budget               safepoint writes
+//!                               again   not fail  not      checked                     of a                 and what each
+//!                                                 leave    value                       loop                 exit lists
+//!            └─────────────────────────────── front half ───────────────────────────────┘   └──── prepare() ────┘
 //! ```
 //!
 //! | Rule | Text |
@@ -20,6 +20,9 @@ pub mod dce;
 pub mod forms;
 pub mod gvn;
 pub mod hoist;
+pub mod low;
+pub mod names;
+pub mod poll;
 pub mod range;
 pub mod repr;
 pub mod sink;
@@ -58,9 +61,14 @@ pub fn run(g: &mut Graph, req: &CompileRequest<'_>) -> Result<Passed, Refusal> {
     check(g)?;
     sink::run(g);
     check(g)?;
+    names::run(g);
     dce::run(g);
     if !req.force && !worth::worth(g, &Analysis::new(g)) {
         return Err(Refusal::NotWorth);
+    }
+    // A measurement of loops with no poll needs those of `build`.
+    if !req.tests.no_poll {
+        poll::run(g);
     }
     prepare(g)
 }

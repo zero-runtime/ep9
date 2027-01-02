@@ -1460,7 +1460,8 @@ unsafe fn make_objects(
 
 native_fns! {
     /// [`RuntimeTableTail::deopt_code`](crate::layout::RuntimeTableTail::deopt_code): the exit of T2 code. A GC
-    /// point if the record has new objects; no JS runs.
+    /// point if the record has new objects, and in a unit if a function of its links has no vector (the accumulator
+    /// is in a local then); no JS runs.
     ///
     /// # Safety
     /// As [`rt_deopt`]; `dump` has 32 words, and word 31 is the address of the first byte of the code that

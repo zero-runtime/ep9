@@ -34,7 +34,7 @@ mod text;
 pub use bits::{
     BinaryHint, BindingSet, ClosureCount, CompareHint, ElementsKind, ElementsKindSet, FactSource,
     FieldHint, FieldRep, ForInHint, IcState, KeySet, KeyedHint, ObjectKind, PropAttrs, RecordFlags,
-    ShapeFlags, TypeSet, WellKnownSymbol,
+    ShapeFlags, TypeSet, ViewSet, WellKnownSymbol,
 };
 pub use codec::{HEADER_SIZE, offsets};
 pub use facts::{
@@ -56,7 +56,7 @@ pub use text::{schema_format_text, schema_text};
 /// |---|---|
 /// | 1 | FactSnapshot v0 (H16 v0 slot kinds, M0 week 4) |
 /// | 2 | The one month-6 bump (M6-P0; M6-PLAN-D10, V10-D58): per-record flags (H29-Q5 exit flag, MODES-D15 "ran" bit at the MODES-D17 sites) and the H30-Q1 confidence byte; `ShapeDesc` elements kind and per-key rep/const hints (M6-PLAN-D8); the keyed hint (bits 4-9) and kinds set (M6-PLAN-D4); `ElementsKind` in the VM order; `ObjectKind` arguments and typed array (M6-PLAN-D5); the open lists (MC-w23-8) |
-/// | 3 | The place of the field of a prototype and of a global binding ([`FieldPlace`]) |
+/// | 3 | The place of the field of a prototype and of a global binding ([`FieldPlace`]), the function that a field of a prototype had, and the object kinds `string` and `other`. The element types of the typed arrays at a keyed site ([`ViewSet`]) |
 pub const FACT_SCHEMA_VERSION: u32 = 3;
 
 /// The first 8 bytes of an encoded snapshot: `"\x89EP9FS\r\n"` (PNG style, like the unit and
