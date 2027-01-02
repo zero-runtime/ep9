@@ -96,6 +96,10 @@ pub struct PromiseCapability<'s> {
     pub reject: Local<'s>,
 }
 
+/// The place of a `throw` statement: [`Cx::thrown_at`].
+#[derive(Clone, Copy, Debug)]
+pub struct ThrownAt(Option<crate::runtime::Site>);
+
 impl<'s> Cx<'s> {
     // ---- records -------------------------------------------------------------------------
 
@@ -127,6 +131,34 @@ impl<'s> Cx<'s> {
         crate::debug::caught(rt);
         debug_assert!(e != 0, "a throw completion without a pending exception");
         Ok(Self::local(if e == 0 { UNDEFINED } else { e }))
+    }
+
+    /// Where a `throw` statement threw the pending exception, before [`Cx::catch_exception`] takes it: nothing for
+    /// an error of the engine or of a host function. ([`Exception::location`](crate::Exception) of an Error is the
+    /// place where it was made.) Not a GC point.
+    pub fn thrown_at(&self) -> ThrownAt {
+        ThrownAt(self.rt().shared.throw_site.get())
+    }
+
+    /// [`Cx::throw`] of a value that was caught, with its place.
+    pub fn throw_again(&mut self, v: impl Into<Local<'s>>, at: ThrownAt) -> Throw {
+        let rt = self.rt();
+        rt.throw_value(v.into().bits());
+        rt.shared.throw_site.set(at.0);
+        Throw
+    }
+
+    /// The file, the line and the column of `at`.
+    pub fn thrown_place(&self, at: ThrownAt) -> Option<crate::SourceLocation> {
+        let site = at.0?;
+        // SAFETY: sites name units of this isolate, which live until it drops.
+        let unit = unsafe { &*self.rt().unit(site.unit) };
+        let (line, column) = unit.line_column(site.offset)?;
+        Some(crate::SourceLocation {
+            file: unit.file.clone(),
+            line,
+            column,
+        })
     }
 
     // ---- built-in closures ------------------------------------------------------------------

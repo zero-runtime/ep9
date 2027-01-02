@@ -319,9 +319,10 @@ impl<'s> Rec<'s> {
     /// `t` is over, as a step of its timer threw: in node it is in no list then. The throw goes on.
     #[cold]
     fn over(&self, cx: &mut Cx<'s>, rt: &Shared, t: &Obj<'s>, throw: Throw) -> JsResult<()> {
+        let at = cx.thrown_at();
         let e = cx.catch_exception(throw)?;
         self.drop_place(cx, rt, t)?;
-        Err(cx.throw(e))
+        Err(cx.throw_again(e, at))
     }
 
     fn free(&self, cx: &mut Cx<'s>, rt: &Shared, place: u32) -> JsResult<()> {
@@ -1480,9 +1481,10 @@ fn finally<'s>(
     let Err(t) = called else {
         return after(cx);
     };
+    let at = cx.thrown_at();
     let e = cx.catch_exception(t)?;
     after(cx)?;
-    Err(cx.throw(e))
+    Err(cx.throw_again(e, at))
 }
 
 /// The timer `id` is due (the first part of its turn: the ticks and jobs run after it): node's

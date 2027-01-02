@@ -722,7 +722,7 @@ fn receive_steps<'s>(
 ) -> JsResult<Local<'s>> {
     let bytes = needs_buffer(cx, args.get(0), "Data")?;
     if let Some(id) = id_of(cx, t, this)? {
-        rt(cx)?.lp.socks(|net| net.sock_give(id, &bytes));
+        rt(cx)?.lp.socks(|net| net.sock_feed(id, &bytes));
     }
     Ok(Local::undefined())
 }

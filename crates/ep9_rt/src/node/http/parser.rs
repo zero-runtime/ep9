@@ -115,6 +115,15 @@ impl Entry {
     }
 }
 
+/// The value of `--max-http-header-size`.
+pub(super) fn max_header_size(rt: &crate::state::Shared) -> u64 {
+    let given = rt.node.whole("--max-http-header-size");
+    given
+        .and_then(|n| u64::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(MAX_HEAD)
+}
+
 /// The parsers and the lists of a runtime.
 #[derive(Default)]
 pub(crate) struct State {
@@ -131,11 +140,6 @@ pub(crate) struct State {
 }
 
 impl State {
-    /// The value of `--max-http-header-size`.
-    pub(super) fn max_header_size(&self) -> u64 {
-        MAX_HEAD
-    }
-
     /// Has a parser bytes left ([`go_on`])?
     pub(crate) fn has_rest(&self) -> bool {
         self.rest.get().is_some()
@@ -527,12 +531,9 @@ pub(super) fn start<'s>(
         cx.private_set(parser, key, kept);
     }
     unlist(cx, h, id)?;
-    let http = &shared(cx)?.http;
-    let max = if max == 0 {
-        http.max_header_size()
-    } else {
-        max
-    };
+    let rt = shared(cx)?;
+    let http = &rt.http;
+    let max = if max == 0 { max_header_size(&rt) } else { max };
     let turn = http.next_turn();
     http.with(id, |e| {
         e.parser.reset(kind, max, flags);

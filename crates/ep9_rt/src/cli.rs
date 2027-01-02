@@ -12,6 +12,12 @@
 //! (its drop costs time at exit, and the process ends anyway). `EP9_RT_TRACE=startup` prints
 //! the phases args, thread start (here), isolate, bootstrap, compile, run, loop (the runtime)
 //! and exit (here) to stderr.
+//!
+//! A process that a program of the runtime started, and one with the name `node`, has node's command line:
+//! `cli/node.rs`.
+
+mod flags;
+mod node;
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -24,6 +30,8 @@ use crate::error::{EXIT_INTERNAL, EXIT_USAGE};
 use crate::load::{OpenUnits, UnitFolder};
 use crate::options::{Entry, EntryKind, RuntimeOptions};
 use crate::runtime::{Trace, spawn};
+pub(crate) use node::allowed_in_env;
+pub use node::{CHILD_ENV, NodeOptions, is_node, is_only_node, parse_node};
 
 /// The values that a binary gives to [`main`] (or [`parse_with`] and [`run_opts`]).
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +97,10 @@ usage: {program} [options] <file> [args...]
 options:
   -e, --eval <code>    run <code>, named [eval], as node does: a classic script with require,
                        module, exports, __filename and __dirname
+  -p, --print <code>   the same, and print its value
+  -                    run the text of stdin
+  -c, --check          compile the file, do not run it
+  -r, --require <id>, --import <id>  load a module before the program
   --module             run the source as an ES module
   --script             run the source as a classic script (the form of the ep9 CLI)
   --port <N>           serve the default export of an ES module <file> that has a fetch
@@ -122,6 +134,10 @@ options:
                        --experimental-test-module-mocks, as in node
   --enable-source-maps the lines of a stack show the source that a sourceMappingURL comment names
 {addons}  --expose-gc          nothing: the function gc() is always there
+  --title=<text>, --no-warnings, --conditions=<name>, ...  the options of node that this runtime
+                       has a use for; those that it has none for are taken and do nothing. The
+                       env var NODE_OPTIONS can have them too. A process that the program
+                       starts has node's command line (process.execPath file.js, -e, -p)
   -h, --help           print this text
 
 A file runs in node's format: .mjs an ES module, .cjs CommonJS, .js by the type field of the
@@ -136,10 +152,11 @@ error, 7 = an uncaughtException listener threw, 13 = a top-level await that neve
 2 = usage or I/O error, 70 = an ep9 bug.
 globals (stage 3): setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
 clearImmediate, queueMicrotask, process, console, Ep9.serve({{ fetch, port, hostname }}),
-print(...args), gc(); require in CommonJS modules. Built-in modules: node:assert, node:buffer, node:console,
-node:crypto (createHash), node:events, node:fs, node:fs/promises, node:module, node:os, node:path,
-node:perf_hooks, node:process, node:readline, node:readline/promises, node:stream, node:test,
-node:timers, node:tty, node:url, node:util, node:v8 (startupSnapshot), node:vm.
+print(...args), gc(); require in CommonJS modules. Built-in modules: node:assert, node:buffer,
+node:child_process, node:cluster, node:console, node:crypto, node:dgram, node:events, node:fs,
+node:fs/promises, node:https, node:module, node:os, node:path, node:perf_hooks, node:process, node:readline,
+node:readline/promises, node:stream, node:test, node:timers, node:tls, node:tty, node:url, node:util, node:v8
+(startupSnapshot), node:vm.
 {extra}"
     )
 }
@@ -211,9 +228,41 @@ pub(crate) fn source_maps_flag(arg: &str) -> Option<bool> {
 /// unrecognized flag before the entry (`<file>` or `-e <code>`) together with the remaining
 /// arguments iterator: `None` treats the flag as unknown, `Some(Ok(()))` accepts it, and
 /// `Some(Err(msg))` fails parsing with `msg`.
+///
+/// The options of node that are not the front's go to [`NodeOptions`].
 pub fn parse_with(
     front: &Front,
     argv: &[String],
+    extra_flag: impl FnMut(&str, &mut std::slice::Iter<'_, String>) -> Option<Result<(), String>>,
+) -> Result<Option<RuntimeOptions>, String> {
+    parse_from(front, argv, NodeOptions::default(), extra_flag)
+}
+
+/// [`parse_with`] behind the options that the environment gives (`NODE_OPTIONS` and its like).
+pub fn parse_run(
+    front: &Front,
+    argv: &[String],
+    extra_flag: impl FnMut(&str, &mut std::slice::Iter<'_, String>) -> Option<Result<(), String>>,
+) -> Result<Option<RuntimeOptions>, String> {
+    let mut node = NodeOptions::default();
+    node.take_env(argv).map_err(|errors| errors.join("\n"))?;
+    parse_from(front, argv, node, extra_flag)
+}
+
+/// Whether `process.execArgv` shows this option of the front: node has it too.
+fn is_shown(arg: &str) -> bool {
+    arg.starts_with("--inspect")
+        || source_maps_flag(arg).is_some()
+        || ["--no-addons", "--expose-gc"]
+            .iter()
+            .any(|f| is_node_flag(arg, f))
+        || arg.contains("force-node-api-uncaught-exceptions-policy")
+}
+
+fn parse_from(
+    front: &Front,
+    argv: &[String],
+    mut node: NodeOptions,
     mut extra_flag: impl FnMut(&str, &mut std::slice::Iter<'_, String>) -> Option<Result<(), String>>,
 ) -> Result<Option<RuntimeOptions>, String> {
     let mut opts = RuntimeOptions {
@@ -224,34 +273,38 @@ pub fn parse_with(
     let mut module = false;
     let mut script = false;
     let mut entry: Option<Entry> = None;
+    let mut end_of_options = false;
     let mut inspect = crate::inspect::Flags::default();
     let mut it = argv.iter();
-    let mut flags = 0;
     while let Some(arg) = it.next() {
-        if entry.is_none() {
-            // The flags so far: a child process of the test runner gets them too.
-            flags = argv.len() - it.len() - 1;
-        }
-        if entry.is_some() {
+        if entry.is_some() || node.has_eval() {
             // After the source, every argument is the program's (process.argv).
             opts.argv.push(arg.clone());
             continue;
         }
-        if let Some(taken) = opts.tests.take(arg, &mut it) {
-            taken?;
+        if end_of_options {
+            if node.on("--test") {
+                opts.argv.push(arg.clone());
+                entry = Some(Entry::Tests);
+            } else if arg == "-" {
+                entry = Some(Entry::Stdin);
+            } else {
+                entry = Some(Entry::File(PathBuf::from(arg)));
+            }
             continue;
+        }
+        if arg == "--" {
+            end_of_options = true;
+            continue;
+        }
+        if is_shown(arg) {
+            node.exec_argv.push(arg.clone());
         }
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
-            "-e" | "--eval" if opts.tests.test => {
-                return Err("either --test or --eval can be used, not both".into());
-            }
             "-e" | "--eval" => {
                 let code = it.next().ok_or("-e needs a value")?;
-                entry = Some(Entry::Eval {
-                    code: code.clone(),
-                    kind: EntryKind::Auto,
-                });
+                node.eval(arg, code);
             }
             "--module" => module = true,
             "--script" => script = true,
@@ -285,21 +338,28 @@ pub fn parse_with(
                 opts.facts_out = Some(facts_out(&a["--facts-out=".len()..])?);
             }
             "--debug-stress" => opts.debug_stress = true,
-            a if front.addons && is_node_flag(a, "--no-addons") => opts.addons = false,
+            a if front.addons && is_node_flag(a, "--no-addons") => {
+                node.set_switch("--addons", false);
+                opts.addons = false;
+            }
             a if front.addons
                 && (is_node_flag(a, "--force-node-api-uncaught-exceptions-policy")
                     || is_node_flag(a, "--force-node-api-uncaught-exceptions-policy=true")) =>
             {
+                node.set_switch("--force-node-api-uncaught-exceptions-policy", true);
                 opts.addon_errors = true;
             }
             a if front.addons
                 && is_node_flag(a, "--no-force-node-api-uncaught-exceptions-policy") =>
             {
+                node.set_switch("--force-node-api-uncaught-exceptions-policy", false);
                 opts.addon_errors = false;
             }
             "--expose-gc" | "--expose_gc" => {}
             a if source_maps_flag(a).is_some() => {
-                opts.source_maps = source_maps_flag(a) == Some(true);
+                let on = source_maps_flag(a) == Some(true);
+                node.set_switch("--enable-source-maps", on);
+                opts.source_maps = on;
             }
             "--unit-dir" if front.units.is_some() => {
                 let v = it.next().ok_or("--unit-dir needs a value")?;
@@ -322,19 +382,35 @@ pub fn parse_with(
                 Some(taken) => taken?,
                 None => return Err(format!("unknown flag {a:?}")),
             },
-            a if a.starts_with('-') && a != "-" => match extra_flag(a, &mut it) {
-                Some(res) => res?,
-                None => return Err(format!("unknown flag {a:?}")),
-            },
-            pattern if opts.tests.test => {
+            a if a.starts_with('-') && a != "-" => {
+                let left = it.as_slice();
+                match extra_flag(a, &mut it) {
+                    Some(res) => {
+                        res?;
+                    }
+                    None => {
+                        let at = argv.len() - left.len() - 1;
+                        let taken = node.take(argv.get(at..).unwrap_or_default())?;
+                        let Some(more) = taken.and_then(|n| n.checked_sub(1)) else {
+                            return Err(format!("unknown flag {a:?}"));
+                        };
+                        it = left.get(more..).unwrap_or_default().iter();
+                    }
+                }
+            }
+            pattern if node.on("--test") => {
                 opts.argv.push(pattern.to_owned());
                 entry = Some(Entry::Tests);
             }
+            "-" => entry = Some(Entry::Stdin),
             file => entry = Some(Entry::File(PathBuf::from(file))),
         }
     }
-    if opts.tests.test && entry.is_none() {
-        entry = Some(Entry::Tests);
+    if let Some(text) = node.check().into_iter().next() {
+        return Err(text);
+    }
+    if entry.is_none() && (node.has_eval() || node.on("--check") || node.on("--test")) {
+        entry = node.entry(&mut opts.argv);
     }
     opts.entry = match (entry.ok_or("no file and no -e")?, module, script) {
         (_, true, true) => return Err("--module and --script exclude each other".into()),
@@ -353,23 +429,13 @@ pub fn parse_with(
     if opts.facts_out.is_some() && opts.units.is_some() {
         return Err("--facts-out does not go with --unit-dir".into());
     }
-    if opts.entry == Entry::Tests && opts.argv.is_empty() {
-        flags = argv.len();
-    }
-    let of_entry = |a: &&String| !matches!(a.as_str(), "--module" | "--script");
-    opts.tests.flags = argv[..flags].iter().filter(of_entry).cloned().collect();
-    opts.tests.command = front
-        .program
-        .split(' ')
-        .skip(1)
-        .map(str::to_owned)
-        .collect();
     opts.inspect = inspect.options();
     // The runtime uses the port for a file entry only.
     opts.port = opts.port.or(front.default_port);
     if opts.heap.gc_stress > 0 {
         opts.heap.verify_after_gc = true;
     }
+    node.apply(front, &mut opts);
     Ok(Some(opts))
 }
 
@@ -470,13 +536,27 @@ fn run_opts_traced(front: &Front, opts: RuntimeOptions, mut trace: Trace) -> Exi
     ExitCode::from(EXIT_INTERNAL)
 }
 
+/// The command line of a process: `argv` are its arguments, `program` is the name that its parent gave it.
+/// With [`is_node`] it is node's; else that of [`main`].
+pub fn main_as(front: &Front, program: Option<&std::ffi::OsStr>, argv: &[String]) -> ExitCode {
+    if !is_node(program) {
+        return main(front, argv);
+    }
+    let trace = Trace::new();
+    let program = program.map_or_else(|| "node".into(), |p| p.to_string_lossy());
+    match parse_node(front, &program, argv, |_, _| None) {
+        Ok(opts) => run_opts_traced(front, opts, trace),
+        Err(code) => code,
+    }
+}
+
 /// Runs the command line `argv` (the arguments after the name of the command). It returns only when
 /// no program ran: after `--help` (status 0), a usage error (2) or an isolate thread that could not
 /// start (70). A program that ran ends the process with its own status.
 pub fn main(front: &Front, argv: &[String]) -> ExitCode {
     let trace = Trace::new();
     let program = front.program;
-    let opts = match parse_with(front, argv, |_, _| None) {
+    let opts = match parse_run(front, argv, |_, _| None) {
         Ok(Some(o)) => o,
         Ok(None) => {
             print!("{}", usage_text(front));
@@ -491,12 +571,12 @@ pub fn main(front: &Front, argv: &[String]) -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ep9_vm::Feedback;
 
     use super::*;
 
-    fn front(program: &'static str, default_port: Option<u16>) -> Front {
+    pub(crate) fn front(program: &'static str, default_port: Option<u16>) -> Front {
         Front {
             program,
             exec: ExecOptions::default(),
@@ -535,15 +615,13 @@ mod tests {
             let argv: Vec<String> = args.iter().map(ToString::to_string).collect();
             parse(&front(program, None), &argv).map(|o| o.expect("no --help"))
         };
-        let o = of("ep9 run", &["--test", "--gc-stress=3", "a/*.js", "--x"]).expect("good");
+        let o = of("ep9 run", &["--test", "--no-warnings", "a/*.js", "--x"]).expect("good");
         assert_eq!(o.entry, Entry::Tests);
         assert_eq!(o.argv, ["a/*.js", "--x"]);
-        assert_eq!(o.tests.flags, ["--test", "--gc-stress=3"]);
-        assert_eq!(o.tests.command, ["run"]);
+        assert_eq!(o.tests.flags, ["--no-warnings"]);
         let o = of("ep9rt", &["--test", "--test-only"]).expect("good");
         assert_eq!((o.entry, o.argv.len()), (Entry::Tests, 0));
-        assert_eq!(o.tests.flags, ["--test", "--test-only"]);
-        assert!(o.tests.command.is_empty());
+        assert_eq!(o.tests.flags, ["--test-only"]);
         // With no --test the flags are for the tests of the file.
         let o = of("ep9rt", &["--test-only", "a.js"]).expect("good");
         assert_eq!(o.entry, Entry::File("a.js".into()));
@@ -757,5 +835,54 @@ mod tests {
         assert_ne!(front.exec, default);
         let opts = parse(&front, &["a.mjs".to_string()]).expect("no usage error");
         assert_eq!(opts.expect("no --help").exec, front.exec);
+    }
+
+    #[test]
+    fn double_dash_and_extra_flags_in_parse_from() {
+        let f = front("ep9 run", None);
+        let to_vec = |a: &[&str]| a.iter().map(ToString::to_string).collect::<Vec<String>>();
+
+        let o = parse(&f, &to_vec(&["--", "app.js", "--foo"]))
+            .expect("ok")
+            .expect("opts");
+        assert_eq!(o.entry, Entry::File("app.js".into()));
+        assert_eq!(o.argv, ["--foo"]);
+        assert!(o.node.exec_argv.is_empty());
+
+        let o = parse(&f, &to_vec(&["--no-warnings", "--", "-dash.js", "arg"]))
+            .expect("ok")
+            .expect("opts");
+        assert_eq!(o.entry, Entry::File("-dash.js".into()));
+        assert_eq!(o.argv, ["arg"]);
+        assert_eq!(o.node.exec_argv, ["--no-warnings"]);
+
+        let o = parse(&f, &to_vec(&["--test", "--", "a.test.js", "--x"]))
+            .expect("ok")
+            .expect("opts");
+        assert_eq!(o.entry, Entry::Tests);
+        assert_eq!(o.argv, ["a.test.js", "--x"]);
+
+        // Ep9-only extra flags must not leak into process.execArgv.
+        let o = parse_with(
+            &f,
+            &to_vec(&["--tier=baseline", "--no-warnings", "a.js"]),
+            |a, _| a.starts_with("--tier=").then_some(Ok(())),
+        )
+        .expect("ok")
+        .expect("opts");
+        assert_eq!(o.node.exec_argv, ["--no-warnings"]);
+
+        // Explicit CLI --no-enable-source-maps must override NODE_OPTIONS --enable-source-maps.
+        let mut node = NodeOptions::default();
+        node.set_switch("--enable-source-maps", true);
+        let o = parse_from(
+            &f,
+            &to_vec(&["--no-enable-source-maps", "a.js"]),
+            node,
+            |_, _| None,
+        )
+        .expect("ok")
+        .expect("opts");
+        assert!(!o.source_maps);
     }
 }

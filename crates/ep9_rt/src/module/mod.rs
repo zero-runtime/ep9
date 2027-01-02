@@ -75,6 +75,20 @@ pub(crate) use typescript::is as is_typescript;
 /// The file name of `[eval]` code (as node and the ep9 CLI name it).
 pub(crate) const EVAL_NAME: &str = "[eval]";
 
+/// The file name that node shows for a module with no file. What `--import` and `--require` ask for has no module:
+/// it comes from the current directory, or from a name of node's own.
+fn shown_name(cwd: &Path, name: &str) -> String {
+    let file = match name {
+        PRELOAD_NAME => return name.to_owned(),
+        BOOT_NAME => "",
+        name => name,
+    };
+    cwd.join(file).display().to_string()
+}
+
+/// The name of the module that loads the files of `--require` (node's name).
+pub(crate) const PRELOAD_NAME: &str = "internal/preload";
+
 /// The file name of the host script that imports a module entry (turn 0). Its `import()` of
 /// [`WRAP_NAME`] resolves to that name.
 pub(crate) const BOOT_NAME: &str = "[ep9rt boot]";
@@ -168,11 +182,20 @@ pub(crate) struct Loader {
 }
 
 impl Loader {
-    /// `addons`: `RuntimeOptions::addons`.
+    #[cfg(test)]
     pub(crate) fn new(cwd: PathBuf, addons: bool) -> Loader {
+        Loader::with_conditions(cwd, addons, &[])
+    }
+
+    /// `addons`: `RuntimeOptions::addons`; `more`: the names of `--conditions`.
+    pub(crate) fn with_conditions(cwd: PathBuf, addons: bool, more: &[String]) -> Loader {
+        let mut resolver = NodeResolver::new(cwd.clone(), addons);
+        if !more.is_empty() {
+            resolver.add_conditions(more);
+        }
         Loader {
             graph: ModuleGraph::default(),
-            resolver: Box::new(NodeResolver::new(cwd.clone(), addons)),
+            resolver: Box::new(resolver),
             typescript: typescript::Configs::default(),
             cwd,
             entry: None,
@@ -225,6 +248,25 @@ impl Loader {
         self.referrer(EVAL_NAME)
     }
 
+    /// The node of [`PRELOAD_NAME`].
+    pub(crate) fn preload_node(&mut self) -> ModuleId {
+        self.referrer(PRELOAD_NAME)
+    }
+
+    /// The file that `path` (absolute) names as the entry: that file, or as `require` finds it (with `.js`, the
+    /// index of a folder).
+    pub(crate) fn entry_file(&mut self, path: PathBuf) -> PathBuf {
+        if path.is_file() {
+            return path;
+        }
+        let id = self.eval_node();
+        let found = match (self.graph.node(id), path.to_str()) {
+            (Some(node), Some(spec)) => self.resolver.resolve(node, spec, Kind::Require),
+            _ => return path,
+        };
+        found.map_or(path, |found| found.path)
+    }
+
     /// The format of the entry file `path` (rule R4: the extension, then the nearest
     /// `package.json` type).
     pub(crate) fn entry_format(&mut self, path: &Path) -> Result<Format, ResolveError> {
@@ -265,7 +307,7 @@ impl Loader {
         if let Some(id) = self.graph.id_of(name) {
             return id;
         }
-        let path = (name != EVAL_NAME && name != BOOT_NAME && name != WRAP_NAME)
+        let path = (![EVAL_NAME, BOOT_NAME, WRAP_NAME, PRELOAD_NAME].contains(&name))
             .then(|| self.cwd.join(name));
         self.graph.intern(name, path, Format::Script)
     }
@@ -396,7 +438,7 @@ impl Loader {
         let node = self.graph.node(id)?;
         Some(match node.path {
             Some(_) => node.name.clone(),
-            None => self.cwd.join(&node.name).display().to_string(),
+            None => shown_name(&self.cwd, &node.name),
         })
     }
 

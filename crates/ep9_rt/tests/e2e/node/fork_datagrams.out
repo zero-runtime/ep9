@@ -1,0 +1,11 @@
+socket true Socket udp4 true
+child of a socket? socket
+native false UDP udp4 true
+native? native
+nothing undefined
+exit 0
+one socket true true true
+an answer worker
+the other one worker
+exit 0 0
+in use EADDRINUSE bind

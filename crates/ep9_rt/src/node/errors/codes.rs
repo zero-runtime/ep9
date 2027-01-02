@@ -75,6 +75,7 @@ codes! {
     BrotliInvalidParam RangeError "ERR_BROTLI_INVALID_PARAM" "%s is not a valid Brotli parameter";
     BufferOutOfBounds RangeError "ERR_BUFFER_OUT_OF_BOUNDS" "";
     BufferTooLarge RangeError "ERR_BUFFER_TOO_LARGE" "Cannot create a Buffer larger than %s bytes";
+    ChildClosedBeforeReply Error "ERR_CHILD_CLOSED_BEFORE_REPLY" "Child closed before reply received";
     ChildProcessIpcRequired Error "ERR_CHILD_PROCESS_IPC_REQUIRED" "Forked processes must have an IPC channel, missing value 'ipc' in %s";
     ChildProcessStdioMaxbuffer RangeError "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" "%s maxBuffer length exceeded";
     ClosedMessagePort Error "ERR_CLOSED_MESSAGE_PORT" "Cannot send data on closed MessagePort";
@@ -149,6 +150,8 @@ codes! {
     InvalidUri UriError "ERR_INVALID_URI" "URI malformed";
     InvalidUrl TypeError "ERR_INVALID_URL" "";
     InvalidUrlScheme TypeError "ERR_INVALID_URL_SCHEME" "";
+    IpcChannelClosed Error "ERR_IPC_CHANNEL_CLOSED" "Channel closed";
+    IpcDisconnected Error "ERR_IPC_DISCONNECTED" "IPC channel is already disconnected";
     IpcOnePipe Error "ERR_IPC_ONE_PIPE" "Child process can have only one IPC pipe";
     IpcSyncFork Error "ERR_IPC_SYNC_FORK" "IPC cannot be used with synchronous forks";
     IpBlocked Error "ERR_IP_BLOCKED" "";
@@ -161,6 +164,7 @@ codes! {
     OutOfRange RangeError "ERR_OUT_OF_RANGE" "";
     PackageImportNotDefined TypeError "ERR_PACKAGE_IMPORT_NOT_DEFINED" "";
     PackagePathNotExported Error "ERR_PACKAGE_PATH_NOT_EXPORTED" "";
+    ProtoAccess Error "ERR_PROTO_ACCESS" "Accessing Object.prototype.__proto__ has been disallowed with --disable-proto=throw";
     ProxyInvalidConfig Error "ERR_PROXY_INVALID_CONFIG" "%s";
     ProxyTunnel Error "ERR_PROXY_TUNNEL" "%s";
     RequireAsyncModule Error "ERR_REQUIRE_ASYNC_MODULE" "";
@@ -224,6 +228,7 @@ codes! {
     UseAfterClose Error "ERR_USE_AFTER_CLOSE" "%s was closed";
     VmDynamicImportCallbackMissing TypeError "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING" "A dynamic import callback was not specified.";
     VmDynamicImportCallbackMissingFlag TypeError "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG" "A dynamic import callback was invoked without --experimental-vm-modules";
+    WorkerHandleNotTransferable Error "ERR_WORKER_HANDLE_NOT_TRANSFERABLE" "%s cannot be transferred in its current state; it must be a freshly created or accepted handle that has not started reading and has no pending writes";
     WorkerInitFailed Error "ERR_WORKER_INIT_FAILED" "Worker initialization failure: %s";
     WorkerMessagingFailed Error "ERR_WORKER_MESSAGING_FAILED" "Cannot find the destination thread or listener";
     WorkerMessagingSameThread Error "ERR_WORKER_MESSAGING_SAME_THREAD" "Cannot sent a message to the same thread";

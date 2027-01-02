@@ -626,6 +626,13 @@ fn inv_f2_flag_ledger() {
         "--experimental-test-tag-filter",
         // The text of a mocked module has a name of its own (a URL with the number of the mock).
         "--experimental-test-module-mocks",
+        // They load other files first, or lead to another file of a package.
+        "--require",
+        "--import",
+        "--conditions",
+        // They change what the program sees and prints.
+        "--title",
+        "--no-warnings",
     ];
     /// The flags of the native addons. The first can lead to another file, never to another unit of a file
     /// (`inv_f1_no_addons`); the second says what an exception of an addon does.
@@ -634,7 +641,14 @@ fn inv_f2_flag_ledger() {
         false => &[],
     };
     /// They run no file.
-    const NO_FILE: &[&str] = &["--eval", "--reprl", "--help", "--version"];
+    const NO_FILE: &[&str] = &[
+        "--eval",
+        "--print",
+        "--check",
+        "--reprl",
+        "--help",
+        "--version",
+    ];
     /// Flags of other programs.
     const OTHER: &[&str] = &["--bytecode", "--facts"];
     let mut seen = Vec::new();

@@ -18,6 +18,8 @@
 //! `EP9_RT_TRACE=startup` prints the ns of each phase to stderr (`ep9rt-trace: <phase> <ns> ns`):
 //! isolate, bootstrap, compile, run, loop here; `cli.rs` adds args, thread start and exit.
 
+pub(crate) mod line;
+
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -157,7 +159,7 @@ impl Runtime {
         isolate.register_host_function("gc", 0, globals::gc);
         // The default-export rule is for module files (R40 MD-8); `-e` code has no port.
         let port = match &opts.entry {
-            Entry::Eval { .. } | Entry::Tests => None,
+            Entry::Eval { .. } | Entry::Stdin | Entry::Tests => None,
             Entry::File(_) | Entry::Module(_) | Entry::Script(_) => opts.port,
         };
         // HH-2: `import.meta` gets node's keys (`module::meta`).
@@ -192,6 +194,11 @@ impl Runtime {
             None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         };
         let exec_path = std::env::current_exe()
+            // (macOS gives the name of a link; Linux and libuv give the file behind it)
+            .map(|p| match cfg!(target_os = "macos") {
+                true => std::fs::canonicalize(&p).unwrap_or(p),
+                false => p,
+            })
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         let mut argv = vec![exec_path.clone()];
@@ -205,28 +212,34 @@ impl Runtime {
                 argv.push(worker::EVAL_NAME.to_string());
                 None
             }
-            Entry::Eval { .. } | Entry::Tests => None,
+            Entry::Eval { .. } | Entry::Stdin | Entry::Tests => None,
         };
         if let Some(p) = entry_path {
             // (a worker: the path that its parent gave, with no search for the file)
             let p = workers.file().map_or(p, Path::to_path_buf);
-            let abs = std::path::absolute(&p).unwrap_or(p);
-            argv.push(abs.display().to_string());
+            argv.push(line::resolved(&p).display().to_string());
         }
         argv.extend(opts.argv.iter().cloned());
         let files = crate::node::Files::new(workers.files());
         let stdio = crate::node::stdio::State::new(workers.outs());
         let shared = Rc::new(Shared {
             lp: crate::loop_::Loop::new(clock, Box::new(ParkReactor::new())),
-            loader: Rc::new(RefCell::new(Loader::new(base.clone(), opts.addons))),
+            loader: Rc::new(RefCell::new(Loader::with_conditions(
+                base.clone(),
+                opts.addons,
+                opts.node.list("--conditions"),
+            ))),
             out: Out::from(opts.stdio),
             proc: ProcInfo {
                 argv,
                 exec_path,
                 cwd: workers.cwd(&base),
-                title: Default::default(),
+                title: RefCell::new(opts.node.text("--title").map(str::to_owned)),
                 start: workers.start(),
             },
+            node: std::sync::Arc::clone(&opts.node),
+            preloading: Default::default(),
+            stdin_text: Default::default(),
             exit: ExitState::default(),
             terminate: isolate.terminate_handle(),
             ticks_maybe: Cell::new(false),
@@ -238,6 +251,7 @@ impl Runtime {
             refused: RefCell::default(),
             late_main: RefCell::default(),
             uncaught_place: std::cell::RefCell::default(),
+            uncaught_shown: std::cell::RefCell::default(),
             uncaught_lines: std::cell::RefCell::default(),
             source_maps: crate::node::source_map::cache::SourceMaps::new(opts.source_maps),
             vm: RefCell::default(),
@@ -266,6 +280,20 @@ impl Runtime {
             inspect: Default::default(),
         });
         state::install(Rc::clone(&shared))?;
+        if let Some(title) = opts.node.text("--title")
+            && !shared.workers.is_worker()
+        {
+            ep9_os::set_title(title);
+        }
+        isolate
+            .with_cx(|cx| {
+                crate::node::line::start(cx, &opts.node)?;
+                match shared.workers.is_worker() {
+                    true => Ok(()),
+                    false => crate::node::line::channel_to_parent(cx),
+                }
+            })
+            .map_err(|e| RtError::Isolate(format!("the options failed: {}", e.message)))?;
         if let Some(o) = &opts.inspect {
             crate::inspect::start(o, &mut isolate, &shared);
         }
@@ -471,8 +499,19 @@ impl Runtime {
             let ahead = self.ahead.take().and_then(|a| a.recv().ok());
             read = self.shared.units.open(open, &dir, ahead, &self.shared.out);
         }
+        self.preload(&entry)?;
+        if let Entry::File(path) = &entry
+            && self.ran_by_program(path)?
+        {
+            return Ok(());
+        }
         let job = self.entry_job(entry, read)?;
         self.trace.mark("compile");
+        if self.shared.node.on("--check") && !self.shared.workers.is_worker() {
+            // (`-c`: it compiles, and that is all)
+            self.status = Some(EXIT_OK);
+            return Err(RtError::Js(EXIT_OK));
+        }
         let mut host = VmHost::new(&mut self.isolate, Rc::clone(&self.shared));
         let r = match crate::inspect::before_entry(&mut host, &job) {
             crate::loop_::Turn::Continue => host.run_entry(job),
@@ -499,7 +538,13 @@ impl Runtime {
 
     /// Reports a compile error of the entry `file` and ends the run (status 1, or 70 for an
     /// internal error). `cjs`: the source is in the CommonJS wrapper (line 1 columns move).
-    fn entry_compile_error(&mut self, file: &str, e: &CodegenError, cjs: bool) -> RtError {
+    fn entry_compile_error(
+        &mut self,
+        file: &str,
+        source: &str,
+        e: &CodegenError,
+        cjs: bool,
+    ) -> RtError {
         if self.shared.workers.is_worker() {
             let file = match file {
                 EVAL_NAME => worker::EVAL_NAME,
@@ -512,6 +557,9 @@ impl Runtime {
                 &message,
                 Some(at.trim_end_matches(": ")),
             );
+        } else if self.shared.node.argv0.is_some() && !matches!(e, CodegenError::Internal(_)) {
+            let text = line::syntax_text(file, source, e, cjs);
+            self.shared.out.error_line(&text);
         } else {
             self.shared
                 .out
@@ -539,6 +587,15 @@ impl Runtime {
             };
             text.map(|text| (path.display().to_string(), text))
         };
+        let print = self.shared.node.on("--print") && !self.shared.workers.is_worker();
+        let mut text_name = EVAL_NAME;
+        let entry = match self.found_entry(entry)? {
+            line::Found0::File(entry) => entry,
+            line::Found0::Text(code, kind, name) => {
+                text_name = name;
+                Entry::Eval { code, kind }
+            }
+        };
         let (file, source, goal, path) = match entry {
             Entry::Tests => return Ok(EntryJob::Tests),
             Entry::Eval { code, kind } => {
@@ -546,9 +603,12 @@ impl Runtime {
                     EntryKind::Script => Goal::Script,
                     EntryKind::Module => Goal::Module,
                     EntryKind::Auto => Goal::Eval,
+                    EntryKind::CommonJs => Goal::EvalCommonJs,
                 };
-                (EVAL_NAME.to_string(), code, goal, None)
+                (text_name.to_string(), code, goal, None)
             }
+            // (`found_entry` read it)
+            Entry::Stdin => (text_name.to_string(), String::new(), Goal::Eval, None),
             Entry::File(p) => {
                 let path = self.entry_path(&p);
                 let abs = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
@@ -618,7 +678,7 @@ impl Runtime {
                     asked = ahead.unwrap_or_else(|| load::ask(p, &source));
                 }
                 Goal::Cjs(_) | Goal::Script => load::refuse(p),
-                Goal::Eval => {}
+                Goal::Eval | Goal::EvalCommonJs => {}
             }
         }
         // How a compile of the source counts (`load.rs`).
@@ -651,7 +711,7 @@ impl Runtime {
                         if let Some(a) = asked {
                             a.take();
                         }
-                        return Err(self.entry_compile_error(&name, &e, true));
+                        return Err(self.entry_compile_error(&name, &source, &e, true));
                     }
                 }
             } else {
@@ -684,34 +744,67 @@ impl Runtime {
                     if let Some(a) = asked {
                         a.take();
                     }
-                    return Err(self.entry_compile_error(&name, &e, true));
+                    return Err(self.entry_compile_error(&name, &source, &e, true));
                 }
             },
-            Goal::Eval => {
+            Goal::Eval | Goal::EvalCommonJs => {
                 load::count(what);
-                let opts = SourceOpts::script(Strictness::Sloppy);
-                match ep9_frontend::compile(&source, opts, CompileOptions::default()) {
+                let compiled = if print {
+                    ep9_frontend::compile_script_with_completion(&source, Strictness::Sloppy)
+                } else {
+                    let opts = SourceOpts::script(Strictness::Sloppy);
+                    ep9_frontend::compile(&source, opts, CompileOptions::default())
+                };
+                let compiled = compiled.or_else(|e| self.eval_types(&source, goal, e, &mut known));
+                match compiled {
                     Ok(unit) => {
                         let id = self.shared.loader.borrow_mut().eval_node();
                         return Ok(EntryJob::Eval {
                             unit,
                             id,
                             cwd: self.base.clone(),
+                            name: text_name,
+                            code: source,
+                            print,
                         });
                     }
                     Err(e)
-                        if is_syntax(&e)
+                        if goal == Goal::Eval
+                            && is_syntax(&e)
                             && (detect::esm_syntax(&source, what)
                                 || detect::is_module_syntax(&e)) =>
                     {
                         Goal::Module
                     }
-                    Err(e) => return Err(self.entry_compile_error(&file, &e, false)),
+                    Err(_) if known.is_some() => Goal::Module,
+                    Err(e) => return Err(self.entry_compile_error(&file, &source, &e, false)),
                 }
             }
             g => g,
         };
-        let (file, name) = if file == EVAL_NAME && goal == Goal::Module {
+        if print && path.is_none() && goal == Goal::Module {
+            let text = "[ERR_EVAL_ESM_CANNOT_PRINT]: --print cannot be used with ESM input";
+            self.shared.out.error_line(&format!("Error {text}"));
+            self.status = Some(EXIT_JS_ERROR);
+            return Err(RtError::Js(EXIT_JS_ERROR));
+        }
+        let checks = self.shared.node.on("--check");
+        // (node: the loader of ES modules refuses the option for its entry, `require` does not look at it)
+        if goal == Goal::Module
+            && path.is_some()
+            && !checks
+            && !self.shared.workers.is_worker()
+            && self.shared.node.text("--input-type").is_some()
+        {
+            let text =
+                "--input-type can only be used with string input via --eval, --print, or STDIN";
+            self.shared
+                .out
+                .error_line(&format!("Error [ERR_INPUT_TYPE_NOT_ALLOWED]: {text}"));
+            self.status = Some(EXIT_JS_ERROR);
+            return Err(RtError::Js(EXIT_JS_ERROR));
+        }
+        let (file, name) = if path.is_none() && !checks && goal == Goal::Module {
             // node names `-e` code that runs as a module `[eval1]`.
             (EVAL_MODULE_NAME.to_string(), EVAL_MODULE_NAME.to_string())
         } else {
@@ -719,7 +812,7 @@ impl Runtime {
         };
         match goal {
             // Eval and Detect became another goal above.
-            Goal::Script | Goal::Eval | Goal::Detect => {
+            Goal::Script | Goal::Eval | Goal::EvalCommonJs | Goal::Detect => {
                 let compile = || ep9_frontend::compile_file(&source, FileKind::Script);
                 let unit = if path.is_some() {
                     let code = FileCode {
@@ -732,7 +825,7 @@ impl Runtime {
                     load::count(what);
                     compile()
                 };
-                let unit = unit.map_err(|e| self.entry_compile_error(&file, &e, false))?;
+                let unit = unit.map_err(|e| self.entry_compile_error(&file, &source, &e, false))?;
                 Ok(EntryJob::Script { unit, file })
             }
             Goal::Cjs(format) => {
@@ -741,7 +834,7 @@ impl Runtime {
                 } else {
                     Some(
                         cjs::compile(&cache_name, &source, None)
-                            .map_err(|e| self.entry_compile_error(&name, &e, true))?,
+                            .map_err(|e| self.entry_compile_error(&name, &source, &e, true))?,
                     )
                 };
                 Ok(self.cjs_entry(&name, real, format, unit))
@@ -758,23 +851,18 @@ impl Runtime {
                     Some(unit) => unit,
                     None if let Some(unit) = known => *unit,
                     None if path.is_some() => compile_file(&cache_name, &source, types())
-                        .map_err(|e| self.entry_compile_error(&file, &e, false))?,
+                        .map_err(|e| self.entry_compile_error(&file, &source, &e, false))?,
                     None => {
                         load::count(what);
                         ep9_frontend::compile_file(&source, FileKind::Module)
-                            .map_err(|e| self.entry_compile_error(&file, &e, false))?
+                            .or_else(|e| match self.shared.node.takes_types() && is_syntax(&e) {
+                                true => compile_types(&source).map_err(|_| e),
+                                false => Err(e),
+                            })
+                            .map_err(|e| self.entry_compile_error(&file, &source, &e, false))?
                     }
                 };
-                let boot = load::host_code(BOOT_SOURCE, load::HostKind::TsScript, |text| {
-                    ep9_frontend::compile_typescript_script_with_completion(
-                        text,
-                        Strictness::Strict,
-                        ep9_bytecode::TsFlags::DEFAULT,
-                    )
-                })
-                .map_err(|e| {
-                    RtError::Isolate(format!("the boot script does not compile: {e:?}"))
-                })?;
+                let boot = line::boot_script()?;
                 let wrap = load::host_code(
                     wrap_source(self.serve_main),
                     load::HostKind::TsModule,
@@ -798,6 +886,34 @@ impl Runtime {
                 Ok(EntryJob::Module { boot })
             }
         }
+    }
+
+    /// The text of `-e` or of stdin does not compile (`e`): node tries it once more without its types. `known`: its
+    /// unit as an ES module.
+    fn eval_types(
+        &self,
+        source: &str,
+        goal: Goal,
+        e: CodegenError,
+        known: &mut Option<Box<ep9_bytecode::VerifiedUnit>>,
+    ) -> Result<ep9_bytecode::VerifiedUnit, CodegenError> {
+        if !is_syntax(&e) || !self.shared.node.takes_types() {
+            return Err(e);
+        }
+        if let Ok(unit) = ep9_frontend::compile_typescript_script_with_completion(
+            source,
+            Strictness::Sloppy,
+            ep9_bytecode::TsFlags::DEFAULT,
+        ) {
+            return Ok(unit);
+        }
+        if goal == Goal::Eval
+            && !detect::is_module_syntax(&e)
+            && ep9_frontend::check_early_errors(source, SourceOpts::module()).is_err()
+        {
+            *known = compile_types(source).ok().map(Box::new);
+        }
+        Err(e)
     }
 
     /// The job of a CommonJS (or JSON) entry `name` with its compiled wrapper.
@@ -903,6 +1019,8 @@ enum Goal {
     Script,
     /// node's `-e` form (`EntryKind::Auto`): a classic script with the CommonJS names.
     Eval,
+    /// The same with no syntax detection (`EntryKind::CommonJs`).
+    EvalCommonJs,
     /// An ES module.
     Module,
     /// A CommonJS module, or a JSON file of the CommonJS loader (rule R4).
@@ -912,6 +1030,16 @@ enum Goal {
 }
 
 /// True for a syntax error (the errors that node's detection retries as a module).
+/// The unit of an ES module with types that is no file.
+fn compile_types(source: &str) -> Result<ep9_bytecode::VerifiedUnit, CodegenError> {
+    ep9_frontend::compile_typescript(
+        source,
+        ep9_frontend::Goal::Module,
+        ep9_bytecode::TsFlags::DEFAULT,
+        CompileOptions::default(),
+    )
+}
+
 fn is_syntax(e: &CodegenError) -> bool {
     matches!(e, CodegenError::Compile(CompileError::Syntax(_)))
 }

@@ -1,0 +1,12 @@
+--test-isolation=none --require=./pre.js => 0 # pass 2,# fail 0 
+  setup, required, before of required, beforeEach of required, test a, beforeEach of required, test b, teardown
+--test-isolation=none --import=./pre.mjs => 0 # pass 2,# fail 0 
+  setup, imported, test a, test b, after of imported, teardown
+--test-isolation=none -r ./pre.js --import ./pre.mjs => 0 # pass 2,# fail 0 
+  setup, required, before of required, imported, beforeEach of required, test a, beforeEach of required, test b, after of imported, teardown
+--test-isolation=process --require=./pre.js => 0 # pass 2,# fail 0,# pass 0,# fail 0 
+  required, before of required, setup, required, before of required, beforeEach of required, test a, required, before of required, beforeEach of required, test b, teardown
+--test-isolation=process --import=./pre.mjs => 0 # pass 2,# fail 0 
+  setup, imported, test a, after of imported, imported, test b, after of imported, teardown
+--test-isolation=process -r ./pre.js --import ./pre.mjs => 0 # pass 2,# fail 0,# pass 0,# fail 0 
+  required, before of required, setup, required, before of required, imported, beforeEach of required, test a, after of imported, required, before of required, imported, beforeEach of required, test b, after of imported, teardown

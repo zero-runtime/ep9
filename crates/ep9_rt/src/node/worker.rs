@@ -268,6 +268,7 @@ impl State {
                 heap: opts.heap.clone(),
                 // (a worker opens no debugger of its own)
                 inspect: None,
+                node: Arc::clone(&opts.node),
                 ..*opts
             },
             last_id: me
@@ -543,20 +544,6 @@ pub(crate) fn no_entry(iso: &mut Isolate, kind: ErrorKind, message: &str, at: Op
         }
         uncaught(cx, k, e)
     });
-}
-
-/// The names of a text with `eval: true`, after `cjs::install_eval`: `__filename`, `module.id` and
-/// `module.filename` have [`EVAL_NAME`].
-pub(crate) fn name_eval(cx: &mut Cx<'_>, cwd: &Path) -> JsResult<()> {
-    let name = cx.new_string(EVAL_NAME)?;
-    let path = cx.new_string(&cwd.join(EVAL_NAME).display().to_string())?;
-    let g = cx.global();
-    cx.set(g, "__filename", name, true)?;
-    if let Some(module) = cx.get(g, "module")?.as_object() {
-        cx.set(module, "id", name, true)?;
-        cx.set(module, "filename", path, true)?;
-    }
-    Ok(())
 }
 
 /// [`no_entry`] for an entry file that is not there (node's CommonJS loader looks for it).

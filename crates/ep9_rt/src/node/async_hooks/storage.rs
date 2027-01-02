@@ -342,9 +342,10 @@ fn run_steps<'s>(
     match out {
         Ok(v) => back(cx).map(|()| v),
         Err(t) => {
+            let at = cx.thrown_at();
             let e = cx.catch_exception(t)?;
             back(cx)?;
-            Err(cx.throw(e))
+            Err(cx.throw_again(e, at))
         }
     }
 }

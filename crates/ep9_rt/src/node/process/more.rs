@@ -3,7 +3,7 @@
 
 use ep9_vm::{
     Args, Cx, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local, ObjectClass, PropAttrs,
-    PropertyDescriptor,
+    PropertyDescriptor, WellKnownSymbol,
 };
 
 use super::super::buffer::check::old_kind;
@@ -304,7 +304,10 @@ pub(super) fn get_active_resources_info<'s>(
 
     let rt = shared(cx)?;
     let [requests, sockets] = rt.lp.socks(|net| net.sock_names());
-    for name in requests.into_iter().chain(rt.dns.names()) {
+    let files = ["FSReqCallback", "FSReqPromise"].into_iter();
+    let files = files.zip(rt.files.requests());
+    let files = files.flat_map(|(name, count)| std::iter::repeat_n(name, count));
+    for name in requests.into_iter().chain(rt.dns.names()).chain(files) {
         let name = cx.new_string(name)?;
         cx.create_data_property_index_or_throw(names, idx, name)?;
         idx += 1;
@@ -346,6 +349,15 @@ pub(super) fn get_active_resources_info<'s>(
     if watched > 0 {
         let name = cx.new_string("FSEventWrap")?;
         for _ in 0..watched {
+            cx.create_data_property_index_or_throw(names, idx, name)?;
+            idx += 1;
+        }
+    }
+
+    let children = rt.children.refed();
+    if children > 0 {
+        let name = cx.new_string("ProcessWrap")?;
+        for _ in 0..children {
             cx.create_data_property_index_or_throw(names, idx, name)?;
             idx += 1;
         }
@@ -424,7 +436,16 @@ pub(super) fn get_active_requests<'s>(
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Ok(cx.new_array().into())
+    let rt = shared(cx)?;
+    let [sockets, _] = rt.lp.socks(|net| net.sock_names());
+    let count = sockets.len() + rt.dns.names().len() + rt.files.requests().iter().sum::<usize>();
+    let out = cx.new_array();
+    // (node gives its own objects, which have no documented member)
+    for i in 0..count as u64 {
+        let request = cx.new_object();
+        cx.create_data_property_index_or_throw(out, i, request)?;
+    }
+    Ok(out.into())
 }
 
 // ---- chdir, umask, kill, openStdin, ref/unref, binding, execve, _rawDebug ------------------------
@@ -652,15 +673,6 @@ pub(super) fn binding_steps<'s>(
     text.push_str(&name);
     text.push(')');
     Err(errors::throw_not_built(cx, &text))
-}
-
-#[inline(never)]
-pub(super) fn execve_steps<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-) -> JsResult<Local<'s>> {
-    Err(errors::throw_not_built(cx, "process.execve"))
 }
 
 #[inline(never)]
@@ -1071,6 +1083,92 @@ fn flags_set_table(t: &mut HostTable) {
     t.method("add", 0, flags_add);
     t.method("delete", 0, flags_delete);
     t.method("clear", 0, flags_clear);
+    t.method("has", 1, flags_has);
+    t.method("entries", 0, flags_entries);
+    t.method("forEach", 1, flags_for_each);
+    t.getter("size", flags_size);
+    t.method("values", 0, flags_values);
+}
+
+/// The record of the class: the names, and a Set of them for the iterators.
+const FLAG_NAMES: u64 = 0;
+const FLAG_SET: u64 = 1;
+
+fn flag_item<'s>(cx: &mut Cx<'s>, args: &Args<'s>, item: u64) -> JsResult<Local<'s>> {
+    let record = cx.closure_data(args.callee()).as_array();
+    let value = record.and_then(|r| cx.dense_element(r, item));
+    Ok(value.unwrap_or(Local::undefined()))
+}
+
+/// node's rule: `_` is `-`, a value behind `=` does not count, and a name can come with no `-` at its start.
+fn flags_has<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if !args.get(0).is_string() {
+        return Ok(Local::boolean(false));
+    }
+    let key = cx.to_rust_string(args.get(0))?.replace('_', "-");
+    let all = crate::cli::allowed_in_env();
+    let has = if key.starts_with('-') {
+        let name = key.split('=').next().unwrap_or_default();
+        all.iter().any(|f| f == name)
+    } else {
+        all.iter().any(|f| f.trim_start_matches('-') == key)
+    };
+    Ok(Local::boolean(has))
+}
+
+fn flags_size<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let names = flag_item(cx, &args, FLAG_NAMES)?;
+    cx.get_v(names, "length")
+}
+
+fn flags_iterator<'s>(cx: &mut Cx<'s>, args: &Args<'s>, method: &str) -> JsResult<Local<'s>> {
+    let set = flag_item(cx, args, FLAG_SET)?;
+    let method = cx.get_v(set, method)?;
+    cx.call(method, set, &[])
+}
+
+fn flags_entries<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    flags_iterator(cx, &args, "entries")
+}
+
+fn flags_values<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    flags_iterator(cx, &args, "values")
+}
+
+fn flags_for_each<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let names = flag_item(cx, &args, FLAG_NAMES)?;
+    let (names, callback, this_arg) = (cx.to_object(names)?, args.get(0), args.get(1));
+    let length = cx.get(names, "length")?.as_number().unwrap_or(0.0) as u64;
+    for i in 0..length {
+        let name = cx.get_index(names, i)?;
+        cx.call(callback, this_arg, &[name, name, this])?;
+    }
+    Ok(Local::undefined())
 }
 
 fn flags_set_ctor<'s>(
@@ -1117,9 +1215,23 @@ fn flags_clear<'s>(
 #[inline(never)]
 pub(super) fn make_allowed_flags<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     let set_ctor: Local<'s> = cx.intrinsic(IntrinsicId::Set).into();
-    let cls = cx.new_host_class(flags_set_table, Local::undefined(), set_ctor.downcast())?;
+    let names = cx.new_array();
+    let set_proto = cx.intrinsic(IntrinsicId::SetPrototype);
+    let set = cx.new_collection(set_proto, ObjectClass::Set);
+    for (i, name) in (0u64..).zip(crate::cli::allowed_in_env()) {
+        let name = cx.new_string(&name)?;
+        cx.create_data_property_index_or_throw(names, i, name)?;
+        cx.collection_set(set, ObjectClass::Set, name, Local::undefined())?;
+    }
+    let record = cx.new_record(&[names.into(), set.into()]);
+    let cls = cx.new_host_class(flags_set_table, record, set_ctor.downcast())?;
     let proto_v = cx.get(cls, "prototype")?;
     let proto = cx.to_object(proto_v)?;
+    let values = cx.get(proto, "values")?;
+    let iterator = cx.well_known_symbol(WellKnownSymbol::ITERATOR);
+    let member = PropertyDescriptor::data(values, false, false, false);
+    cx.define_property_or_throw(proto, iterator, member)?;
+    cx.define_property_or_throw(proto, "keys", member)?;
     let cls_obj = cx.to_object(cls)?;
     freeze_one(cx, cls_obj)?;
     freeze_one(cx, proto)?;
@@ -1527,6 +1639,55 @@ fn unhandled_ctor<'s>(
     let name = cx.new_string("UnhandledPromiseRejection")?;
     cx.put(err, "name", name)?;
     Ok(err.into())
+}
+
+/// The 2 warnings of node for a rejection that no one takes (`emitUnhandledRejectionWarning`).
+pub(super) fn warn_rejection<'s>(
+    cx: &mut Cx<'s>,
+    data: Local<'s, JsArray>,
+    reason: Local<'s>,
+) -> JsResult<()> {
+    const NAME: &str = "UnhandledPromiseRejectionWarning";
+    let count = {
+        let rt = shared(cx)?;
+        rt.exit.rejections.set(rt.exit.rejections.get() + 1);
+        rt.exit.rejections.get()
+    };
+    let text = format!(
+        "Unhandled promise rejection. This error originated either by throwing inside of an async \
+         function without a catch block, or by rejecting a promise which was not handled with .catch(). \
+         To terminate the node process on unhandled promise rejection, use the CLI flag \
+         `--unhandled-rejections=strict` (see \
+         https://nodejs.org/api/cli.html#cli_unhandled_rejections_mode). (rejection id: {count})"
+    );
+    let own = match reason.as_object().filter(|_| !reason.is_callable()) {
+        Some(o) => cx.has_own_property(o, "stack")?,
+        None => false,
+    };
+    let (shown, stack) = if own {
+        let stack = cx.get_v(reason, "stack")?;
+        (stack, stack)
+    } else {
+        let shown = plain_text(cx, data, reason)?;
+        let stack = cx.new_string(&format!("{NAME}: {text}"))?;
+        (cx.new_string(&shown)?.into(), stack.into())
+    };
+    let proc = super::proc_of(cx, data)?;
+    let emit = cx.get(proc, "emitWarning")?;
+    let name = cx.new_string(NAME)?;
+    cx.call(emit, proc, &[shown, name.into()])?;
+    let message = cx.new_string(&text)?;
+    let proto = cx.intrinsic(IntrinsicId::ErrorPrototype);
+    let warning = cx.new_error_object(proto, Some(message));
+    for (member, value) in [("name", Local::from(name)), ("stack", stack)] {
+        cx.define_property_or_throw(
+            warning,
+            member,
+            PropertyDescriptor::data(value, true, false, true),
+        )?;
+    }
+    cx.call(emit, proc, &[warning.into()])?;
+    Ok(())
 }
 
 /// Constructs `new UnhandledPromiseRejection(reason)`.

@@ -1,0 +1,54 @@
+DIR/main.js => 0 "[[\"DIR/main.js\"],[]]\n"
+main one --two -e => 0 "[[\"DIR/main\",\"one\",\"--two\",\"-e\"],[]]\n"
+--no-warnings --stack-trace-limit=5 DIR/main.js --no-warnings => 0 "[[\"DIR/main.js\",\"--no-warnings\"],[\"--no-warnings\",\"--stack-trace-limit=5\"]]\n"
+-- DIR/main.js -- x => 0 "[[\"DIR/main.js\",\"--\",\"x\"],[]]\n"
+--title=abc -p process.title => 0 "abc\n"
+-e console.log(JSON.stringify([process.argv.slice(1), process.execArgv])) one -x => 0 "[[\"one\",\"-x\"],[\"-e\",\"console.log(JSON.stringify([process.argv.slice(1), process.execArgv]))\"]]\n"
+-p [1, { a: 2 }] => 0 "[ 1, { a: 2 } ]\n"
+-pe "text" => 0 "text\n"
+-p -e process.argv.length => 0 "1\n"
+--eval=console.log(__filename, module.id, require("path") === path) => 0 "[eval] [eval] true\n"
+-p import.meta.filename => 1 ""
+--input-type=module -e import fs from "fs"; console.log(typeof fs.readFileSync, typeof req => 0 "function undefined true\n"
+--input-type=commonjs -p typeof require => 0 "function\n"
+-p Promise.resolve(4) => 0 "Promise { 4 }\n"
+ => 0 "[[],[]]\n"
+- one => 0 "[[\"-\",\"one\"],[]]\n"
+-e  => 0 ""
+-r ./a.cjs a_b.js => 0 "a runs\na true 0\n"
+--require=./a.cjs --import ./b.mjs a_b.js => 0 "a runs\nb runs undefined\nab true 0\n"
+-r fs -r ./a.cjs -p a => 0 "a runs\na\n"
+-r ./none.cjs DIR/main.js => 1 "" ! Error: Cannot find module './none.cjs'
+--import ./none.mjs DIR/main.js => 1 "" ! Error [ERR_MODULE_NOT_FOUND]: Cannot find module 'DIR/none.mjs' imported from DIR/
+a_b.js => 0 "a runs\na true 0\n"
+-p process.execArgv.length => 0 "a runs\n2\n"
+DIR/main.js => 9 "" ! PROGRAM: --nothing-like-this is not allowed in NODE_OPTIONS
+DIR/main.js => 9 "" ! PROGRAM: -e is not allowed in NODE_OPTIONS
+-p process.allowedNodeEnvironmentFlags.has("--require") => 0 "true\n"
+-c DIR/main.js => 0 ""
+--check DIR/bad.js => 1 "" ! DIR/bad.js:2 /         ^ / SyntaxError: Unexpected token ';'
+--nothing-like-this DIR/main.js => 9 "" ! PROGRAM: bad option: --nothing-like-this
+-e => 9 "" ! PROGRAM: -e requires an argument
+--require => 9 "" ! PROGRAM: --require requires an argument
+--max-http-header-size=abc -p 1 => 0 "1\n"
+none.js => 1 "" ! Error: Cannot find module 'DIR/none.js'
+-v => 0 "v24.22.1\n"
+--version => 0 "v24.22.1\n"
+DIR/throw.js => 1 "" ! DIR/throw.js:3 / TypeError: boom /   code: 'MINE' / Node.js v24.22.1
+-e throw { a: 1 } => 1 "" ! [eval]:1 / throw { a: 1 } / ^ / { a: 1 } / Node.js v24.22.1
+-e throw null => 1 "" ! throw null / null / (Use `node --trace-uncaught ...` to show where the exception was thrown)
+-e Promise.reject(new Error("nobody")) => 1 "" ! Error: nobody
+-e Promise.reject(4) => 1 "" ! UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "4". /   code: 'ERR_UNHANDLED_REJECTION'
+-e process.on("uncaughtException", () => { throw new Error("again") }); throw new Error("x => 7 "" ! Error: again
+-e process._fatalException = 1; throw new Error("x") => 6 "" ! Error: x
+-e process.exitCode = 9 => 9 ""
+-e process.exit(300) => 44 ""
+--input-type=module -e await new Promise(() => {}) => 13 ""
+--unhandled-rejections=warn -e Promise.reject(new Error("x")); setTimeout(() => console.lo => 0 "on\n"
+--throw-deprecation -e process.emitWarning("old", "DeprecationWarning") => 1 "" ! DeprecationWarning: old
+--trace-warnings -e process.emitWarning("w") => 0 "" ! (node:PID) Warning: w
+42
+-p require("pack") => 0 "pack\n"
+-p import("pack").then(() => 0, (e) => e.code) => 0 "Promise { 'ERR_MODULE_NOT_FOUND' }\n"
+-r ./patch.cjs DIR/main.js => 0 "patched 1\n[[\"DIR/main.js\"],[\"-r\",\"./patch.cjs\"]]\n"
+ENOENT uv_cwd 0

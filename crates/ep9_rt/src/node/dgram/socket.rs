@@ -47,7 +47,7 @@ use super::super::errors::{self, Code, host, validate};
 use super::super::net::{
     call_m, emit, errno, is_block_list, is_blocked, port_above_0, port_of, read, version_of, write,
 };
-use super::super::{diagnostics_channel, get, shared};
+use super::super::{cluster, diagnostics_channel, get, shared};
 use super::handle::{self, REUSE_ADDR, REUSE_PORT, V6_ONLY, buffer_of, id_of, size_error};
 use super::{
     BINDING, BOUND, CONNECTED, CONNECTING, D, DISCONNECTED, Data, It, STATE, St, UNBOUND, bound,
@@ -444,7 +444,15 @@ fn create_socket_handle_steps<'s>(
 ) -> JsResult<Local<'s>> {
     let d = Data::of(cx, &args)?;
     warn_old(cx, d, "dgram._createSocketHandle()")?;
-    let [address, port, kind, fd, flags]: [Local<'s>; 5] = std::array::from_fn(|i| args.get(i));
+    bound_handle(cx, d, std::array::from_fn(|i| args.get(i)))
+}
+
+/// The same with no warning: the primary of a cluster calls it too.
+pub(super) fn bound_handle<'s>(
+    cx: &mut Cx<'s>,
+    d: D<'s>,
+    [address, port, kind, fd, flags]: [Local<'s>; 5],
+) -> JsResult<Local<'s>> {
     let handle = new_handle(cx, d, kind, Local::undefined())?;
     let status = if let Some(number) = fd_of(fd) {
         match kind_name(number) {
@@ -658,6 +666,7 @@ fn bind_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<
         on_bound(cx, d, this, args.get(last))?;
     }
     let (mut port, mut address) = (args.get(0), args.get(1));
+    let mut is_exclusive = false;
     if port.is_object() && !port.is_callable() {
         let options = port;
         if read(cx, options, "recvStart")?.is_callable() {
@@ -667,6 +676,13 @@ fn bind_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<
         }
         let fd = read(cx, options, "fd")?;
         if let Some(number) = fd_of(fd) {
+            let exclusive = read(cx, options, "exclusive")?;
+            let k = keep_of(cx, d)?;
+            if !cx.to_boolean(exclusive) && cluster::is_worker(cx, k)? {
+                let null = Local::null();
+                ask_primary(cx, d, [this, state], [null, null, fd, null])?;
+                return Ok(this);
+            }
             let name = kind_name(number);
             if name != "UDP" {
                 return Err(errors::throw_with(cx, Code::InvalidFdType, &[name]));
@@ -678,7 +694,8 @@ fn bind_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<
             return Ok(this);
         }
         address = read(cx, options, "address")?;
-        read(cx, options, "exclusive")?;
+        let exclusive = read(cx, options, "exclusive")?;
+        is_exclusive = cx.to_boolean(exclusive);
         port = read(cx, options, "port")?;
     } else if address.is_callable() {
         address = Local::undefined();
@@ -687,9 +704,74 @@ fn bind_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<
         address = any_address(cx, this)?;
     }
     let handle = field(cx, d, state, St::Handle)?;
-    let then = closure(cx, d, bind_found, "", 2, &[this, state, port]);
+    let exclusive = Local::boolean(is_exclusive);
+    let then = closure(cx, d, bind_found, "", 2, &[this, state, port, exclusive]);
     call_m(cx, handle, "lookup", &[address, then])?;
     Ok(this)
+}
+
+/// `bindServerHandle(socket, options, errCb)`: a worker of a cluster asks the primary for a handle, and all workers
+/// with one address share it.
+fn ask_primary<'s>(
+    cx: &mut Cx<'s>,
+    d: D<'s>,
+    [socket, state]: [Local<'s>; 2],
+    [address, port, fd, flags]: [Local<'s>; 4],
+) -> JsResult<()> {
+    let kind = read(cx, socket, "type")?;
+    let query = cx.new_object();
+    for (name, v) in [
+        ("address", address),
+        ("port", port),
+        ("addressType", kind),
+        ("fd", fd),
+        ("flags", flags),
+    ] {
+        cx.create_data_property_or_throw(query, name, v)?;
+    }
+    let then = closure(
+        cx,
+        d,
+        on_primary_handle,
+        "",
+        2,
+        &[socket, state, address, port],
+    );
+    let k = keep_of(cx, d)?;
+    cluster::get_server(cx, k, [socket, query.into(), then])
+}
+
+/// The answer of the primary: (the number of an error, a handle).
+fn on_primary_handle<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let (d, s) = bound(cx, &args)?;
+    let [socket, state, address, port]: [Local<'s>; 4] =
+        std::array::from_fn(|i| s.item(cx, i as u64 + 1));
+    let (status, new) = (args.get(0), args.get(1));
+    let handle = field(cx, d, state, St::Handle)?;
+    // (closed until now)
+    let is_open = cx.to_boolean(handle);
+    if cx.to_boolean(status) {
+        if is_open {
+            let status = super::super::uv::int(status);
+            let error = match address.is_null() {
+                true => host::errno_error(cx, status, "open")?,
+                false => host::connect_error(cx, status, "bind", address, port, None)?,
+            };
+            set(cx, state, St::BindState, Local::int32(UNBOUND))?;
+            emit(cx, socket, "error", &[error])?;
+        }
+    } else if is_open {
+        replace_handle(cx, d, socket, new)?;
+        start_listening(cx, d, socket)?;
+    } else {
+        call_m(cx, new, "close", &[])?;
+    }
+    Ok(Local::undefined())
 }
 
 /// The address of `bind` is there: (error, ip).
@@ -709,6 +791,14 @@ fn bind_found<'s>(
     }
     if !cx.to_boolean(error) {
         let flags = bind_flags(cx, d, state)?;
+        let reuse_port = field(cx, d, state, St::ReusePort)?;
+        let is_exclusive = cx.to_boolean(s.item(cx, 4_u64)) || cx.to_boolean(reuse_port);
+        let k = keep_of(cx, d)?;
+        if !is_exclusive && cluster::is_worker(cx, k)? {
+            let no_fd = Local::int32(-1);
+            ask_primary(cx, d, [socket, state], [ip, port, no_fd, flags])?;
+            return Ok(Local::undefined());
+        }
         let number = or_zero(cx, port);
         let status = call_m(cx, handle, "bind", &[ip, number, flags])?;
         if !cx.to_boolean(status) {

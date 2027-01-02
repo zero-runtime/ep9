@@ -161,7 +161,7 @@ pub use abi::{
     JsSymbol, JsValue, Local, MatchRecord, ObjectClass, PrimitiveType, PromiseCapability,
     PromiseCombination, PromiseCombinator, PromiseEvent, PromiseHook, PromiseListState,
     PromiseRejectionOperation, PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest,
-    ScratchList, SharedBlockRef, StackFrame, StackHooks, ToPrimitiveHint,
+    ScratchList, SharedBlockRef, StackFrame, StackHooks, ThrownAt, ToPrimitiveHint,
 };
 pub use atoms::Atom;
 pub use builtins::{

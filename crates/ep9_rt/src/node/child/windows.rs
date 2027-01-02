@@ -18,13 +18,6 @@ pub(super) fn is_batch(file: &str) -> bool {
     extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
 }
 
-/// True for a path that std::process or the system takes letter by letter.
-#[cfg(windows)]
-pub(super) fn stays(file: &str) -> bool {
-    let extension = file.rsplit_once('.').map_or("", |(_, e)| e);
-    extension.eq_ignore_ascii_case("exe") || file.starts_with("\\\\?\\")
-}
-
 /// The name and the value of `NAME=value`. The first char can be a `=`: Windows has such names. `None`:
 /// the name is empty, which Windows does not take.
 pub(super) fn split_pair(pair: &str) -> Option<(&str, String)> {

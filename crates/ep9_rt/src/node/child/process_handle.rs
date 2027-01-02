@@ -1,5 +1,6 @@
 //! `ChildProcess` (`extends EventEmitter`), `Process` (`_handle`), `getValidStdio`, `slotsOf`,
-//! and direct event-loop delivery (`turn`, `end_turn`, `close_turn`) for `node:child_process`.
+//! and the event of the loop (`dispatch_ended`) for `node:child_process`. The streams of a child are `net.Socket`s on
+//! a `Pipe`, as in node (`node/net/child.rs`).
 //!
 //! Ported from Node.js v24.22.1 `lib/internal/child_process.js` (MIT: `THIRD-PARTY-LICENSE`,
 //! "Node.js").
@@ -14,18 +15,20 @@ use ep9_vm::{
 
 use super::super::async_hooks::scope::{self, Held};
 use super::super::errors::{self, Code, validate};
+use super::super::net::child as net;
 use super::super::{diagnostics_channel, events, fs, inspect, process, shared, uv};
 use super::api::{OptsSnapRef, convert_to_valid_signal, materialize_snapshot};
 use super::data::{
     ChildData, Cp, FILE_INTERNAL, assign_prop, assign_props, call_fn, call_method, call_method_key,
     concat_strs, copy_array_items, emit_ev, ensure_children_map, get_idx, get_prop, get_slot,
-    js_str, key_d, make_errno_exception, match_ascii_table, mk_cb, mk_rec, next_tick, obj_len,
-    object_from_template, on_ev, put_d, put_prop, put_props, set_idx, set_slot, shared_fn,
+    js_str, keep_of, key_d, make_errno_exception, match_ascii_table, mk_cb, mk_rec, next_tick,
+    obj_len, object_from_template, on_ev, put_d, put_prop, put_props, set_idx, set_slot, shared_fn,
     slice_from_1, strings_to_js_array, throw_arg_val, throw_not_built, to_str,
 };
 use super::run::{Options, SIGKILL};
-use super::socket::{self, ensure_socket_class};
-use super::{system_code, uv_of};
+use super::{channel, system_code, uv_of};
+use crate::net::child::Near;
+use crate::net::sock::SockKind;
 
 /// Cached property read sites for `new ChildProcess()` fast path (indices 26..=29 are unused by
 /// `events` [0..=5] and `stream` [6..=25]).
@@ -34,18 +37,14 @@ static SITE_CP_EVENTS: ReadSite = ReadSite::new(27, "_events");
 static SITE_CP_MAX_LISTENERS: ReadSite = ReadSite::new(28, "_maxListeners");
 static SITE_EE_CALL: ReadSite = ReadSite::new(29, "call");
 
-/// Lookup tuple for an active child entry in `ChildrenMap`.
-pub(super) type ChildEntryLookup<'s> = (Local<'s, JsObject>, Local<'s, JsArray>, Local<'s>);
-
 /// Special negative slot numbers for `stdio` (non-fd).
-pub(super) const K_PIPE: i32 = -1;
-pub(super) const K_IGNORE: i32 = -2;
-pub(super) const K_INHERIT: i32 = -3;
+const K_PIPE: i32 = -1;
+const K_IGNORE: i32 = -2;
+const K_INHERIT: i32 = -3;
+const K_IPC: i32 = -4;
 
-/// Slots of an active child entry record in `ChildrenMap`.
-pub(super) const ENTRY_HANDLE: u64 = 0;
-pub(super) const ENTRY_STREAMS: u64 = 1;
-pub(super) const ENTRY_OPEN: u64 = 2;
+/// The most descriptors of a child. (More than a process can have open by default.)
+const MOST: usize = 1 << 16;
 
 // ---- Process (_handle) class ---------------------------------------------------------------------
 
@@ -56,6 +55,8 @@ fn process_table(t: &mut HostTable) {
     t.method("kill", 1, process_kill);
     t.method("ref", 0, process_ref);
     t.method("unref", 0, process_unref);
+    t.method("hasRef", 0, process_has_ref);
+    t.method("close", 0, process_close);
 }
 
 #[cold]
@@ -139,43 +140,52 @@ fn process_ctor<'s>(
     Ok(o.into())
 }
 
-/// Core Rust spawn on a `Process` handle; returns `None` on success or `Some((code, errno))` on error.
+/// The descriptors of a new child, and our ends of its pipes (by its numbers).
+#[derive(Default)]
+pub(super) struct Stdio {
+    pub(super) slots: Vec<Slot>,
+    near: Vec<Option<Near>>,
+}
+
+/// Core Rust spawn on a `Process` handle; returns `None` on success or `Some((code, errno))` on error. The `Pipe`s of the
+/// streams are in the private `#entry` of the handle then, by the numbers of the child.
 #[inline(never)]
 fn process_spawn_core<'s>(
     cx: &mut Cx<'s>,
     d: ChildData<'s>,
     proc_obj: Local<'s, JsObject>,
-    run_opts: Result<Options, std::io::Error>,
+    run_opts: Result<(Options, Vec<Option<Near>>), std::io::Error>,
 ) -> JsResult<Option<(&'static str, i32)>> {
     let rt = shared(cx)?;
-    let mut pipes = [false; 2];
-    let started = match run_opts {
-        Err(e) => Err(e),
-        Ok(opts) => {
+    let (started, near) = match run_opts {
+        Err(e) => (Err(e), Vec::new()),
+        Ok((opts, near)) => {
             rt.out.flush();
-            let [_, out, err] = opts.stdio.each_ref().map(|s| matches!(s, Slot::Pipe));
-            pipes = [out, err];
-            rt.children.spawn(&rt.lp, opts)
+            (rt.children.spawn(&rt.lp, opts), near)
         }
     };
     let (id, result) = match started {
         Ok((id, pid)) => (id, Ok(pid)),
-        Err(e) => {
-            let id = rt.children.none(&rt.lp, pipes).unwrap_or(0);
-            (id, Err(uv_of(&e)))
-        }
+        // (the streams of a child that did not start end at once: nobody has the other ends)
+        Err(e) => (rt.children.none(&rt.lp).unwrap_or(0), Err(uv_of(&e))),
     };
-    drop(rt);
     if id != 0 {
         scope::hold(cx, Held::Handle(id), "PROCESSWRAP", proc_obj)?;
     }
-
-    let streams = cx.new_array();
-    let open = i32::from(result.is_ok());
-    let entry = mk_rec(cx, &[proc_obj.into(), streams.into(), Local::int32(open)]);
-    let entry_wrap = mk_rec(cx, &[Local::number(f64::from(id)), entry.into()]);
+    let adopt_pipes = matches!(result, Ok(_) | Err(("EACCES" | "EAGAIN" | "ENOENT", _)));
+    let k = keep_of(cx, d)?;
+    let pipes = cx.new_array();
+    if adopt_pipes {
+        for (i, near) in near.into_iter().enumerate() {
+            let Some(near) = near else { continue };
+            let child = if result.is_ok() { id } else { 0 };
+            let socket = rt.lp.socks(|net| net.sock_adopt(near, child));
+            let pipe = net::handle_of(cx, k, SockKind::Pipe, socket)?;
+            set_idx(cx, pipes.into(), i as u64, pipe)?;
+        }
+    }
     let priv_entry = key_d(cx, d, Cp::PrivProcEntry)?;
-    cx.private_set(proc_obj, priv_entry, entry_wrap);
+    cx.private_set(proc_obj, priv_entry, pipes);
 
     match result {
         Ok(pid) => {
@@ -184,44 +194,30 @@ fn process_spawn_core<'s>(
             let pid_key = key_d(cx, d, Cp::KeyPid)?;
             cx.put(proc_obj, pid_key, Local::number(f64::from(pid)))?;
             let map = ensure_children_map(cx, d)?;
-            cx.collection_set(map, ObjectClass::Map, Local::number(f64::from(id)), entry)?;
+            let id = Local::number(f64::from(id));
+            cx.collection_set(map, ObjectClass::Map, id, proc_obj)?;
             Ok(None)
         }
         Err(pair) => Ok(Some(pair)),
     }
 }
 
-/// Creates stream `i` (0..3) for a spawned `Process` handle and registers it in the child entry.
-#[inline(never)]
-fn process_make_stream<'s>(
+/// The `Pipe` of the descriptor `i` of the child of `handle`: undefined if there is none.
+fn pipe_at<'s>(
     cx: &mut Cx<'s>,
     d: ChildData<'s>,
-    proc_obj: Local<'s>,
+    handle: Local<'s>,
     i: usize,
 ) -> JsResult<Local<'s>> {
-    let priv_entry = key_d(cx, d, Cp::PrivProcEntry)?;
-    let Some(wrap) = cx
-        .private_get(proc_obj, priv_entry)
-        .and_then(|v| v.as_array())
-    else {
-        return Err(cx.throw_type_error("Invalid Process handle"));
-    };
-    let id_val = get_slot(cx, wrap, 0);
-    let Some(entry) = get_slot(cx, wrap, 1).as_array() else {
-        return Err(cx.throw_type_error("Invalid Process entry"));
-    };
-    let sock_cls = ensure_socket_class(cx, d)?;
-    let open = get_slot(cx, entry, ENTRY_OPEN).as_int32().unwrap_or(0);
-    set_slot(cx, entry, ENTRY_OPEN, Local::int32(open + 1))?;
-    if open == 0 {
-        let map = ensure_children_map(cx, d)?;
-        cx.collection_set(map, ObjectClass::Map, id_val, entry)?;
+    let entry = d.item(cx, Cp::PrivProcEntry);
+    let pipes = cx
+        .as_key(entry)
+        .and_then(|k| cx.private_get(handle, k))
+        .and_then(|v| v.as_object());
+    match pipes {
+        Some(pipes) => get_idx(cx, pipes, i as u64),
+        None => Ok(Local::undefined()),
     }
-    let sock = cx.construct(sock_cls, &[id_val, Local::int32(i as i32)], sock_cls)?;
-    if let Some(streams) = get_slot(cx, entry, ENTRY_STREAMS).as_array() {
-        set_idx(cx, streams.into(), i as u64, sock.into())?;
-    }
-    Ok(sock.into())
 }
 
 /// `Process.prototype.spawn(options, slots)` when called from JS directly.
@@ -260,7 +256,7 @@ fn process_kill<'s>(
     if id == 0 {
         return Ok(Local::boolean(false));
     }
-    let signal = args.get(0).as_int32().unwrap_or(15);
+    let signal = cx.to_int32(args.get(0))?;
     match kill_by_id(cx, id, signal)? {
         Ok(sent) => Ok(Local::boolean(sent)),
         Err((code, errno)) => make_uv_pair(cx, code, errno),
@@ -279,7 +275,7 @@ fn kill_by_id(
     } else {
         signal
     };
-    Ok(match rt.children.kill(&rt.lp, id, signal) {
+    Ok(match rt.children.kill(id, signal) {
         Ok(sent) => Ok(sent),
         Err(e) if e.kind() == ErrorKind::Unsupported => Err(system_code("ENOSYS")),
         Err(e) => Err(uv_of(&e)),
@@ -322,9 +318,32 @@ fn process_set_ref<'s>(
         .unwrap_or(0.0) as u32;
     if id != 0 {
         let rt = shared(cx)?;
-        rt.children.set_ref(&rt.lp, id, None, on);
+        rt.children.set_ref(&rt.lp, id, on);
     }
     Ok(())
+}
+
+fn process_has_ref<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let d = ChildData::of(cx, &args)?;
+    let priv_id = key_d(cx, d, Cp::PrivProcId)?;
+    let id = cx.private_get(this, priv_id).and_then(|v| v.as_number());
+    let id = id.unwrap_or(0.0) as u32;
+    Ok(Local::boolean(shared(cx)?.children.has_ref(id)))
+}
+
+/// (the handle closes with the end of the child)
+fn process_close<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::undefined())
 }
 
 /// Builds `[code, errno]`.
@@ -338,21 +357,34 @@ pub(super) fn make_uv_pair<'s>(cx: &mut Cx<'s>, code: &str, errno: i32) -> JsRes
     Ok(pair.into())
 }
 
-/// Duplicates numeric stdio descriptors from `slots[0..3]` before argument coercion.
+/// The descriptors for the numbers `codes`; numbers of this process are copied now, before the arguments of the program
+/// become texts. `blocking`: `spawnSync`, which reads and writes the pipes itself.
 #[inline(never)]
 pub(super) fn copy_stdio_slots(
     rt: &crate::state::Shared,
-    slots: &[i32],
-) -> Result<[Slot; 3], std::io::Error> {
-    let mut stdio = [Slot::Null, Slot::Null, Slot::Null];
-    let mut bad = None;
-    for (i, slot) in stdio.iter_mut().enumerate() {
-        *slot = slot_from_code(rt, slots.get(i).copied(), &mut bad);
+    codes: &[i32],
+    blocking: bool,
+) -> Result<Stdio, std::io::Error> {
+    let mut stdio = Stdio::default();
+    for (i, &code) in codes.iter().enumerate() {
+        let mut near = None;
+        let slot = match code {
+            K_PIPE if blocking => Slot::Pipe,
+            K_PIPE | K_IPC => {
+                let (ours, theirs) = rt.lp.child_ends(code == K_IPC)?;
+                near = Some(ours);
+                Slot::File(theirs)
+            }
+            K_IGNORE if i < 3 => Slot::Null,
+            K_IGNORE => Slot::Nothing,
+            K_INHERIT => Slot::Inherit,
+            fd if fd < 0 => return Err(std::io::Error::from(ErrorKind::InvalidInput)),
+            fd => Slot::File(fs::copy(rt, fd)?),
+        };
+        stdio.slots.push(slot);
+        stdio.near.push(near);
     }
-    match bad {
-        Some(e) => Err(e),
-        None => Ok(stdio),
-    }
+    Ok(stdio)
 }
 
 /// Shared `Options` builder for `cp_spawn_direct` and `spawn_sync_inner`.
@@ -364,34 +396,39 @@ pub(super) fn build_run_options(
     args: Vec<String>,
     cwd: Option<String>,
     env: Vec<String>,
-    stdio_res: Result<[Slot; 3], std::io::Error>,
+    stdio: Result<Stdio, std::io::Error>,
     detached: bool,
     hide: bool,
     verbatim: bool,
     uid: Option<u32>,
     gid: Option<u32>,
-) -> Result<Options, std::io::Error> {
+) -> Result<(Options, Vec<Option<Near>>), std::io::Error> {
     let here = rt.proc.cwd.display().to_string();
     let abs_cwd = match cwd {
         Some(c) => Some(rt.proc.cwd.join(c).display().to_string()),
-        None if std::env::current_dir().is_ok_and(|cur| cur == rt.proc.cwd) => None,
+        // (a folder that is gone: the child starts there all the same)
+        None if std::env::current_dir().map_or(true, |cur| cur == rt.proc.cwd) => None,
         None => Some(here.clone()),
     };
-    let stdio = stdio_res?;
-    Ok(Options {
+    let Stdio { slots, near } = stdio?;
+    let options = Options {
         file,
         args,
         cwd: abs_cwd,
         search_cwd: here,
         env,
-        stdio,
+        stdio: slots,
         detached,
         hide,
         verbatim,
         uid,
         gid,
-    })
+    };
+    Ok((options, near))
 }
+
+/// How a child starts, and this program's ends of its pipes.
+type Ready = (Options, Vec<Option<Near>>);
 
 /// Extracts `Options` from a JS options object + slots array (for direct `child.spawn(options)`).
 #[inline(never)]
@@ -400,7 +437,7 @@ fn options_from_js<'s>(
     rt: &crate::state::Shared,
     o: Local<'s>,
     slots_val: Local<'s>,
-) -> JsResult<Result<Options, std::io::Error>> {
+) -> JsResult<std::io::Result<Ready>> {
     let env_list = get_prop(cx, o, "envPairs")?;
     let env = js_strings(cx, env_list)?;
     let cwd_v = get_prop(cx, o, "cwd")?;
@@ -409,19 +446,26 @@ fn options_from_js<'s>(
     } else {
         Some(to_str(cx, cwd_v)?)
     };
-    let mut slots = [K_IGNORE; 3];
-    for (i, slot) in slots.iter_mut().enumerate() {
-        let v = match slots_val.as_object() {
-            Some(list) => get_idx(cx, list, i as u64)?,
-            None => Local::undefined(),
-        };
-        if let Some(code) = v.as_int32() {
-            *slot = code;
+    let mut slots = Vec::new();
+    if let Some(list) = slots_val.as_object() {
+        for i in 0..obj_len(cx, list)?.min(MOST as u64) {
+            slots.push(
+                get_idx(cx, list, i)?
+                    .as_number()
+                    .map_or(K_IGNORE, |n| n as i32),
+            );
         }
     }
-    let stdio_res = copy_stdio_slots(rt, &slots);
-    let uid = get_prop(cx, o, "uid")?.as_int32().map(i32::cast_unsigned);
-    let gid = get_prop(cx, o, "gid")?.as_int32().map(i32::cast_unsigned);
+    while slots.len() < 3 {
+        slots.push(K_IGNORE);
+    }
+    let stdio_res = copy_stdio_slots(rt, &slots, false);
+    let uid = get_prop(cx, o, "uid")?
+        .as_number()
+        .map(|n| (n as i32).cast_unsigned());
+    let gid = get_prop(cx, o, "gid")?
+        .as_number()
+        .map(|n| (n as i32).cast_unsigned());
     let args_v = get_prop(cx, o, "args")?;
     let file_v = get_prop(cx, o, "file")?;
     let file = if file_v.is_undefined_or_null() {
@@ -436,25 +480,6 @@ fn options_from_js<'s>(
     Ok(build_run_options(
         rt, file, args_vec, cwd, env, stdio_res, detached, hide, verbatim, uid, gid,
     ))
-}
-
-pub(super) fn slot_from_code(
-    rt: &crate::state::Shared,
-    code: Option<i32>,
-    bad: &mut Option<std::io::Error>,
-) -> Slot {
-    match code {
-        Some(K_PIPE) => Slot::Pipe,
-        Some(K_IGNORE) | None => Slot::Null,
-        Some(K_INHERIT) => Slot::Inherit,
-        Some(fd) => match fs::copy(rt, fd) {
-            Ok(file) => Slot::File(file),
-            Err(e) => {
-                bad.get_or_insert(e);
-                Slot::Null
-            }
-        },
-    }
 }
 
 /// Coerces an array-like JS value to `Vec<String>` (polling interrupts every 256 elements).
@@ -486,16 +511,29 @@ pub(super) enum StdioEntry {
     Ipc,
     Inherit(i32),
     Fd(f64),
-    Wrap,
+    /// A stream of this process: its descriptor.
+    Wrap(i32),
 }
 
-/// Parsed `stdio` descriptor summary stored in O(1) stack memory (zero heap allocation even for
-/// huge sparse arrays such as `length = 2**32 - 1`).
-#[derive(Clone, Copy)]
-pub(super) struct ParsedStdio {
-    first3: [StdioEntry; 3],
+/// Parsed `stdio`. A huge sparse array (`length = 2**32 - 1`) takes no memory: the entries end with the last one that is
+/// not `'ignore'`.
+pub(super) struct ParsedStdio<'s> {
+    entries: Vec<StdioEntry>,
     len: usize,
-    first_bad: Option<(usize, StdioEntry)>,
+    /// The number of the channel.
+    pub(super) ipc: Option<usize>,
+    /// `[number, value, ..]`: the streams of this process that the child gets.
+    wraps: Option<Local<'s, JsArray>>,
+}
+
+impl ParsedStdio<'_> {
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    fn at(&self, i: usize) -> StdioEntry {
+        self.entries.get(i).copied().unwrap_or(StdioEntry::Ignore)
+    }
 }
 
 const STDIO_KEYWORDS: [&str; 5] = ["ignore", "pipe", "overlapped", "ipc", "inherit"];
@@ -543,8 +581,8 @@ pub(super) fn stdio_string_to_array<'s>(
     Ok(out)
 }
 
-/// Parses `stdio` per Node's `getValidStdio(stdio, sync)` in O(1) native memory.
-/// Returns `(parsed, has_ipc, js_stdio)`. When `build_js` is `true`, also returns the JS array of
+/// Parses `stdio` per Node's `getValidStdio(stdio, sync)`.
+/// Returns `(parsed, js_stdio)`. When `build_js` is `true`, also returns the JS array of
 /// `{ type, ... }` objects to assign to `options.stdio`.
 #[inline(never)]
 pub(super) fn parse_valid_stdio<'s>(
@@ -553,7 +591,7 @@ pub(super) fn parse_valid_stdio<'s>(
     stdio_val: Local<'s>,
     sync: bool,
     build_js: bool,
-) -> JsResult<(ParsedStdio, bool, Option<Local<'s, JsArray>>)> {
+) -> JsResult<(ParsedStdio<'s>, Option<Local<'s, JsArray>>)> {
     let stdio_arr: Local<'s, JsArray> = if stdio_val.is_string() {
         stdio_string_to_array(cx, stdio_val, None)?
     } else if stdio_val.is_object() && cx.is_array_or_throw(stdio_val)? {
@@ -577,10 +615,12 @@ pub(super) fn parse_valid_stdio<'s>(
     };
 
     let count = obj_len(cx, stdio_arr.into())?.max(3);
-    let mut first3 = [StdioEntry::Ignore; 3];
-    let mut out_len = 0usize;
-    let mut first_bad: Option<(usize, StdioEntry)> = None;
-    let mut has_ipc = false;
+    let mut all = ParsedStdio {
+        entries: Vec::with_capacity(4),
+        len: 0,
+        ipc: None,
+        wraps: None,
+    };
     let js_all = build_js.then(|| cx.new_array());
 
     for i in 0..count {
@@ -599,10 +639,10 @@ pub(super) fn parse_valid_stdio<'s>(
                 if sync {
                     return Err(errors::throw_with(cx, Code::IpcSyncFork, &[]));
                 }
-                if has_ipc {
+                if all.ipc.is_some() {
                     return Err(errors::throw_with(cx, Code::IpcOnePipe, &[]));
                 }
-                has_ipc = true;
+                all.ipc = Some(all.len);
             }
             kw
         } else if let Some(n) = raw.as_number() {
@@ -625,37 +665,77 @@ pub(super) fn parse_valid_stdio<'s>(
                 ));
             }
             continue;
-        } else if socket::is_socket(cx, d, raw)? {
-            StdioEntry::Wrap
+        } else if let Some(fd) = wrapped_fd(cx, d, raw)? {
+            let wraps = match all.wraps {
+                Some(wraps) => wraps,
+                None => *all.wraps.insert(cx.new_array()),
+            };
+            let at = obj_len(cx, wraps.into())?;
+            set_idx(cx, wraps.into(), at, raw)?;
+            StdioEntry::Wrap(fd)
         } else {
             return Err(throw_arg_val(cx, "stdio", raw, "is invalid"));
         };
 
-        if let Some(all) = js_all {
+        if let Some(js) = js_all {
             let obj = stdio_entry_to_js(cx, d, entry, i)?;
-            set_idx(cx, all.into(), out_len as u64, obj.into())?;
+            set_idx(cx, js.into(), all.len as u64, obj.into())?;
         }
-        if let Some(slot) = first3.get_mut(out_len) {
-            *slot = entry;
+        if all.len < 3 || !matches!(entry, StdioEntry::Ignore) {
+            if all.len >= MOST {
+                let what = "a child process with so many descriptors";
+                return Err(throw_not_built(cx, what));
+            }
+            all.entries.resize(all.len, StdioEntry::Ignore);
+            all.entries.push(entry);
         }
-        if first_bad.is_none()
-            && (matches!(entry, StdioEntry::Ipc | StdioEntry::Wrap)
-                || (out_len > 2 && !matches!(entry, StdioEntry::Ignore)))
-        {
-            first_bad = Some((out_len, entry));
-        }
-        out_len += 1;
+        all.len += 1;
     }
+    Ok((all, js_all))
+}
 
-    Ok((
-        ParsedStdio {
-            first3,
-            len: out_len,
-            first_bad,
-        },
-        has_ipc,
-        js_all,
-    ))
+/// `getHandleWrapType(stdio)`, of its `handle` and of its `_handle`: the descriptor of a stream of `node:net`.
+fn wrapped_fd<'s>(cx: &mut Cx<'s>, d: ChildData<'s>, raw: Local<'s>) -> JsResult<Option<i32>> {
+    match wrapped_handle(cx, d, raw)? {
+        Some(handle) => {
+            let fd = get_prop(cx, handle, "fd")?
+                .as_number()
+                .map_or(-1, |n| n as i32);
+            if !cfg!(windows) && fd < 0 {
+                let errno = uv::number_of("EINVAL");
+                let ex = make_errno_exception(cx, "EINVAL", errno, "spawn")?;
+                return Err(cx.throw(ex));
+            }
+            #[cfg(unix)]
+            {
+                let k = keep_of(cx, d)?;
+                if let Some(id) = net::id(cx, k, handle)? {
+                    // (an error: it has no descriptor, and the start of the child says so)
+                    let _ = shared(cx)?.lp.socks_at(|net, rt| net.sock_lend(id, rt));
+                }
+            }
+            Ok(Some(fd))
+        }
+        None => Ok(None),
+    }
+}
+
+fn wrapped_handle<'s>(
+    cx: &mut Cx<'s>,
+    d: ChildData<'s>,
+    raw: Local<'s>,
+) -> JsResult<Option<Local<'s>>> {
+    if !raw.is_object() {
+        return Ok(None);
+    }
+    let k = keep_of(cx, d)?;
+    for name in ["handle", "_handle"] {
+        let handle = get_prop(cx, raw, name)?;
+        if net::sent(cx, k, handle)? == Some(net::Sent::Handle) {
+            return Ok(Some(handle));
+        }
+    }
+    Ok(None)
 }
 
 #[inline(never)]
@@ -686,8 +766,10 @@ fn stdio_entry_to_js<'s>(
             )
         }
         StdioEntry::Ipc => {
-            let s = js_str(cx, "ipc")?;
-            object_from_template(cx, d, Cp::LikeStdioIgnore, &["type"], &[s])
+            let s = js_str(cx, "pipe")?;
+            let o = object_from_template(cx, d, Cp::LikeStdioIgnore, &["type"], &[s])?;
+            put_prop(cx, o, "ipc", Local::boolean(true))?;
+            Ok(o)
         }
         StdioEntry::Inherit(fd) => {
             let s = js_str(cx, "inherit")?;
@@ -709,41 +791,28 @@ fn stdio_entry_to_js<'s>(
                 &[s, Local::number(fd)],
             )
         }
-        StdioEntry::Wrap => {
+        StdioEntry::Wrap(_) => {
             let s = js_str(cx, "wrap")?;
             object_from_template(cx, d, Cp::LikeStdioIgnore, &["type"], &[s])
         }
     }
 }
 
-/// Converts `ParsedStdio` to `([i32; 3], total_len)`, throwing `notBuilt` for unsupported kinds.
+/// The numbers of `stdio` for [`copy_stdio_slots`].
 #[inline(never)]
-pub(super) fn slots_of(cx: &mut Cx<'_>, parsed: &ParsedStdio) -> JsResult<([i32; 3], usize)> {
-    if let Some((i, bad)) = parsed.first_bad {
-        return Err(match bad {
-            StdioEntry::Ipc => throw_not_built(
-                cx,
-                "child_process.fork() and a child process with an 'ipc' stream",
-            ),
-            StdioEntry::Wrap => throw_not_built(
-                cx,
-                "a stream of a child process as the stdio of another one",
-            ),
-            _ => {
-                let idx_str = i.to_string();
-                let what = concat_strs(&[
-                    "a child process with a stream for the descriptor ",
-                    &idx_str,
-                ]);
-                throw_not_built(cx, &what)
-            }
-        });
-    }
-    let mut out = [K_IGNORE; 3];
-    for (slot, &one) in out.iter_mut().zip(&parsed.first3) {
-        *slot = match one {
-            StdioEntry::Ignore | StdioEntry::Ipc | StdioEntry::Wrap => K_IGNORE,
+pub(super) fn slots_of(cx: &mut Cx<'_>, parsed: &ParsedStdio<'_>) -> JsResult<Vec<i32>> {
+    let mut out = Vec::with_capacity(parsed.entries.len());
+    for entry in &parsed.entries {
+        out.push(match *entry {
+            StdioEntry::Ignore => K_IGNORE,
             StdioEntry::Inherit(_) => K_INHERIT,
+            StdioEntry::Ipc => K_IPC,
+            // (Windows: a socket is no handle that a program could read)
+            StdioEntry::Wrap(_) if cfg!(windows) => {
+                let what = "a stream of this process as the stdio of a child process";
+                return Err(throw_not_built(cx, what));
+            }
+            StdioEntry::Wrap(fd) => fd,
             StdioEntry::Fd(fd) => {
                 if fd.is_finite() && fd.trunc() == fd && fd >= 0.0 && fd <= f64::from(i32::MAX) {
                     fd as i32
@@ -752,9 +821,9 @@ pub(super) fn slots_of(cx: &mut Cx<'_>, parsed: &ParsedStdio) -> JsResult<([i32;
                 }
             }
             StdioEntry::Pipe | StdioEntry::Overlapped => K_PIPE,
-        };
+        });
     }
-    Ok((out, parsed.len))
+    Ok(out)
 }
 
 // ---- ChildProcess class --------------------------------------------------------------------------
@@ -1200,6 +1269,7 @@ fn flush_stdio<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    let d = ChildData::of(cx, &args)?;
     let subprocess = args.get(0);
     let stdio = get_prop(cx, subprocess, "stdio")?;
     let Some(arr) = stdio.as_object() else {
@@ -1215,12 +1285,22 @@ fn flush_stdio<'s>(
         if !cx.to_boolean(readable) {
             continue;
         }
+        if let Some(key) = cx.as_key(d.item(cx, Cp::SymUsedAsStdio)) {
+            let used = cx.get_v(stream, key)?;
+            if cx.to_boolean(used) {
+                continue;
+            }
+        }
         call_method(cx, stream, "resume", &[])?;
     }
     Ok(Local::undefined())
 }
 
-fn maybe_close<'s>(cx: &mut Cx<'s>, d: ChildData<'s>, subprocess: Local<'s>) -> JsResult<()> {
+pub(super) fn maybe_close<'s>(
+    cx: &mut Cx<'s>,
+    d: ChildData<'s>,
+    subprocess: Local<'s>,
+) -> JsResult<()> {
     let got = get_prop(cx, subprocess, "_closesGot")?
         .as_number()
         .unwrap_or(0.0)
@@ -1278,11 +1358,14 @@ fn socket_close_listener<'s>(
     Ok(Local::undefined())
 }
 
-/// Validates `options.serialization` (must be undefined, `'json'`, or `'advanced'`).
+/// Validates `options.serialization` (must be undefined, `'json'`, or `'advanced'`). True: `'advanced'`.
 #[inline(never)]
-pub(super) fn validate_serialization<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<()> {
-    if v.is_undefined() || match_ascii_table(cx, v, &["json", "advanced"])?.is_some() {
-        return Ok(());
+pub(super) fn validate_serialization<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<bool> {
+    if v.is_undefined() {
+        return Ok(false);
+    }
+    if let Some(i) = match_ascii_table(cx, v, &["json", "advanced"])? {
+        return Ok(i == 1);
     }
     Err(throw_arg_val(
         cx,
@@ -1309,17 +1392,26 @@ fn cp_spawn<'s>(
     } else {
         js_str(cx, "pipe")?
     };
-    let (parsed, has_ipc, js_stdio) = parse_valid_stdio(cx, d, stdio_in, false, true)?;
+    let (parsed, js_stdio) = parse_valid_stdio(cx, d, stdio_in, false, true)?;
     if let Some(js_stdio) = js_stdio {
         assign_prop(cx, options, "stdio", js_stdio.into())?;
     }
 
     let ser = get_prop(cx, options, "serialization")?;
-    validate_serialization(cx, ser)?;
+    let advanced = validate_serialization(cx, ser)?;
 
-    let env_pairs = get_prop(cx, options, "envPairs")?;
-    if !env_pairs.is_undefined() && has_ipc {
-        validate::array(cx, env_pairs, "options.envPairs".into())?;
+    if let Some(fd) = parsed.ipc {
+        let mut env_pairs = get_prop(cx, options, "envPairs")?;
+        if env_pairs.is_undefined() {
+            env_pairs = cx.new_array().into();
+            assign_prop(cx, options, "envPairs", env_pairs)?;
+        } else {
+            validate::array(cx, env_pairs, "options.envPairs".into())?;
+        }
+        for pair in channel::env_of(fd, advanced) {
+            let pair = js_str(cx, &pair)?;
+            call_method(cx, env_pairs, "push", &[pair])?;
+        }
     }
 
     let file = get_prop(cx, options, "file")?;
@@ -1335,7 +1427,7 @@ fn cp_spawn<'s>(
         assign_prop(cx, this, "spawnargs", raw_args)?;
     }
 
-    let (slots, stdio_len) = slots_of(cx, &parsed)?;
+    let slots = slots_of(cx, &parsed)?;
     tell(cx, SPAWN_START, this, Some(("options", options)))?;
     let handle = get_prop(cx, this, "_handle")?;
 
@@ -1345,17 +1437,15 @@ fn cp_spawn<'s>(
             None => {
                 let proc_obj = cx.to_object(handle)?;
                 let rt = shared(cx)?;
-                let slots_arr = slots_to_js_array(cx, &slots, stdio_len)?;
+                let slots_arr = slots_to_js_array(cx, &slots)?;
                 let run_opts = options_from_js(cx, &rt, options, slots_arr)?;
                 drop(rt);
                 process_spawn_core(cx, d, proc_obj, run_opts)?.map(|(c, e)| (c.to_owned(), e))
             }
-            Some(spawn_fn) => {
-                call_custom_handle_spawn(cx, handle, spawn_fn, options, &slots, stdio_len)?
-            }
+            Some(spawn_fn) => call_custom_handle_spawn(cx, handle, spawn_fn, options, &slots)?,
         };
 
-    finish_cp_spawn(cx, d, this, handle, &slots, stdio_len, err_pair)
+    finish_cp_spawn(cx, d, this, handle, (&parsed, advanced), err_pair)
 }
 
 /// Calls an already-resolved custom `handle.spawn(options, slots)` without re-reading the property,
@@ -1368,13 +1458,12 @@ fn call_custom_handle_spawn<'s>(
     handle: Local<'s>,
     spawn_fn: Local<'s>,
     options: Local<'s>,
-    slots: &[i32; 3],
-    stdio_len: usize,
+    slots: &[i32],
 ) -> JsResult<Option<(String, i32)>> {
     if !spawn_fn.is_callable() {
         return Err(cx.throw_type_error("spawn is not a function"));
     }
-    let slots_arr = slots_to_js_array(cx, slots, stdio_len)?;
+    let slots_arr = slots_to_js_array(cx, slots)?;
     let res = call_fn(cx, spawn_fn, handle, &[options, slots_arr])?;
     if res.is_undefined() || res.as_number() == Some(0.0) {
         return Ok(None);
@@ -1392,7 +1481,7 @@ pub(super) fn materialize_spawn_options<'s>(
     cx: &mut Cx<'s>,
     d: ChildData<'s>,
     snapshot: OptsSnapRef<'_, 's>,
-    parsed: Option<&ParsedStdio>,
+    parsed: Option<&ParsedStdio<'s>>,
     file_str: &str,
     args_js: Local<'s>,
     cwd: Option<&str>,
@@ -1405,8 +1494,7 @@ pub(super) fn materialize_spawn_options<'s>(
     if let Some(parsed) = parsed {
         let js_stdio = cx.new_array();
         for i in 0..parsed.len {
-            let entry = parsed.first3.get(i).copied().unwrap_or(StdioEntry::Ignore);
-            let o = stdio_entry_to_js(cx, d, entry, i as u64)?;
+            let o = stdio_entry_to_js(cx, d, parsed.at(i), i as u64)?;
             set_idx(cx, js_stdio.into(), i as u64, o.into())?;
         }
         put_prop(cx, dst, "stdio", js_stdio.into())?;
@@ -1448,7 +1536,7 @@ pub(super) fn cp_spawn_direct<'s>(
     file_str: String,
     args_js: Local<'s, JsArray>,
     cwd: Option<String>,
-    env_pairs: Vec<String>,
+    mut env_pairs: Vec<String>,
     detached: bool,
     hide: bool,
     verbatim: bool,
@@ -1460,14 +1548,17 @@ pub(super) fn cp_spawn_direct<'s>(
     } else {
         js_str(cx, "pipe")?
     };
-    let (parsed, _has_ipc, _) = parse_valid_stdio(cx, d, stdio_in, false, false)?;
-    validate_serialization(cx, serialization_val)?;
+    let (parsed, _) = parse_valid_stdio(cx, d, stdio_in, false, false)?;
+    let advanced = validate_serialization(cx, serialization_val)?;
+    if let Some(fd) = parsed.ipc {
+        env_pairs.extend(channel::env_of(fd, advanced));
+    }
 
     let file_js = js_str(cx, &file_str)?;
     assign_prop(cx, child.into(), "spawnfile", file_js)?;
     assign_prop(cx, child.into(), "spawnargs", args_js.into())?;
 
-    let (slots, stdio_len) = slots_of(cx, &parsed)?;
+    let slots = slots_of(cx, &parsed)?;
     if diagnostics_channel::any(&*shared(cx)?) {
         let opts = materialize_spawn_options(
             cx,
@@ -1497,7 +1588,7 @@ pub(super) fn cp_spawn_direct<'s>(
                 // or reopening an fd cannot redirect the child's stdio.
                 let stdio_res = {
                     let rt = shared(cx)?;
-                    copy_stdio_slots(&rt, &slots)
+                    copy_stdio_slots(&rt, &slots, false)
                 };
                 let args_vec = js_strings(cx, args_js.into())?;
                 let rt = shared(cx)?;
@@ -1522,24 +1613,44 @@ pub(super) fn cp_spawn_direct<'s>(
                     hide,
                     verbatim,
                 )?;
-                call_custom_handle_spawn(cx, handle, spawn_fn, opts.into(), &slots, stdio_len)?
+                call_custom_handle_spawn(cx, handle, spawn_fn, opts.into(), &slots)?
             }
         };
 
-    let _ = finish_cp_spawn(cx, d, child.into(), handle, &slots, stdio_len, err_pair)?;
+    let _ = finish_cp_spawn(cx, d, child.into(), handle, (&parsed, advanced), err_pair)?;
     Ok(())
 }
 
 /// Shared post-`handle.spawn` steps: schedule `onSpawnNT`/`onErrorNT`, set `pid`, build stdio sockets,
 /// and assign `stdin`, `stdout`, `stderr`, `stdio` in exact Node 24.22.1 own-key order.
+/// Closes any adopted stdio pipes stored on `handle` when `finish_cp_spawn` exits early without
+/// handing them to `net.Socket` instances.
+fn close_adopted_pipes<'s>(cx: &mut Cx<'s>, d: ChildData<'s>, handle: Local<'s>) -> JsResult<()> {
+    let entry = d.item(cx, Cp::PrivProcEntry);
+    let Some(key) = cx.as_key(entry) else {
+        return Ok(());
+    };
+    let Some(pipes) = cx.private_get(handle, key).and_then(|v| v.as_object()) else {
+        return Ok(());
+    };
+    cx.private_set(handle, key, Local::undefined());
+    let k = keep_of(cx, d)?;
+    for i in 0..obj_len(cx, pipes)? {
+        let pipe = get_idx(cx, pipes, i)?;
+        if pipe.is_object() {
+            net::close(cx, k, pipe)?;
+        }
+    }
+    Ok(())
+}
+
 #[inline(never)]
 fn finish_cp_spawn<'s>(
     cx: &mut Cx<'s>,
     d: ChildData<'s>,
     this: Local<'s>,
     handle: Local<'s>,
-    slots: &[i32; 3],
-    stdio_len: usize,
+    (stdio, advanced): (&ParsedStdio<'s>, bool),
     err_pair: Option<(String, i32)>,
 ) -> JsResult<Local<'s>> {
     let ret_code = match &err_pair {
@@ -1563,11 +1674,13 @@ fn finish_cp_spawn<'s>(
             let f = shared_fn(cx, d, Cp::FnOnErrorNt, "onErrorNT", 2, on_error_nt)?;
             next_tick(cx, d, f, &[this, pair])?;
             if code == "EMFILE" || code == "ENFILE" {
+                close_adopted_pipes(cx, d, handle)?;
                 return Ok(Local::int32(*errno));
             }
             *errno
         }
         Some((code, errno)) => {
+            close_adopted_pipes(cx, d, handle)?;
             assign_prop(cx, this, "_handle", Local::null())?;
             let ex = make_errno_exception(cx, code, *errno, "spawn")?;
             tell(cx, SPAWN_ERROR, this, Some(("error", ex.into())))?;
@@ -1579,45 +1692,54 @@ fn finish_cp_spawn<'s>(
     let pid = cx.get_v(handle, pid_key)?;
     assign_prop(cx, this, "pid", pid)?;
 
+    let k = keep_of(cx, d)?;
     let mut std3 = [Local::null(); 3];
+    let stdio_out = cx.new_array();
     let mut close_cb: Option<Local<'s>> = None;
-    for (i, slot) in std3.iter_mut().enumerate() {
-        if slots.get(i).copied() != Some(K_PIPE) {
-            continue;
-        }
-        let sock = if has_native_entry(cx, d, handle) {
-            process_make_stream(cx, d, handle, i)?
-        } else {
-            call_method(cx, handle, "stream", &[Local::int32(i as i32)])?
-        };
-        if i > 0 {
-            let needed = get_prop(cx, this, "_closesNeeded")?
-                .as_number()
-                .unwrap_or(1.0)
-                + 1.0;
-            assign_prop(cx, this, "_closesNeeded", Local::number(needed))?;
-            let cb = match close_cb {
-                Some(cb) => cb,
-                None => {
-                    let rec = mk_rec(cx, &[d.value(), this]);
-                    let f = mk_cb(cx, socket_close_listener, "", 0, rec.into());
-                    close_cb = Some(f);
-                    f
+    let mut ipc = None;
+    let mut wraps = 0;
+    for i in 0..stdio.len {
+        let mut shown = Local::null();
+        match stdio.at(i) {
+            StdioEntry::Ipc => {
+                ipc = Some(pipe_at(cx, d, handle, i)?);
+                add_close(cx, this)?;
+            }
+            StdioEntry::Wrap(_) => {
+                let list = stdio.wraps.map(JsArrayItem);
+                let stream = list.map_or(Local::undefined(), |list| list.at(cx, wraps));
+                wraps += 1;
+                if let Some(handle) = wrapped_handle(cx, d, stream)? {
+                    net::stop_as_stdio(cx, handle, stream)?;
                 }
-            };
-            on_ev(cx, sock, "on", "close", cb)?;
+                let key = used_as_stdio(cx, d)?;
+                cx.put(stream, key, Local::boolean(true))?;
+            }
+            StdioEntry::Pipe | StdioEntry::Overlapped => {
+                let pipe = pipe_at(cx, d, handle, i)?;
+                shown = net::socket(cx, k, pipe, i > 0, None)?;
+                if i > 0 {
+                    add_close(cx, this)?;
+                    let cb = match close_cb {
+                        Some(cb) => cb,
+                        None => {
+                            let rec = mk_rec(cx, &[d.value(), this]);
+                            let f = mk_cb(cx, socket_close_listener, "", 0, rec.into());
+                            *close_cb.insert(f)
+                        }
+                    };
+                    on_ev(cx, shown, "on", "close", cb)?;
+                }
+            }
+            StdioEntry::Ignore | StdioEntry::Inherit(_) | StdioEntry::Fd(_) => {}
         }
-        *slot = sock;
+        if let Some(to) = std3.get_mut(i) {
+            *to = shown;
+        }
+        set_idx(cx, stdio_out.into(), i as u64, shown)?;
     }
 
     // Exact Node 24.22.1 own-key order: `stdin`, `stdout`, `stderr`, `stdio`.
-    let stdio_out = cx.new_array();
-    for (i, &s) in std3.iter().enumerate() {
-        set_idx(cx, stdio_out.into(), i as u64, s)?;
-    }
-    for i in 3..stdio_len {
-        set_idx(cx, stdio_out.into(), i as u64, Local::null())?;
-    }
     assign_props(
         cx,
         this,
@@ -1628,26 +1750,55 @@ fn finish_cp_spawn<'s>(
             ("stdio", stdio_out.into()),
         ],
     )?;
+    if let Some(pipe) = ipc
+        && pipe.is_object()
+    {
+        let pid = get_prop(cx, this, "pid")?;
+        channel::set_up(cx, d, this, (pipe, pid), advanced)?;
+    }
 
     Ok(Local::int32(ret_code))
 }
 
-#[cold]
-#[inline(never)]
-fn slots_to_js_array<'s>(cx: &mut Cx<'s>, slots: &[i32; 3], len: usize) -> JsResult<Local<'s>> {
-    let arr = cx.new_array();
-    for i in 0..len {
-        let code = slots.get(i).copied().unwrap_or(K_IGNORE);
-        set_idx(cx, arr.into(), i as u64, Local::int32(code))?;
+/// An array of this module.
+#[derive(Clone, Copy)]
+struct JsArrayItem<'s>(Local<'s, JsArray>);
+
+impl<'s> JsArrayItem<'s> {
+    fn at(self, cx: &Cx<'s>, i: u64) -> Local<'s> {
+        get_slot(cx, self.0, i)
     }
-    Ok(arr.into())
 }
 
-fn has_native_entry<'s>(cx: &Cx<'s>, d: ChildData<'s>, handle: Local<'s>) -> bool {
-    let priv_entry = d.item(cx, Cp::PrivProcEntry);
-    cx.as_key(priv_entry)
-        .and_then(|k| cx.private_get(handle, k))
-        .is_some_and(|v| v.as_array().is_some())
+/// `subprocess._closesNeeded++`.
+fn add_close<'s>(cx: &mut Cx<'s>, this: Local<'s>) -> JsResult<()> {
+    let needed = get_prop(cx, this, "_closesNeeded")?.as_number();
+    assign_prop(
+        cx,
+        this,
+        "_closesNeeded",
+        Local::number(needed.unwrap_or(1.0) + 1.0),
+    )
+}
+
+/// The symbol `kIsUsedAsStdio`: [`flush_stdio`] leaves a stream with it alone.
+fn used_as_stdio<'s>(cx: &mut Cx<'s>, d: ChildData<'s>) -> JsResult<Local<'s, JsKey>> {
+    if d.item(cx, Cp::SymUsedAsStdio).is_undefined() {
+        let text = cx.new_string("kIsUsedAsStdio")?;
+        let symbol = cx.new_symbol(text)?;
+        put_d(cx, d, Cp::SymUsedAsStdio, symbol.into())?;
+    }
+    key_d(cx, d, Cp::SymUsedAsStdio)
+}
+
+#[cold]
+#[inline(never)]
+fn slots_to_js_array<'s>(cx: &mut Cx<'s>, slots: &[i32]) -> JsResult<Local<'s>> {
+    let arr = cx.new_array();
+    for (i, code) in slots.iter().enumerate() {
+        set_idx(cx, arr.into(), i as u64, Local::int32(*code))?;
+    }
+    Ok(arr.into())
 }
 
 /// Resolves `handle[key_slot]` ONCE. Returns `Ok(None)` when `handle` is one of our native
@@ -1787,57 +1938,6 @@ fn cp_unref<'s>(
 
 // ---- direct event loop delivery (no JS dispatch function) ----------------------------------------
 
-/// Decrements `entry.open`; removes `id` from `ChildrenMap` when all parts are closed.
-fn mark_done<'s>(
-    cx: &mut Cx<'s>,
-    map: Local<'s, JsObject>,
-    entry: Local<'s, JsArray>,
-    id_val: Local<'s>,
-) -> JsResult<()> {
-    let open = get_slot(cx, entry, ENTRY_OPEN).as_int32().unwrap_or(1) - 1;
-    set_slot(cx, entry, ENTRY_OPEN, Local::int32(open))?;
-    if open == 0 {
-        cx.collection_delete(map, ObjectClass::Map, id_val)?;
-        let id = id_val.as_number().unwrap_or(0.0);
-        scope::let_go(cx, Held::Handle(id as u32));
-    }
-    Ok(())
-}
-
-/// Looks up `(ChildrenMap, child_entry, id_val)` for active child `id`.
-#[inline(never)]
-pub(super) fn lookup_child<'s>(
-    cx: &mut Cx<'s>,
-    d: ChildData<'s>,
-    id: u32,
-) -> JsResult<Option<ChildEntryLookup<'s>>> {
-    let Some(map) = d.item(cx, Cp::ChildrenMap).as_object() else {
-        return Ok(None);
-    };
-    let id_val = Local::number(f64::from(id));
-    let Some(entry) = cx
-        .collection_get(map, ObjectClass::Map, id_val)?
-        .and_then(|v| v.as_array())
-    else {
-        return Ok(None);
-    };
-    Ok(Some((map, entry, id_val)))
-}
-
-/// Returns stream `i` of `entry`, if present.
-#[inline(never)]
-pub(super) fn entry_stream<'s>(
-    cx: &mut Cx<'s>,
-    entry: Local<'s, JsArray>,
-    i: usize,
-) -> JsResult<Option<Local<'s>>> {
-    let Some(streams) = get_slot(cx, entry, ENTRY_STREAMS).as_array() else {
-        return Ok(None);
-    };
-    let s = get_idx(cx, streams.into(), i as u64)?;
-    Ok((!s.is_undefined()).then_some(s))
-}
-
 /// Dispatches child process end (`Task::End`) directly to `handle.onexit(a, b)`.
 pub(super) fn dispatch_ended<'s>(
     cx: &mut Cx<'s>,
@@ -1846,30 +1946,15 @@ pub(super) fn dispatch_ended<'s>(
     a: Local<'s>,
     b: Local<'s>,
 ) -> JsResult<()> {
-    let Some((map, entry, id_val)) = lookup_child(cx, d, id)? else {
+    let Some(map) = d.item(cx, Cp::ChildrenMap).as_object() else {
         return Ok(());
     };
-    mark_done(cx, map, entry, id_val)?;
-    let handle = get_slot(cx, entry, ENTRY_HANDLE);
+    let id = Local::number(f64::from(id));
+    let Some(handle) = cx.collection_get(map, ObjectClass::Map, id)? else {
+        return Ok(());
+    };
+    cx.collection_delete(map, ObjectClass::Map, id)?;
     let onexit_key = key_d(cx, d, Cp::KeyOnexit)?;
     call_method_key(cx, handle, onexit_key, &[a, b])?;
-    Ok(())
-}
-
-/// Dispatches stream close (`Task::Close` -> `Closing::Stream(i)`).
-pub(super) fn dispatch_stream_closed<'s>(
-    cx: &mut Cx<'s>,
-    d: ChildData<'s>,
-    id: u32,
-    stream_i: usize,
-) -> JsResult<()> {
-    let Some((map, entry, id_val)) = lookup_child(cx, d, id)? else {
-        return Ok(());
-    };
-    mark_done(cx, map, entry, id_val)?;
-    if let Some(stream) = entry_stream(cx, entry, stream_i)? {
-        socket::in_scope(cx, d, stream, |cx| socket::on_closed(cx, d, stream))?;
-        socket::over(cx, d, stream)?;
-    }
     Ok(())
 }

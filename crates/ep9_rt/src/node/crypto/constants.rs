@@ -4,6 +4,7 @@ use ep9_vm::{Cx, JsObject, JsResult, Local, PropertyDescriptor};
 
 use super::lists::{define_numbers, numbers};
 use super::{alias, calls};
+use crate::node::shared;
 
 /// Before and after `defaultCoreCipherList`.
 const CONSTANTS: [&str; 2] = [
@@ -27,7 +28,7 @@ const CONSTANTS: [&str; 2] = [
      POINT_CONVERSION_COMPRESSED=2 POINT_CONVERSION_UNCOMPRESSED=4 POINT_CONVERSION_HYBRID=6",
 ];
 
-/// `defaultCoreCipherList`, and `defaultCipherList` before a program writes it.
+/// `defaultCoreCipherList`, and `defaultCipherList` with no `--tls-cipher-list`.
 pub(in crate::node) const CIPHERS: &str = "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:\
      ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:\
      ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:\
@@ -50,7 +51,12 @@ pub(in crate::node) fn object<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObjec
     let fixed = PropertyDescriptor::data(ciphers, false, true, false);
     calls::define(cx, o, "defaultCoreCipherList", fixed)?;
     define_numbers(cx, o, &mut numbers(last), true)?;
-    alias(cx, o, "defaultCipherList", ciphers, true)?;
+    let rt = shared(cx)?;
+    let now = match rt.node.text("--tls-cipher-list") {
+        Some(list) => calls::text(cx, list)?,
+        None => ciphers,
+    };
+    alias(cx, o, "defaultCipherList", now, true)?;
     Ok(o)
 }
 

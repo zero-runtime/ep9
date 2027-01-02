@@ -20,7 +20,7 @@
 //! | [`perf`] | profiler records of generated code for Linux `perf` (H24-Q2, H38 I2b): the perf map (`perf-<pid>.map`) and the jitdump file (`jit-<pid>.dump`, with its marker map on Linux) writers, and a jitdump reader; the caller picks the switch and the names | `std::fs`; `clock_gettime`, `mmap` | always |
 //! | [`copy`] | [`copy::copy_bytes`]: a copy that does not meet the slow `rep movsb` of AMD processors | a loop of 16-byte stores on Linux x86-64; else `memcpy` | always |
 //! | [`cpu`] | [`cpu::few_far_branches`]: how the processor predicts a branch into another 4 GiB window | `sysctl` on macOS arm64 | always |
-//! | [`child`] | the start of a child process, its end and its status, for `node:child_process` of `ep9_rt` | `clone`, `execve`, `waitid`; `std::process` on macOS and Windows | always |
+//! | [`child`] | the start of a child process, its end and its status, for `node:child_process` of `ep9_rt` | `clone`, `execve`, `waitid`; `std::process` on macOS; `CreateProcessW` | always |
 //! | [`digest`] | the block functions of SHA-1 and SHA-512 for `node:crypto`: [`digest::sha1_blocks`], [`digest::sha512_blocks`] | SHA-NI, FEAT_SHA1, FEAT_SHA512; portable Rust | always |
 //! | [`argon2`] | Argon2d / Argon2i / Argon2id (RFC 9106) and BLAKE2b for `node:crypto`: [`argon2::Argon2`], [`argon2::Params`] | AVX-512, AVX2, SSE2/SSSE3, NEON, WASM128; portable Rust | always |
 //! | [`prefetch`] | [`prefetch::prefetch_line`]: a hint to load a cache line soon | PREFETCHT0 / PRFM | always |

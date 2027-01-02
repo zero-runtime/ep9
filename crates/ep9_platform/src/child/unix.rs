@@ -3,7 +3,7 @@
 //! ```text
 //!  this process                                  the new process: Plan::enter
 //!    the texts, the pipes and the names to try     every signal has its default action
-//!    in PATH are ready before the start            setsid (detached), dup2 of the 3 streams, chdir,
+//!    in PATH are ready before the start            setsid (detached), dup2 of its descriptors, chdir,
 //!    Linux   clone(VFORK, VM): this thread         setgroups(0), setgid, setuid, no signal is blocked
 //!            stands still until the exec           execve of each name in turn; no `#!` line (ENOEXEC):
 //!    macOS   std::process: fork, and a pipe        /bin/sh runs the file on Linux, an error on macOS
@@ -21,10 +21,11 @@ use std::cell::Cell;
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
-use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::ExitStatus;
 use std::ptr::null;
+use std::sync::{Mutex, PoisonError};
 
 use libc::{c_char, c_int, c_long};
 
@@ -50,38 +51,43 @@ pub struct Program {
     pub gid: Option<u32>,
 }
 
-/// Starts a child. No descriptor of this process goes into it but the 3 of `stdio`.
-pub fn start(program: Program, stdio: [Slot; 3]) -> Result<Started> {
+/// Starts a child. No descriptor of this process goes into it but those of `slots`: the first one is its number 0.
+pub fn start(program: Program, slots: Vec<Slot>) -> Result<Started> {
     super::prepare();
     let mut plan = Plan::new(program)?;
-    let mut pipes = [None, None, None];
-    let mut theirs: Vec<OwnedFd> = Vec::with_capacity(3);
-    for (i, slot) in stdio.into_iter().enumerate() {
-        let end: OwnedFd = match slot {
-            Slot::Inherit => continue,
-            Slot::File(f) => f.into(),
-            Slot::Null => File::options()
-                .read(true)
-                .write(i > 0)
-                .open("/dev/null")?
-                .into(),
+    let count = slots.len();
+    let mut pipes = Vec::with_capacity(count);
+    let mut theirs: Vec<OwnedFd> = Vec::with_capacity(count);
+    for (i, slot) in slots.into_iter().enumerate() {
+        let mut ours = None;
+        let end: Option<OwnedFd> = match slot {
+            Slot::Nothing if i > 2 => None,
+            Slot::Inherit if i < 3 => None,
+            // (EBADF: this process has none with the number)
+            Slot::Inherit => Some(copy(number(i)?, count)?),
+            Slot::File(f) => Some(f.into()),
+            Slot::Null | Slot::Nothing => {
+                let mut how = File::options();
+                Some(how.read(true).write(i > 0).open("/dev/null")?.into())
+            }
             Slot::Pipe => {
                 let (reader, writer) = std::io::pipe()?;
-                let (our, their) = match i {
+                let (our, their): (OwnedFd, OwnedFd) = match i {
                     0 => (writer.into(), reader.into()),
                     _ => (reader.into(), writer.into()),
                 };
-                pipes[i] = Some(our);
-                their
+                ours = Some(our);
+                Some(their)
             }
         };
-        // (a number below 3 would be in the way of the other streams: the copy has a larger one)
-        let end = match end.as_raw_fd() {
-            0..3 => end.try_clone()?,
-            _ => end,
+        pipes.push(ours);
+        // (a number below `count` would be in the way of the other slots: the copy has a larger one)
+        let end = match end {
+            Some(end) if end.as_raw_fd() < number(count)? => Some(copy(end.as_raw_fd(), count)?),
+            end => end,
         };
-        plan.files[i] = Some(end.as_raw_fd());
-        theirs.push(end);
+        plan.files.push(end.as_ref().map(|e| e.as_raw_fd()));
+        theirs.extend(end);
     }
     let pid = launch(plan)?;
     let child = super::Child(Child {
@@ -90,6 +96,20 @@ pub fn start(program: Program, stdio: [Slot; 3]) -> Result<Started> {
         lost: false,
     });
     Ok(Started { child, pipes })
+}
+
+fn number(i: usize) -> Result<c_int> {
+    c_int::try_from(i).map_err(|_| Error::from_raw_os_error(libc::EMFILE))
+}
+
+/// A copy of the descriptor `fd` with a number from `from` on, closed in each program that this process starts.
+fn copy(fd: c_int, from: usize) -> Result<OwnedFd> {
+    // SAFETY: the call takes numbers only; one that is not open gives an error.
+    match unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, number(from)?.max(3)) } {
+        -1 => Err(Error::last_os_error()),
+        // SAFETY: the number is new, and nobody else has it.
+        new => Ok(unsafe { OwnedFd::from_raw_fd(new) }),
+    }
 }
 
 // ---- the calls of the new process -----------------------------------------------------------------
@@ -121,8 +141,8 @@ const SHELL: Option<&CStr> = if cfg!(target_os = "linux") {
 
 /// All that the new process needs, made before its start. The pointers point into the texts here.
 struct Plan {
-    /// The files that become its descriptors 0 to 2; `None`: that one stays.
-    files: [Option<c_int>; 3],
+    /// The files that become its descriptors from 0 on; `None`: one below 3 stays, and another one is not open.
+    files: Vec<Option<c_int>>,
     session: bool,
     cwd: Option<CString>,
     uid: Option<u32>,
@@ -186,7 +206,7 @@ impl Plan {
         ];
         script.extend(args.iter().skip(1).copied().map(Cell::new));
         Ok(Plan {
-            files: [None; 3],
+            files: Vec::new(),
             session: p.session,
             cwd: p.cwd.map(text).transpose()?,
             uid: p.uid,
@@ -232,15 +252,23 @@ impl Plan {
     unsafe fn become_the_child(&self) -> std::result::Result<(), c_int> {
         // SAFETY: `enter` has the reasons.
         unsafe {
-            for (to, from) in (0..).zip(self.files) {
-                let Some(from) = from else { continue };
+            for (to, from) in (0..).zip(&self.files) {
+                let Some(from) = *from else { continue };
                 #[cfg(target_os = "linux")]
                 call!(SYS_dup3, dup3(from, to, 0))?;
                 #[cfg(not(target_os = "linux"))]
                 call!(SYS_dup2, dup2(from, to))?;
+                // (libuv: a program does not look for EAGAIN at its first 3 descriptors)
+                if to < 3
+                    && let flags = libc::fcntl(to, libc::F_GETFL)
+                    && flags != -1
+                    && flags & libc::O_NONBLOCK != 0
+                {
+                    libc::fcntl(to, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+                }
             }
             #[cfg(not(target_os = "linux"))]
-            keep_only_3();
+            keep_only(&self.files);
             if let Some(cwd) = &self.cwd {
                 call!(SYS_chdir, chdir(cwd.as_ptr()))?;
             }
@@ -294,6 +322,37 @@ impl Plan {
     }
 }
 
+/// Runs the program `file` in this process, which is gone then (`execve`): no look at PATH, and the descriptors 0 to 2
+/// stay open. It returns only when that failed.
+pub fn replace(file: &str, args: &[String], env: &[String]) -> Error {
+    let texts = |list: &[String]| {
+        let text = |s: &String| CString::new(s.as_str());
+        list.iter()
+            .map(text)
+            .collect::<std::result::Result<Vec<_>, _>>()
+    };
+    let (Ok(file), Ok(args), Ok(env)) = (CString::new(file), texts(args), texts(env)) else {
+        return Error::from_raw_os_error(libc::EINVAL);
+    };
+    let list = |all: &[CString]| {
+        let pointers = all.iter().map(|s| s.as_ptr()).chain([null()]);
+        pointers.collect::<Vec<*const c_char>>()
+    };
+    let (arg_list, env_list) = (list(&args), list(&env));
+    for fd in 0..3 {
+        // SAFETY: two numbers of a descriptor; a closed one is an error.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Error::last_os_error();
+            }
+        }
+    }
+    // SAFETY: the texts end with a 0, the lists with a null, and all live for the call.
+    unsafe { libc::execve(file.as_ptr(), arg_list.as_ptr(), env_list.as_ptr()) };
+    Error::last_os_error()
+}
+
 /// The calling thread blocks the signals of `mask` and no other one; gives the mask before.
 #[cfg(target_os = "linux")]
 fn set_blocked(mask: u64) -> u64 {
@@ -311,14 +370,18 @@ fn set_blocked(mask: u64) -> u64 {
     before
 }
 
-/// The new process gives its program no descriptor but 0 to 2. macOS has no call that makes a pipe or a socket
+/// The new process gives its program no descriptor but 0 to 2 and those of `files`. macOS has no call that makes a pipe or a socket
 /// with close-on-exec at once, so this process can have one of another thread that is not marked yet: the
 /// program would hold that connection or pipe open until its own end. (libuv: `POSIX_SPAWN_CLOEXEC_DEFAULT`.)
 #[cfg(not(target_os = "linux"))]
-fn keep_only_3() {
+fn keep_only(files: &[Option<c_int>]) {
     // The system gives the lowest free number, so after many free ones there is none in use.
     let (mut fd, mut free) = (3, 0);
     while free < 256 {
+        if let Some(Some(_)) = files.get(fd as usize) {
+            (fd, free) = (fd + 1, 0);
+            continue;
+        }
         // SAFETY: F_SETFD reads no memory, and a number that is not open is an error.
         free = match unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } {
             -1 => free + 1,
@@ -552,7 +615,33 @@ pub(super) fn wait(pid: Watch) -> Result<()> {
     }
 }
 
+/// The numbers that the parent gave and that [`prepare`] marked.
+static MARKED: Mutex<Vec<c_int>> = Mutex::new(Vec::new());
+
+/// The descriptor `i` that the parent of this process gave. `None`: it gave none with this number, or somebody has it
+/// already. All that this process opens has the mark that an `execve` closes it, and what came through the start of
+/// the process does not: so this is never a descriptor of a part of this process.
+pub fn given(i: usize) -> Option<OwnedFd> {
+    let fd = c_int::try_from(i).ok().filter(|fd| *fd > 2)?;
+    let mut marked = MARKED.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: the calls take numbers only, and a number that is not open is an error.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags == -1 {
+        return None;
+    }
+    if flags & libc::FD_CLOEXEC == 0 {
+        // SAFETY: as above.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+    } else {
+        let at = marked.iter().position(|m| *m == fd)?;
+        marked.swap_remove(at);
+    }
+    // SAFETY: it is open, and no part of this process has it: see above. The next call does not find it again.
+    Some(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
 pub(super) fn prepare() {
+    let mut marked = MARKED.lock().unwrap_or_else(PoisonError::into_inner);
     // (A function that the host of this library or `signal::watch` has there stays, with its flags and its mask.)
     crate::signal::never_ignore(libc::SIGCHLD);
     // As libuv: all numbers up to 15, and then up to the first one that is not open.
@@ -562,7 +651,12 @@ pub(super) fn prepare() {
         let done = unsafe {
             match libc::fcntl(fd, libc::F_GETFD) {
                 -1 => false,
-                flags => libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) != -1,
+                flags => {
+                    if flags & libc::FD_CLOEXEC == 0 {
+                        marked.push(fd);
+                    }
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) != -1
+                }
             }
         };
         if !done && fd > 15 {

@@ -7,7 +7,7 @@
 
 use ep9_vm::{
     Cx, ErrorKind, HostFn, IntrinsicId, JsArray, JsKey, JsObject, JsResult, JsStr, Local,
-    ObjectClass, PropertyDescriptor, Throw,
+    ObjectClass, PropertyDescriptor, Throw, WellKnownSymbol,
 };
 
 use super::super::errors::{self, Code};
@@ -19,8 +19,6 @@ use crate::keep;
 pub(super) const FILE_CP: &str = "node:child_process";
 /// Stack frame filename matching Node.js `lib/internal/child_process.js`.
 pub(super) const FILE_INTERNAL: &str = "node:internal/child_process";
-/// Stack frame filename matching Node.js `lib/net.js` (child pipe `Socket`).
-pub(super) const FILE_NET: &str = "node:net";
 
 /// Slots of the module-wide closure data record (`Data`).
 #[derive(Clone, Copy)]
@@ -39,21 +37,26 @@ pub(super) enum Cp {
     ProcessKillFn,
     ProcessRefFn,
     ProcessUnrefFn,
-    SocketClass,
-    SocketProto,
+    ControlClass,
+    SocketListSendClass,
+    SocketListReceiveClass,
     ChildrenMap,
     IsWindows,
     EmittedDep0190,
+    EmittedDep0129,
     ProtoFreeEpoch,
     // Private field names (hidden internal state)
     PrivProcId,
     PrivProcEntry,
-    PrivSockState,
+    PrivControl,
+    /// `kIsUsedAsStdio`: a stream that is the descriptor of a child.
+    SymUsedAsStdio,
+    /// `kChannelHandle`.
+    SymChannelHandle,
     // Lazily cached shared callback closures
     FnFlushStdio,
     FnOnErrorNt,
     FnOnSpawnNt,
-    FnSocketCloseFalseNt,
     // Timers captured at require('child_process') time (matches Node's require('timers') capture)
     FnSetTimeout,
     FnClearTimeout,
@@ -62,7 +65,6 @@ pub(super) enum Cp {
     LikeChildProcess,
     LikeSpawnSyncOk,
     LikeSpawnSyncErr,
-    LikeSocketHandle,
     LikeExecResult,
     LikeProcess,
     LikeStdioIgnore,
@@ -365,6 +367,33 @@ pub(super) fn copy_array_items<'s>(
     }
     cx.set(dst, "length", Local::number(end as f64), true)?;
     Ok(end)
+}
+
+/// `to = [...from]`: how many there are. `what`: the name of `from` in the error for a value that is not iterable.
+pub(in crate::node) fn spread<'s>(
+    cx: &mut Cx<'s>,
+    to: Local<'s, JsArray>,
+    from: Local<'s>,
+    what: &str,
+) -> JsResult<u64> {
+    if let Some(list) = from.as_array() {
+        return copy_array_items(cx, to, list.into(), 0);
+    }
+    let key = cx.well_known_symbol(WellKnownSymbol::ITERATOR);
+    let method = match from.is_undefined_or_null() {
+        true => from,
+        false => cx.get_v(from, key)?,
+    };
+    if !method.is_callable() {
+        return Err(cx.throw_type_error(&format!("{what} is not iterable")));
+    }
+    let mut steps = cx.get_iterator_from_method(from, method)?;
+    let mut count = 0;
+    while let Some(v) = cx.iterator_step_value(&mut steps)? {
+        set_idx(cx, to.into(), count, v)?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Outlined `cx.new_builtin_closure` returning `Local` to keep `.text` compact.

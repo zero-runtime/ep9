@@ -47,6 +47,7 @@
 
 mod console;
 mod env;
+mod execve;
 mod more;
 mod report;
 mod warning;
@@ -72,7 +73,7 @@ const FILE_SIGNALS: &str = "node:internal/process/signal";
 /// The node version that `process.version` shows: the node that the e2e programs are checked
 /// against (the setup-node pin of ci.yml). M4 exit items 3 and 4 compare ep9 to this node.
 pub(crate) const NODE_VERSION: &str = "24.22.1";
-pub(super) const NODE_VERSION_V: &str = "v24.22.1";
+pub(crate) const NODE_VERSION_V: &str = "v24.22.1";
 
 /// The largest safe integer, 2^53 - 1 (`Number.MAX_SAFE_INTEGER`).
 pub(super) const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
@@ -394,7 +395,7 @@ old_kind! {
     memory_usage_fn => more::memory_usage_steps;
     resource_usage_fn => more::resource_usage_steps;
     open_stdin_fn => more::open_stdin_steps;
-    execve_fn => more::execve_steps;
+    execve_fn => execve::steps;
     cpu_usage_fn => more::cpu_usage_steps;
     thread_cpu_usage_fn => more::thread_cpu_usage_steps;
     set_source_maps_fn => more::set_source_maps_enabled_steps;
@@ -528,6 +529,9 @@ fn process_members_table(t: &mut HostTable) {
     t.method("getBuiltinModule", 1, get_builtin_module_fn)
         .attrs(all)
         .constructs();
+    t.method("_fatalException", 2, fatal_exception)
+        .named("")
+        .attrs(all);
     t.method("setUncaughtExceptionCaptureCallback", 1, set_capture_fn)
         .attrs(all)
         .constructs();
@@ -680,8 +684,8 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let arch_s = cx.new_string(arch())?;
     let plat_s = cx.new_string(platform())?;
     let pid_v = Local::number(f64::from(std::process::id()));
-    let argv0_s = cx.new_string("node")?;
-    let preload = cx.new_array();
+    // (`ep9 run` shows the name of the program that it stands for)
+    let argv0_s = cx.new_string(rt.node.argv0.as_deref().unwrap_or("node"))?;
 
     for (k, v, cfg) in [
         ("version", ver.into(), true),
@@ -690,7 +694,6 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         ("platform", plat_s.into(), true),
         ("pid", pid_v, true),
         ("argv0", argv0_s.into(), false),
-        ("_preload_modules", preload.into(), true),
     ] {
         def_ro(cx, process, k, v, cfg)?;
     }
@@ -769,7 +772,12 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         push_idx(cx, argv, i, s.into())?;
     }
     let exec_argv = cx.new_array();
-    if rt.source_maps.by_flag {
+    for (i, a) in (0u64..).zip(&rt.node.exec_argv) {
+        let a = cx.new_string(a)?;
+        push_idx(cx, exec_argv, i, a.into())?;
+    }
+    // (a library gave the option, with no command line)
+    if rt.source_maps.by_flag && rt.node.exec_argv.is_empty() {
         let flag = cx.new_string("--enable-source-maps")?;
         push_idx(cx, exec_argv, 0, flag.into())?;
     }
@@ -851,7 +859,12 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let ev_warn = cx.new_string("warning")?;
     cx.call(on, process, &[ev_new.into(), start_sig.into()])?;
     cx.call(on, process, &[ev_rem.into(), stop_sig.into()])?;
-    cx.call(on, process, &[ev_warn.into(), warn_fn.into()])?;
+    let quiet = cx.get(env_proxy, "NODE_NO_WARNINGS")?;
+    let quiet = quiet.is_string() && cx.to_rust_string(quiet)? == "1";
+    if rt.node.on("--warnings") && !quiet {
+        cx.call(on, process, &[ev_warn.into(), warn_fn.into()])?;
+    }
+    super::line::name_options(cx, process, &rt.node, rt.workers.is_worker())?;
 
     // Store K.hooks and K.console.
     let hooks = cx.new_object();
@@ -1222,6 +1235,9 @@ fn cwd_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<
         }
         (ver, rt.proc.cwd.display().to_string())
     };
+    if std::env::current_dir().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(no_folder(cx));
+    }
     let js_str = cx.new_string(&s)?;
     if let Some(v) = ver
         && v <= (1u64 << 53)
@@ -1230,6 +1246,19 @@ fn cwd_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<
         set_slot(cx, data, CWD_STR, js_str.into())?;
     }
     Ok(js_str.into())
+}
+
+/// The error of `process.cwd()` in a folder that is gone.
+#[cold]
+fn no_folder(cx: &mut Cx<'_>) -> ep9_vm::Throw {
+    let text = "process.cwd failed with error no such file or directory, the current working directory was \
+                likely removed without changing the working directory";
+    let errno = if cfg!(windows) { -4058 } else { -2 };
+    let e = errors::uv_exception_on(cx, errno, Some(text), "uv_cwd", None);
+    match e {
+        Ok(e) => cx.throw(e),
+        Err(throw) => throw,
+    }
 }
 
 fn next_tick_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
@@ -1572,11 +1601,24 @@ fn hook_rejected<'s>(
     let proc = proc_of(cx, data)?;
     let reason = args.get(0);
     let promise = args.get(1);
-    let emit = cx.get(proc, "emit")?;
-    let ev = cx.new_string("unhandledRejection")?;
-    let handled = cx.call(emit, proc, &[ev.into(), reason, promise])?;
-    if cx.to_boolean(handled) {
-        return Ok(Local::undefined());
+    let node = std::sync::Arc::clone(&shared(cx)?.node);
+    let mode = node.text("--unhandled-rejections").unwrap_or("throw");
+    // (`strict`: the error first, then `rejected_strict`, which gives a third argument)
+    let strict = mode == "strict" && args.get(2).is_undefined();
+    if !strict {
+        let emit = cx.get(proc, "emit")?;
+        let ev = cx.new_string("unhandledRejection")?;
+        let handled = cx.call(emit, proc, &[ev.into(), reason, promise])?;
+        let handled = cx.to_boolean(handled);
+        if mode == "warn" || (!handled && matches!(mode, "strict" | "warn-with-error-code")) {
+            more::warn_rejection(cx, data, reason)?;
+        }
+        if !handled && mode == "warn-with-error-code" {
+            cx.put(proc, "exitCode", Local::int32(1))?;
+        }
+        if handled || mode != "throw" {
+            return Ok(Local::undefined());
+        }
     }
     let own = match reason.as_object().filter(|_| !reason.is_callable()) {
         Some(o) => cx.has_own_property(o, "stack")?,
@@ -1592,6 +1634,9 @@ fn hook_rejected<'s>(
     Ok(out.into())
 }
 
+/// node's status for a `process._fatalException` that is no function.
+const EXIT_FATAL_PATCHED: i32 = 6;
+
 fn hook_fatal<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -1599,11 +1644,50 @@ fn hook_fatal<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let data = data_of(cx, &args)?;
-    let k = keep_of(cx, data)?;
     let proc = proc_of(cx, data)?;
     let err = args.get(0);
     let origin = args.get(1);
+    let own = cx.get(proc, "_fatalException")?;
+    if !own.is_callable() {
+        shared(cx)?.exit.exit_code.set(Some(EXIT_FATAL_PATCHED));
+        return Ok(Local::boolean(false));
+    }
+    let (data, ours) = (cx.closure_data(own), cx.closure_data(args.callee()));
+    if data.is_object() && cx.is_strictly_equal(data, ours) {
+        return on_uncaught(cx, &args, err, origin);
+    }
+    // (a function of the program: false means that nobody took the error)
+    let name = cx.new_string("unhandledRejection")?;
+    let rejected = Local::boolean(cx.is_strictly_equal(origin, name));
+    let r = cx.call(own, proc, &[err, rejected])?;
+    Ok(Local::boolean(r.as_bool() != Some(false)))
+}
 
+/// `process._fatalException(error, fromPromise)`.
+fn fatal_exception<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let origin = match cx.to_boolean(args.get(1)) {
+        true => "unhandledRejection",
+        false => "uncaughtException",
+    };
+    let origin = cx.new_string(origin)?;
+    on_uncaught(cx, &args, args.get(0), origin.into())
+}
+
+/// node's `onGlobalUncaughtException`.
+fn on_uncaught<'s>(
+    cx: &mut Cx<'s>,
+    args: &Args<'s>,
+    err: Local<'s>,
+    origin: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, args)?;
+    let k = keep_of(cx, data)?;
+    let proc = proc_of(cx, data)?;
     let emit = cx.get(proc, "emit")?;
     let mon = cx.new_string("uncaughtExceptionMonitor")?;
     cx.call(emit, proc, &[mon.into(), err, origin])?;
@@ -1719,6 +1803,66 @@ pub(crate) fn fatal<'s>(
     Ok(false)
 }
 
+/// The form of node's command line: the text of the report for the uncaught value `err`, thrown at `at`
+/// (`ReportFatalException` of node's `src/node_errors.cc`).
+pub(crate) fn show_uncaught<'s>(
+    cx: &mut Cx<'s>,
+    err: Local<'s>,
+    at: Option<ep9_vm::ThrownAt>,
+) -> JsResult<()> {
+    let rt = shared(cx)?;
+    let Some(argv0) = &rt.node.argv0 else {
+        return Ok(());
+    };
+    if rt.workers.is_worker() {
+        return Ok(());
+    }
+    let at = at.and_then(|at| cx.thrown_place(at));
+    let is_error = cx.is_error(err);
+    let text = if let Some(o) = err.as_object() {
+        // (process._fatalException is no function: the stack alone)
+        if rt.exit.exit_code.get() == Some(EXIT_FATAL_PATCHED) {
+            return Ok(());
+        }
+        let text = match super::inspect::inspect_fatal(cx, err) {
+            Ok(text) => text,
+            Err(t) => {
+                cx.catch_exception(t)?;
+                return Ok(());
+            }
+        };
+        // (`inspect` puts a stack with no frame in brackets; in node each error has frames)
+        let stack = match is_error {
+            true => cx.get(o, "stack")?.as_string(),
+            false => None,
+        };
+        let stack = match stack {
+            Some(stack) => cx.to_rust_string(stack)?,
+            None => String::new(),
+        };
+        let bare = text
+            .strip_prefix('[')
+            .and_then(|t| t.strip_prefix(stack.as_str()));
+        match bare.and_then(|rest| rest.strip_prefix(']')) {
+            Some(rest) if is_error => format!("{stack}{rest}"),
+            _ => text,
+        }
+    } else {
+        let text = match err.is_symbol() {
+            // (node makes no text of one)
+            true => String::new(),
+            false => cx.to_rust_string(err)?,
+        };
+        let program = std::path::Path::new(argv0).file_stem();
+        let program = program.map_or("node".into(), |name| name.to_string_lossy());
+        let more = "--trace-uncaught ...` to show where the exception was thrown)";
+        format!("{text}\n(Use `{program} {more}")
+    };
+    let shown = crate::state::Shown { text, at, is_error };
+    rt.uncaught_shown.replace(Some(shown));
+    Ok(())
+}
+
 /// Before the report of the uncaught error `err`: its `stack` is read, as in node, so a
 /// `prepareStackTrace` of the program makes the text of the report. If that throws, the report
 /// has the engine's own text, and if it gives no string, the usual lines of the frames.
@@ -1783,6 +1927,21 @@ pub(crate) fn rejected<'s>(
         None => Ok(None),
         Some(o) => Ok(Some(cx.get(o, "error")?)),
     }
+}
+
+/// `--unhandled-rejections=strict`: a listener took the error of a rejection, now the rejection itself comes.
+pub(crate) fn rejected_strict<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    reason: Local<'s>,
+    promise: Local<'s>,
+) -> JsResult<()> {
+    let strict = shared(cx)?.node.text("--unhandled-rejections") == Some("strict");
+    if strict && let Some(f) = keep::hook(cx, k, "rejected")? {
+        let again = Local::boolean(true);
+        cx.call(f, Local::undefined(), &[reason, promise, again])?;
+    }
+    Ok(())
 }
 
 /// Emits `beforeExit` with `code` (only if `process` is made: else no listener exists).

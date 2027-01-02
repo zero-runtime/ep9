@@ -26,7 +26,7 @@
 //! | List | What |
 //! |---|---|
 //! | bundled | node's own list (`ep9_tls::bundled`) |
-//! | system | what the system trusts; in the default list with `NODE_USE_SYSTEM_CA=1` |
+//! | system | what the system trusts; in the default list with `NODE_USE_SYSTEM_CA=1` or `--use-system-ca` |
 //! | extra | the file of `NODE_EXTRA_CA_CERTS` |
 //! | default | bundled, system and extra, or what `setDefaultCACertificates` set |
 //!
@@ -101,16 +101,14 @@ pub(crate) enum CaMode {
     /// Bundled Mozilla CAs + system CAs + `NODE_EXTRA_CA_CERTS` (`--use-system-ca` / `NODE_USE_SYSTEM_CA=1`).
     System,
     /// OpenSSL CA store (`SSL_CERT_FILE`/`SSL_CERT_DIR`, or system store) + `NODE_EXTRA_CA_CERTS` (`--use-openssl-ca`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired from CLI flags in node-child")
-    )]
     OpenSsl,
 }
 
 /// The trust mode of `rt`.
-pub(crate) fn ca_mode(_rt: &Shared) -> CaMode {
-    if std::env::var_os("NODE_USE_SYSTEM_CA").is_some_and(|v| v == "1") {
+pub(crate) fn ca_mode(rt: &Shared) -> CaMode {
+    if rt.node.on("--use-openssl-ca") {
+        CaMode::OpenSsl
+    } else if rt.node.on("--use-system-ca") {
         CaMode::System
     } else {
         CaMode::Bundled

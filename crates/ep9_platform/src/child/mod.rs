@@ -3,8 +3,7 @@
 //!
 //! ```text
 //!  the thread of the caller                    a thread that waits
-//!    unix     start(program, stdio) ─► Child
-//!    Windows  std::process::Child ─► Started::from
+//!    start(program, slots) ─► Child, and our ends of its pipes
 //!    Child::watch() ─────────────────────────► Watch::wait(): returns at the end of the child and
 //!                                              leaves its status in the system
 //!    (told by a message) Child::try_end ─► the status, and the process is gone from the system
@@ -28,7 +27,10 @@ use std::process::ExitStatus;
 use std::sync::Once;
 
 #[cfg(unix)]
-pub use sys::{Program, start};
+pub use sys::replace;
+pub use sys::{Program, given, start};
+#[cfg(windows)]
+pub use sys::{connection, given_count};
 
 /// The end of a pipe of a child that this process has.
 #[cfg(unix)]
@@ -37,21 +39,25 @@ pub type End = std::os::fd::OwnedFd;
 #[cfg(windows)]
 pub type End = std::os::windows::io::OwnedHandle;
 
-/// Where one of the 3 streams of a child goes.
+/// What a child has as one of its descriptors.
 #[derive(Debug)]
 pub enum Slot {
+    /// A new pipe; this process has the other end. The child reads from number 0, and writes to the others.
     Pipe,
     Null,
-    /// To the same stream of this process.
+    /// The descriptor of this process with the same number.
     Inherit,
     File(File),
+    /// Nothing: the number is free. (The numbers 0 to 2 get [`Slot::Null`].)
+    Nothing,
 }
 
 /// A child that runs, and the ends of its pipes.
 #[derive(Debug)]
 pub struct Started {
     pub child: Child,
-    pub pipes: [Option<End>; 3],
+    /// One for each slot; `None`: that one is no [`Slot::Pipe`].
+    pub pipes: Vec<Option<End>>,
 }
 
 /// A child of this process.

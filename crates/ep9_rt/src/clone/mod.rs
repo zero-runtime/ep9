@@ -44,6 +44,8 @@
 //! values, shared structs. A value that needs an API outside the public embedding API is
 //! listed in `README.md` (route W6-HOOKS).
 //!
+//! `channel.rs` is the same format with node's rules for a channel between two processes.
+//!
 //! The DOMException class is Rust (`domexception.rs`, a port of node's
 //! `lib/internal/per_context/domexception.js`, MIT). `node::get(k, "ep9:domexception")` makes it
 //! at its first use.
@@ -55,6 +57,7 @@
     clippy::unreachable
 )]
 
+pub(crate) mod channel;
 pub(crate) mod domexception;
 mod read;
 mod write;

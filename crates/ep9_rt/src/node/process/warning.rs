@@ -3,7 +3,7 @@
 use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local};
 
 use super::super::errors::{self, validate};
-use super::super::{shared, stdio};
+use super::super::{console, shared};
 use super::{WARN_HELPER, data_of, proc_of, set_slot};
 
 /// Default `'warning'` listener on `process` (`onWarning`).
@@ -20,6 +20,16 @@ pub(super) fn on_warning<'s>(
         return Ok(Local::undefined());
     }
     let proc = proc_of(cx, data)?;
+    let node = std::sync::Arc::clone(&shared(cx)?.node);
+    let quiet = node.list("--disable-warning");
+    if !quiet.is_empty() {
+        for member in ["code", "name"] {
+            let shown = cx.get_v(warning, member)?;
+            if shown.is_string() && quiet.contains(&cx.to_rust_string(shown)?) {
+                return Ok(Local::undefined());
+            }
+        }
+    }
     let name = cx.get_v(warning, "name")?;
     let is_deprecation = name.is_string() && cx.to_rust_string(name)? == "DeprecationWarning";
     if is_deprecation {
@@ -110,7 +120,21 @@ pub(super) fn on_warning<'s>(
     }
     msg.push('\n');
     let rt = shared(cx)?;
-    stdio::print_behind(&rt, 2, msg.as_bytes());
+    let file = [
+        node.text("--diagnostic-dir"),
+        node.text("--redirect-warnings"),
+    ];
+    if let Some(file) = file.into_iter().flatten().find(|f| !f.is_empty()) {
+        let mut open = std::fs::OpenOptions::new();
+        let file = open.create(true).append(true).open(rt.proc.cwd.join(file));
+        // (node: what cannot go to the file goes to stderr)
+        if file.is_ok_and(|mut f| std::io::Write::write_all(&mut f, msg.as_bytes()).is_ok()) {
+            return Ok(Local::undefined());
+        }
+    }
+    // (node: `console.error`, so a program that has its own `process.stderr.write` gets the text)
+    msg.pop();
+    console::write_line(cx, 2, msg)?;
     Ok(Local::undefined())
 }
 

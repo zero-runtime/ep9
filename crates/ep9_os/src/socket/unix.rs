@@ -74,12 +74,24 @@ pub fn unix() -> Result<OwnedFd> {
     open(libc::AF_UNIX, libc::SOCK_STREAM)
 }
 
+/// The socket `s` never blocks from now on.
+pub fn stop_blocking(s: Borrowed<'_>) -> Result<()> {
+    never_blocks(s.as_raw_fd())
+}
+
 /// The descriptor `fd` that the program has from somewhere else: from now on it never blocks, and the value
-/// closes it.
+/// closes it. No program that this one starts gets it by itself.
 ///
 /// A program that gives the number of a file that it goes on using closes that file. node does the same.
 pub fn adopt(fd: i32) -> Result<OwnedFd> {
     never_blocks(fd)?;
+    if fd > 2 {
+        // SAFETY: the calls take numbers only, and the descriptor is open.
+        unsafe {
+            let flags = check(libc::fcntl(fd, libc::F_GETFD))?;
+            check(libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC))?;
+        }
+    }
     // SAFETY: `never_blocks` found it open. The program says that it is the owner (`new net.Socket({ fd })`).
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }

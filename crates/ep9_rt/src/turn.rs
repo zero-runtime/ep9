@@ -61,7 +61,8 @@ use crate::net::sock::Pass;
 use crate::net::udp::UdpPass;
 use crate::node::async_hooks;
 use crate::node::async_hooks::scope::{self, Held};
-use crate::node::{addon, dgram, last_calls, net, process, timers, worker, worker_threads};
+use crate::node::{addon, dgram, last_calls, line, net, process, timers, worker, worker_threads};
+use crate::runtime::line::STDIN_NAME;
 use crate::serve;
 use crate::state::ExitState;
 use crate::state::{self, Shared};
@@ -79,6 +80,12 @@ pub(crate) enum EntryJob {
         unit: VerifiedUnit,
         id: ModuleId,
         cwd: PathBuf,
+        /// `[eval]`, or `[stdin]`.
+        name: &'static str,
+        /// The text of stdin, for `process._eval`.
+        code: String,
+        /// `-p`: the value of the script goes to stdout at the end.
+        print: bool,
     },
     /// A CommonJS entry (rule R4): the module `id` with its compiled wrapper (`None` for a
     /// JSON file); its module object is `require.main`.
@@ -114,6 +121,7 @@ fn guard<'s>(
     t: ep9_vm::Throw,
     threw: &Cell<bool>,
 ) -> JsResult<()> {
+    let at = cx.thrown_at();
     let e = cx.catch_exception(t)?;
     match process::fatal(cx, k, e, "uncaughtException") {
         Ok(true) => {
@@ -121,6 +129,7 @@ fn guard<'s>(
             scope::after_caught(cx)
         }
         Ok(false) => {
+            process::show_uncaught(cx, e, Some(at))?;
             last_calls(cx, k)?;
             worker::uncaught(cx, k, e)?;
             Err(cx.throw(e))
@@ -146,7 +155,9 @@ fn listener_threw<'s>(
     k: Local<'s, JsObject>,
     t: ep9_vm::Throw,
 ) -> JsResult<ep9_vm::Throw> {
+    let at = cx.thrown_at();
     let e = cx.catch_exception(t)?;
+    process::show_uncaught(cx, e, Some(at))?;
     last_calls(cx, k)?;
     worker::uncaught(cx, k, e)?;
     // (the report has the code of an error of node then: `TypeError [ERR_X]: ..`)
@@ -343,13 +354,22 @@ impl<'a> VmHost<'a> {
             }
             None => e,
         };
-        let mut text = uncaught_text(e);
         let place = self.shared.uncaught_place.take();
-        if let Some(place) = &place {
-            text = format!("{place}\n\n{text}");
-        }
+        let text = if self.shared.node.argv0.is_some() {
+            let shown = self.shared.uncaught_shown.take();
+            crate::runtime::line::uncaught_text(e, place.as_deref(), shown, &self.shared)
+        } else {
+            let text = uncaught_text(e);
+            match &place {
+                Some(place) => format!("{place}\n\n{text}"),
+                None => text,
+            }
+        };
         self.shared.out.error_line(&text);
         crate::inspect::thrown(e, place.as_deref());
+        if self.shared.node.on("--abort-on-uncaught-exception") {
+            std::process::abort();
+        }
     }
 
     /// The calls of `node:fs` that still wait are made ([`last_calls`]), and the texts that wait in the streams of
@@ -746,7 +766,12 @@ impl<'a> VmHost<'a> {
         let worker = self.shared.workers.is_worker();
         self.host(false, threw, |cx, k| {
             if !process::made(cx, k)? {
-                if !worker {
+                let mode = state::current().is_some_and(|rt| {
+                    let mode = rt.node.text("--unhandled-rejections");
+                    // (the report of node's command line is made with `process`)
+                    rt.node.argv0.is_some() || mode.is_some_and(|m| m != "throw")
+                });
+                if !worker && !mode {
                     return Ok(());
                 }
                 // (the parent of a worker gets the error in the same way as from a throw)
@@ -780,6 +805,7 @@ impl<'a> VmHost<'a> {
                     match process::fatal(cx, k, error, "unhandledRejection") {
                         Ok(true) => after_caught(),
                         Ok(false) => {
+                            process::show_uncaught(cx, error, None)?;
                             last_calls(cx, k)?;
                             worker::uncaught(cx, k, error)?;
                             return Err(cx.throw(reason));
@@ -788,6 +814,9 @@ impl<'a> VmHost<'a> {
                             threw.set(true);
                             return Err(listener_threw(cx, k, t)?);
                         }
+                    }
+                    if !main {
+                        process::rejected_strict(cx, k, reason, p)?;
                     }
                 }
             }
@@ -877,17 +906,31 @@ impl<'a> VmHost<'a> {
                 scope::leave_main();
                 Ok(())
             }),
-            EntryJob::Eval { unit, id, cwd } => {
+            EntryJob::Eval {
+                unit,
+                id,
+                cwd,
+                name,
+                code,
+                print,
+            } => {
                 let worker = self.shared.workers.is_worker();
                 self.turn(|cx, k| {
                     state::with_current(|rt| rt.hooks.enter_main());
-                    cjs::install_eval(cx, k, id, &cwd)?;
-                    if worker {
-                        worker::name_eval(cx, &cwd)?;
+                    let name = if worker { worker::EVAL_NAME } else { name };
+                    if name == EVAL_NAME {
+                        line::name_modules(cx)?;
                     }
-                    let name = if worker { worker::EVAL_NAME } else { EVAL_NAME };
+                    if name == STDIN_NAME {
+                        line::name_text(cx, k, &code)?;
+                    }
+                    cjs::install_eval(cx, k, id, &cwd, name)?;
                     let r = cx.run_script(unit, name);
+                    let value = *r.as_ref().unwrap_or(&Local::undefined());
                     worker::entry_ran(cx, k, r.map(|_| ()))?;
+                    if print {
+                        line::print_at_end(cx, k, value)?;
+                    }
                     scope::leave_main();
                     Ok(())
                 })
@@ -977,29 +1020,9 @@ impl TurnHost for VmHost<'_> {
             Task::Wake(id) if self.shared.watches.has(id) => self.watched(Some(id)),
             #[cfg(unix)]
             Task::Files => self.watched(None),
-            // The events of a child process, each in a turn of its own; else the messages of a port.
-            Task::Wake(id) => {
-                let shared = Rc::clone(&self.shared);
-                let events = shared.children.events(id);
-                if events == 0 {
-                    return self.messages(id);
-                }
-                for _ in 0..events {
-                    match self.turn(|cx, k| crate::node::child::turn(cx, k, &shared, id)) {
-                        Turn::Continue => {}
-                        end => return end,
-                    }
-                }
-                Turn::Continue
-            }
+            Task::Wake(id) => self.messages(id),
             Task::End(id) => {
                 let shared = Rc::clone(&self.shared);
-                if shared.children.shut_first(id) {
-                    match self.turn(|cx, k| crate::node::child::turn(cx, k, &shared, id)) {
-                        Turn::Continue => {}
-                        end => return end,
-                    }
-                }
                 self.turn(|cx, k| {
                     scope::run_held(cx, Held::Handle(id), |cx| {
                         crate::node::child::end_turn(cx, k, &shared, id)
@@ -1016,7 +1039,7 @@ impl TurnHost for VmHost<'_> {
                 if worker_threads::end_port(&shared, id) {
                     self.turn(|cx, k| worker_threads::closed(cx, k, id))
                 } else {
-                    self.turn(|cx, k| crate::node::child::close_turn(cx, k, &shared, id))
+                    self.turn(|cx, _| crate::node::child::close_turn(cx, id))
                 }
             }
             Task::Net(id) => self.socket(id),

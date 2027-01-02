@@ -757,8 +757,10 @@ fn import_conditions<'s>(cx: &mut Cx<'s>, hdata: Data<'s>) -> JsResult<Local<'s>
     } else {
         &["node", "import", "module-sync"]
     };
+    let node = std::sync::Arc::clone(&shared(cx)?.node);
+    let more = node.list("--conditions").iter().map(String::as_str);
     let arr = cx.new_array();
-    for (i, item) in items.iter().enumerate() {
+    for (i, item) in items.iter().copied().chain(more).enumerate() {
         let s = js_str(cx, item)?;
         set_slot(cx, arr, i as u64, s.into())?;
     }

@@ -483,9 +483,9 @@ pub(super) fn lower_key<'s>(
 
 // ---- lenient --------------------------------------------------------------------------------------------------
 
-/// `isLenient()`: the flag `--insecure-http-parser`, which this runtime does not have.
+/// `isLenient()`: the flag `--insecure-http-parser`.
 pub(super) fn is_lenient_now() -> bool {
-    false
+    crate::state::current().is_some_and(|rt| rt.node.on("--insecure-http-parser"))
 }
 
 fn is_lenient_steps<'s>(

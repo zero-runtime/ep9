@@ -326,6 +326,8 @@ pub(crate) fn new_error(cx: &mut Cx, kind: ErrorKind, msg: &str) -> u64 {
 /// Creates an error and makes it the pending exception.
 pub(crate) fn throw_error(cx: &mut Cx, kind: ErrorKind, msg: &str) -> Throw {
     let e = new_error(cx, kind, msg);
+    // (no `throw` statement threw it)
+    cx.rt().shared.throw_site.take();
     cx.rt().throw_value(e);
     Throw
 }

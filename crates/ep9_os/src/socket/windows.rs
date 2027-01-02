@@ -69,7 +69,7 @@ pub fn check_pipe(h: BorrowedHandle<'_>) -> Result<()> {
 }
 
 /// WinSock starts once in a process; std starts it only with its own first socket.
-fn start() {
+pub(super) fn start() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
         // SAFETY: the struct is numbers and a pointer, and 0 is a value of each.

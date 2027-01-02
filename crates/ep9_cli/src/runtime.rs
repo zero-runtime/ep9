@@ -124,6 +124,15 @@ fn print_tier_report() {
 
 /// `ep9 run <argv>`. A program that ran ends the process ([`cli::run_opts`]).
 pub fn main(argv: &[String]) -> ExitCode {
+    start(None, argv)
+}
+
+/// A process with node's command line: `program` is the name that its parent gave it.
+pub fn main_as_node(program: &str, argv: &[String]) -> ExitCode {
+    start(Some(program), argv)
+}
+
+fn start(node: Option<&str>, argv: &[String]) -> ExitCode {
     if let Some(image) = crate::snapshot::image() {
         ep9_rt::set_snapshot(image);
     }
@@ -138,9 +147,17 @@ pub fn main(argv: &[String]) -> ExitCode {
     };
     let mut tier = Tier::default();
     let mut code_cache = code_cache::Flag::default();
-    let mut opts = match cli::parse_with(&front, argv, |a, it| {
+    let own = |a: &str, it: &mut std::slice::Iter<'_, String>| {
         args::parse_tier_flag(a, it, &mut tier).or_else(|| code_cache.take(a))
-    }) {
+    };
+    let parsed = match node {
+        Some(program) => match cli::parse_node(&front, program, argv, own) {
+            Ok(opts) => Ok(Some(opts)),
+            Err(status) => return status,
+        },
+        None => cli::parse_run(&front, argv, own),
+    };
+    let mut opts = match parsed {
         Ok(Some(o)) => o,
         Ok(None) => {
             print!("{}{}", cli::usage_text(&front), code_cache::USAGE);

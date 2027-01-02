@@ -173,11 +173,12 @@ pub(super) fn run<'s>(
             Ok(v)
         }
         Err(t) => {
+            let at = cx.thrown_at();
             let e = cx.catch_exception(t)?;
             if open {
                 scope::pop(cx, &rt)?;
             }
-            Err(cx.throw(e))
+            Err(cx.throw_again(e, at))
         }
     }
 }
@@ -230,6 +231,7 @@ pub(super) fn run_microtask<'s>(
     cx.swap_async_context(own);
     let thrown = match out {
         Ok(_) => None,
+        // (node too shows the place of the error here, not that of the throw)
         Err(t) => Some(cx.catch_exception(t)?),
     };
     hooks::destroy(cx, &rt, ids.id);

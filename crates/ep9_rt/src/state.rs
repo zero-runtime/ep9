@@ -32,6 +32,12 @@ pub(crate) struct Shared {
     pub(crate) console: crate::node::console_state::State,
     /// The process facts that `process` shows (stage 3).
     pub(crate) proc: ProcInfo,
+    /// The options of node's command line (`cli/node.rs`).
+    pub(crate) node: std::sync::Arc<crate::cli::NodeOptions>,
+    /// The modules of `-r` run now (`module.isPreloading`).
+    pub(crate) preloading: std::cell::Cell<bool>,
+    /// The program, if it came over stdin (`runtime/line.rs`).
+    pub(crate) stdin_text: std::cell::OnceCell<String>,
     /// The exit codes of the run (stage 3; RT call C1).
     pub(crate) exit: ExitState,
     /// The isolate's terminate handle: `process.exit` stops the running JS with it.
@@ -50,6 +56,8 @@ pub(crate) struct Shared {
     /// The lines that show the place of the error that ends the program, for its report
     /// (`module::place_of`).
     pub(crate) uncaught_place: RefCell<Option<String>>,
+    /// The form of node's command line: what its report has in the place of the stack.
+    pub(crate) uncaught_shown: RefCell<Option<Shown>>,
     /// The lines of its frames, if a `prepareStackTrace` of the program made a `stack` that is no string.
     pub(crate) uncaught_lines: RefCell<Option<String>>,
     /// The source maps of the program (`node/source_map/cache.rs`).
@@ -109,6 +117,15 @@ pub(crate) struct Shared {
     pub(crate) addons: crate::node::addon::State,
     /// The debugger endpoint of `--inspect` (`inspect/`): empty with no such flag.
     pub(crate) inspect: std::cell::OnceCell<Rc<crate::inspect::Endpoint>>,
+}
+
+/// An uncaught value, for the report of node's command line.
+pub(crate) struct Shown {
+    /// `util.inspect` of it.
+    pub(crate) text: String,
+    /// The place of the `throw`.
+    pub(crate) at: Option<ep9_vm::SourceLocation>,
+    pub(crate) is_error: bool,
 }
 
 /// The facts of the process that `process` and `node:os` show. Rust data only (rule G-1).
@@ -244,6 +261,8 @@ pub(crate) struct ExitState {
     pub(crate) exit_code: Cell<Option<i32>>,
     pub(crate) stop: Cell<Option<i32>>,
     pub(crate) exit_emitted: Cell<bool>,
+    /// The warnings of `--unhandled-rejections=warn` so far.
+    pub(crate) rejections: Cell<u32>,
 }
 
 impl ExitState {
@@ -305,6 +324,7 @@ impl Shared {
         let cells = [
             ("loader", is_held(&self.loader)),
             ("uncaught_place", is_held(&self.uncaught_place)),
+            ("uncaught_shown", is_held(&self.uncaught_shown)),
             ("uncaught_lines", is_held(&self.uncaught_lines)),
             ("vm", is_held(&self.vm)),
             ("patterns", is_held(&self.patterns)),

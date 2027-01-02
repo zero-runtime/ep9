@@ -712,6 +712,28 @@ fn make_module_values<'s>(cx: &mut Cx<'s>, h: H<'s>) -> JsResult<()> {
     h.put(cx, It::StatusCodes, codes)
 }
 
+/// A connection of `node:http` goes to another process: it leaves its parser and its response here.
+pub(super) fn leave_socket<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    socket: Local<'s>,
+) -> JsResult<()> {
+    let Some(h) = loaded(cx, k)? else {
+        return Ok(());
+    };
+    let p = cx.get_v(socket, "parser")?;
+    if !cx.to_boolean(p) || parser::id_of(cx, h, p)?.is_none() {
+        return Ok(());
+    }
+    common::free_parser(cx, h, p, Local::null(), socket)?;
+    let response = cx.get_v(socket, "_httpMessage")?;
+    if cx.to_boolean(response) {
+        let f = cx.get_v(response, "detachSocket")?;
+        cx.call(f, response, &[socket])?;
+    }
+    Ok(())
+}
+
 /// The record, if the module is made.
 fn loaded<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Option<H<'s>>> {
     Ok(keep::mods_get(cx, k, RECORD)?.and_then(Data::from))
@@ -811,7 +833,7 @@ fn get_max_header_size<'s>(
     if !v.is_undefined() {
         return Ok(v);
     }
-    let v = Local::number(super::shared(cx)?.http.max_header_size() as f64);
+    let v = Local::number(parser::max_header_size(&*super::shared(cx)?) as f64);
     h.put(cx, It::MaxHeaderSize, v)?;
     Ok(v)
 }

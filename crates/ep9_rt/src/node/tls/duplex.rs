@@ -25,7 +25,7 @@
 //! TLS inside of TLS.
 //!
 //! ```text
-//!  duplex 'data' ─► sock_give ─► TlsEngine ─► SockEvent::Read ─► tlsSocket 'data'
+//!  duplex 'data' ─► sock_feed ─► TlsEngine ─► SockEvent::Read ─► tlsSocket 'data'
 //!  tlsSocket.write ─► TlsEngine ─► SockEvent::Wire(records) ─► duplex.write(records, cb) ─► sock_moved
 //!  tlsSocket.end ─► close_notify ─► SockEvent::Shut ─► duplex.end(cb) ─► stream_ended
 //! ```
@@ -111,7 +111,7 @@ fn on_data<'s>(
     };
     let n = net_of(cx, t)?;
     if let Some(id) = net::id_of(cx, n, handle)? {
-        rt(cx)?.lp.socks(|net| net.sock_give(id, &bytes));
+        rt(cx)?.lp.socks(|net| net.sock_feed(id, &bytes));
     }
     Ok(Local::undefined())
 }
@@ -126,7 +126,7 @@ fn on_end<'s>(
     let handle = state.item(cx, 2u64);
     let n = net_of(cx, t)?;
     if let Some(id) = net::id_of(cx, n, handle)? {
-        rt(cx)?.lp.socks(|net| net.sock_give_end(id, Ok(())));
+        rt(cx)?.lp.socks(|net| net.sock_feed_end(id, Ok(())));
     }
     Ok(Local::undefined())
 }

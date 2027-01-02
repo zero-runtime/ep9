@@ -27,8 +27,10 @@ use super::{
     promise, push, report, resolve, run, show, text_of, with,
 };
 use crate::flow::{self, Flow, FlowState, Got, Next};
+use crate::keep;
 use crate::node::buffer::ViewBytes;
 use crate::node::errors::validate;
+use crate::node::{line, shared};
 
 type Step<'s> = JsResult<Next<'s>>;
 
@@ -499,7 +501,7 @@ fn child_args<'s>(
     only: bool,
     force_exit: bool,
 ) -> JsResult<Vec<String>> {
-    let mut all = config::options().for_children();
+    let mut all = config::options().flags;
     if force_exit {
         all.push("--test-force-exit".into());
     }
@@ -564,7 +566,8 @@ impl Flow for RunChain {
         }
         if at_step <= 2 {
             if is_here {
-                let items = [run.value(), Local::int32(0), Local::int32(0), none()];
+                let zero = Local::int32(0);
+                let items = [run.value(), zero, zero, none(), zero];
                 let here = flow::start::<RunHere>(cx, (none::<'s>(), none()), &items)?;
                 return Ok(flow::wait(here, 3));
             }
@@ -603,7 +606,8 @@ fn place_of<'s>(cx: &mut Cx<'s>, file: V<'s>) -> JsResult<Option<Rc<Loc>>> {
 }
 
 /// The files in this process (`isolation: 'none'`): items 0 the record of the run, 1 the next file, 2 the tests that
-/// the root has, 3 the promise for the end of the imports.
+/// the root has, 3 the promise for the end of the imports, 4 the next module of `--import`. The modules of `--require`
+/// and `--import` come first: their hooks belong to the root.
 struct RunHere;
 
 impl Flow for RunHere {
@@ -630,6 +634,28 @@ impl Flow for RunHere {
                 }
             };
             root.set(cx, J::Bootstrap, boot)?;
+            if with(|s| s.options.test) {
+                let loaded = run::in_scope(cx, root, |cx| {
+                    let (k, rt) = (keep::of_global(cx)?, shared(cx)?);
+                    let cwd = rt.proc.cwd.to_path_buf();
+                    line::require_all(cx, k, &rt.node, &cwd).map(|()| none())
+                })?;
+                loaded.map_err(|e| cx.throw(e))?;
+            }
+        }
+        if matches!(at_step, 0 | 3) {
+            got.value(cx)?;
+            if with(|s| s.options.test) {
+                let next = s.get(cx, 4).as_int32().unwrap_or(0);
+                let rt = shared(cx)?;
+                if let Some(name) = rt.node.list("--import").get(next as usize) {
+                    s.set(cx, 4, Local::int32(next + 1));
+                    let name = calls::text(cx, name)?;
+                    let loaded = run::in_scope(cx, root, |cx| harness::import(cx, name))?;
+                    let loaded = loaded.map_err(|e| cx.throw(e));
+                    return Ok(flow::wait(harness::as_promise(cx, loaded)?, 3));
+                }
+            }
         } else {
             let before = s.get(cx, 2).as_int32().unwrap_or(0);
             let now = root.get(|r| r.subtests.len());

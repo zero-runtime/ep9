@@ -5,6 +5,7 @@ use ep9_vm::{Cx, IntrinsicId, JsResult, Local};
 
 use super::tree::{arg_value, tag_filter, tell_tags};
 use super::{Item, V, calls, caught, cwd, item, none, push, show, with};
+use crate::cli::NodeOptions;
 use crate::node::errors::validate;
 
 /// The flags of the test runner as they stand on the command line.
@@ -31,24 +32,25 @@ pub struct TestOptions {
     pub shard: Option<String>,
     pub global_setup: Option<String>,
     pub rerun_failures: Option<String>,
-    /// The flags before the first file, for the child processes of `run()`.
+    /// The flags for the child processes of `run()`.
     pub flags: Vec<String>,
-    /// What stands before them in the command of a child process: `run` of `ep9 run`.
-    pub command: Vec<String>,
 }
 
-/// The flags that a child process of `run()` does not get. True: a value can follow as an argument of its own.
-const NOT_FOR_CHILDREN: [(&str, bool); 10] = [
-    ("--test", false),
-    ("--experimental-config-file", false),
-    ("--experimental-default-config-file", false),
-    ("--experimental-test-coverage", false),
-    ("--test-randomize", false),
-    ("--watch", false),
-    ("--experimental-test-tag-filter", true),
-    ("--test-reporter", true),
-    ("--test-reporter-destination", true),
-    ("--test-random-seed", true),
+/// `kFilterArgs`: a child process of `run()` does not get them.
+const NOT_FOR_CHILDREN: [&str; 5] = [
+    "--test",
+    "--experimental-test-coverage",
+    "--test-randomize",
+    "--watch",
+    "--experimental-default-config-file",
+];
+/// `kFilterArgValues`: nor these, with their value.
+const NO_VALUE_FOR_CHILDREN: [&str; 5] = [
+    "--experimental-test-tag-filter",
+    "--test-reporter",
+    "--test-reporter-destination",
+    "--test-random-seed",
+    "--experimental-config-file",
 ];
 
 /// The number of a flag as node reads it (`strtoull` of C): the digits at the start, 0 if there are none, and a
@@ -70,110 +72,59 @@ fn number(v: &str) -> f64 {
 }
 
 impl TestOptions {
-    /// Takes the flag `arg`, and its value from `rest` if it stands there. `None`: it is no flag of the test runner.
-    pub fn take(
-        &mut self,
-        arg: &str,
-        rest: &mut std::slice::Iter<'_, String>,
-    ) -> Option<Result<(), String>> {
-        let (name, mut given) = match arg.split_once('=') {
-            Some((name, v)) => (name, Some(v.to_string())),
-            None => (arg, None),
-        };
-        let name = name.replace('_', "-");
-        let (word, on) = match name.strip_prefix("--no-") {
-            Some(word) => (format!("--{word}"), false),
-            None => (name.clone(), true),
-        };
-        let switch = match word.as_str() {
-            "--test" => Some(&mut self.test),
-            "--test-only" => Some(&mut self.only),
-            "--test-force-exit" => Some(&mut self.force_exit),
-            "--test-update-snapshots" => Some(&mut self.update_snapshots),
-            "--experimental-test-coverage" => Some(&mut self.coverage),
-            "--experimental-test-module-mocks" => Some(&mut self.module_mocks),
-            "--test-randomize" => Some(&mut self.randomize),
-            _ => None,
-        };
-        if let Some(switch) = switch {
-            *switch = on;
-            return Some(Ok(()));
+    /// Those of node's options that the runner reads.
+    pub(crate) fn of(node: &NodeOptions) -> TestOptions {
+        let on = |name: &str| node.on(name);
+        let text = |name: &str| node.text(name).map(str::to_owned);
+        let list = |name: &str| node.list(name).to_vec();
+        TestOptions {
+            test: on("--test"),
+            only: on("--test-only"),
+            force_exit: on("--test-force-exit"),
+            update_snapshots: on("--test-update-snapshots"),
+            coverage: on("--experimental-test-coverage"),
+            module_mocks: on("--experimental-test-module-mocks"),
+            randomize: on("--test-randomize"),
+            random_seed: node.text("--test-random-seed").map(number),
+            no_isolation: node.text("--test-isolation") == Some("none"),
+            name_patterns: list("--test-name-pattern"),
+            skip_patterns: list("--test-skip-pattern"),
+            reporters: list("--test-reporter"),
+            destinations: list("--test-reporter-destination"),
+            tag_filters: list("--experimental-test-tag-filter"),
+            concurrency: node.text("--test-concurrency").map(number),
+            timeout: node.text("--test-timeout").map(number),
+            shard: text("--test-shard"),
+            global_setup: text("--test-global-setup"),
+            rerun_failures: text("--test-rerun-failures"),
+            flags: for_children(node),
         }
-        if name == "--experimental-test-snapshots" {
-            return Some(Ok(()));
-        }
-        let known = name.starts_with("--test-") || name.starts_with("--experimental-test-");
-        if !known || !on {
-            return None;
-        }
-        if given.is_none() {
-            // (`\-x` is the value `-x`)
-            let next = rest.next().filter(|v| !v.starts_with('-'));
-            given = next.map(|v| {
-                v.strip_prefix('\\')
-                    .filter(|v| v.starts_with('-'))
-                    .unwrap_or(v)
-                    .to_string()
-            });
-        } else if given.as_deref() == Some("") {
-            given = None;
-        }
-        let Some(v) = given else {
-            return Some(Err(format!("{arg} requires an argument")));
-        };
-        Some(self.set(&name, v))
     }
+}
 
-    fn set(&mut self, name: &str, v: String) -> Result<(), String> {
-        match name {
-            "--test-name-pattern" => self.name_patterns.push(v),
-            "--test-skip-pattern" => self.skip_patterns.push(v),
-            "--test-reporter" => self.reporters.push(v),
-            "--test-reporter-destination" => self.destinations.push(v),
-            "--experimental-test-tag-filter" => self.tag_filters.push(v),
-            "--test-shard" => self.shard = Some(v),
-            "--test-global-setup" => self.global_setup = Some(v),
-            "--test-rerun-failures" => self.rerun_failures = Some(v),
-            "--test-concurrency" => self.concurrency = Some(number(&v)),
-            "--test-timeout" => self.timeout = Some(number(&v)),
-            "--test-random-seed" => self.random_seed = Some(number(&v)),
-            "--test-isolation" | "--experimental-test-isolation" => {
-                self.no_isolation = match v.as_str() {
-                    "none" => true,
-                    "process" => false,
-                    _ => return Err("invalid value for --test-isolation".into()),
-                };
-            }
-            "--test-coverage-include"
-            | "--test-coverage-exclude"
-            | "--test-coverage-lines"
-            | "--test-coverage-branches"
-            | "--test-coverage-functions" => {}
-            _ => return Err(format!("unknown flag {name:?}")),
-        }
-        Ok(())
-    }
+/// `filterExecArgv`: the words of `all` that a child process of the runner gets too.
+fn kept(all: &[String]) -> impl Iterator<Item = &String> {
+    let is_value = |i: usize| {
+        let before = i.checked_sub(1).and_then(|i| all.get(i));
+        before.is_some_and(|b| {
+            b != "--experimental-config-file" && NO_VALUE_FOR_CHILDREN.contains(&b.as_str())
+        })
+    };
+    all.iter().enumerate().filter_map(move |(i, word)| {
+        let name = word.split_once('=').map_or(word.as_str(), |(name, _)| name);
+        let is_out = NOT_FOR_CHILDREN.contains(&word.as_str())
+            || NO_VALUE_FOR_CHILDREN.contains(&name)
+            || is_value(i);
+        (!is_out).then_some(word)
+    })
+}
 
-    /// The command of a child process of `run()`, and the flags that it gets too.
-    pub(super) fn for_children(&self) -> Vec<String> {
-        let mut out = self.command.clone();
-        let mut rest = self.flags.iter();
-        while let Some(flag) = rest.next() {
-            let (name, has_value) = match flag.split_once('=') {
-                Some((name, _)) => (name, true),
-                None => (flag.as_str(), false),
-            };
-            match NOT_FOR_CHILDREN.iter().find(|(f, _)| *f == name) {
-                Some((_, takes_value)) => {
-                    if *takes_value && !has_value {
-                        rest.next();
-                    }
-                }
-                None => out.push(flag.clone()),
-            }
-        }
-        out
-    }
+/// The start of `getRunArgs(..)`: node's options as flags, then the words of `process.execArgv` that are none of them
+/// (the options of the engine).
+fn for_children(node: &NodeOptions) -> Vec<String> {
+    let known = node.as_flags();
+    let more = kept(&node.exec_argv).filter(|word| !known.contains(word));
+    kept(&known).chain(more).cloned().collect()
 }
 
 /// The settings of one tree of tests.
@@ -390,13 +341,9 @@ mod tests {
 
     fn take(args: &[&str]) -> Result<TestOptions, String> {
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-        let mut o = TestOptions::default();
-        let mut it = args.iter();
-        while let Some(arg) = it.next() {
-            o.take(arg, &mut it).ok_or("no flag of the runner")??;
-        }
-        o.flags = args.clone();
-        Ok(o)
+        let front = crate::cli::tests::front("ep9 run", None);
+        let opts = crate::cli::parse_with(&front, &args, |_, _| None)?;
+        opts.map(|o| o.tests).ok_or_else(|| "--help".into())
     }
 
     #[test]
@@ -442,16 +389,22 @@ mod tests {
         assert_eq!(o.timeout, Some(50.0));
         assert_eq!(o.name_patterns, ["a"]);
         assert!(take(&["--test-timeout"]).is_err());
-        let none = take(&["--test-name-pattern="]);
+        let none = take(&["--test", "--test-name-pattern="]);
         assert_eq!(
             none,
             Err("--test-name-pattern= requires an argument".into())
         );
         assert!(take(&["--test-name-pattern", "--test"]).is_err());
-        let o = take(&["--test-name-pattern", "\\-a", "--test-name-pattern=-b"]);
+        let o = take(&[
+            "--test",
+            "--test-name-pattern",
+            "\\-a",
+            "--test-name-pattern=-b",
+        ]);
         assert_eq!(o.expect("good flags").name_patterns, ["-a", "-b"]);
-        assert!(take(&["--test-nothing=1"]).is_err());
-        assert!(take(&["--test-isolation=some"]).is_err());
+        assert!(take(&["--test", "--test-nothing=1"]).is_err());
+        assert!(take(&["--test", "--test-isolation=some"]).is_err());
+        assert!(take(&["--test-isolation=some", "a.js"]).is_ok());
     }
 
     #[test]
@@ -462,10 +415,9 @@ mod tests {
             "tap",
             "--test-only",
             "--test-reporter=dot",
+            "--expose-gc",
         ]);
-        let mut o = o.expect("good flags");
-        o.command = vec!["run".into()];
-        assert_eq!(o.for_children(), ["run", "--test-only"]);
+        assert_eq!(o.expect("good flags").flags, ["--test-only", "--expose-gc"]);
     }
 
     /// The first numbers of node's generator for the seed 42.

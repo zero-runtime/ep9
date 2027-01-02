@@ -260,9 +260,12 @@ abi: impl<'s> Cx<'s> :: pub fn tail_call_args(&mut self, impl Into<Local<'s>>, i
 abi: impl<'s> Cx<'s> :: pub fn this_bigint_value(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn this_primitive_value(&mut self, impl Into<Local<'s>>, PrimitiveType) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn throw(&mut self, impl Into<Local<'s>>) -> Throw
+abi: impl<'s> Cx<'s> :: pub fn throw_again(&mut self, impl Into<Local<'s>>, ThrownAt) -> Throw
 abi: impl<'s> Cx<'s> :: pub fn throw_error(&mut self, ErrorKind, &str) -> Throw
 abi: impl<'s> Cx<'s> :: pub fn throw_range_error(&mut self, &str) -> Throw
 abi: impl<'s> Cx<'s> :: pub fn throw_type_error(&mut self, &str) -> Throw
+abi: impl<'s> Cx<'s> :: pub fn thrown_at(&self) -> ThrownAt
+abi: impl<'s> Cx<'s> :: pub fn thrown_place(&self, ThrownAt) -> Option<SourceLocation>
 abi: impl<'s> Cx<'s> :: pub fn to_bigint(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn to_boolean(&self, impl Into<Local<'s>>) -> bool
 abi: impl<'s> Cx<'s> :: pub fn to_int32(&mut self, impl Into<Local<'s>>) -> JsResult<i32>
@@ -766,6 +769,7 @@ path: ep9_vm::ScratchList = abi::ScratchList
 path: ep9_vm::SourceLocation = isolate::SourceLocation
 path: ep9_vm::TerminateHandle = isolate::TerminateHandle
 path: ep9_vm::Throw = ep9_value::Throw
+path: ep9_vm::ThrownAt = abi::ThrownAt
 path: ep9_vm::ToPrimitiveHint = abi::ToPrimitiveHint
 path: ep9_vm::Value = ep9_value::Value
 path: ep9_vm::WellKnownSymbol = builtins::WellKnownSymbol
@@ -1527,6 +1531,7 @@ abi: impl<'s> Cx<'s> :: pub fn make_undetachable(&mut self, impl Into<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn fill_buffer_bytes<R>(&mut self, impl Into<Local<'s>>, u64, u64, impl FnOnce(&mut [u8]) -> R) -> JsResult<R>
 abi: #[derive(Clone, Copy, Debug)] pub struct SetIds { pub has: BuiltinId, pub keys: BuiltinId, pub size: BuiltinId, pub next: BuiltinId }
 abi: #[derive(Clone, Copy, Debug)] pub struct SlotsOf<'s> { .. }
+abi: #[derive(Clone, Copy, Debug)] pub struct ThrownAt(_)
 abi: #[derive(Clone, Copy, Debug, Default)] pub struct DenseRead { .. }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum SetOp { Union, Intersection, Difference, SymmetricDifference, IsSubsetOf, IsSupersetOf, IsDisjointFrom }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum TypedFind { Found(u64), Absent, Steps }
@@ -1686,6 +1691,7 @@ path: ep9_vm::StackFrame = abi::StackFrame
 path: ep9_vm::StackHooks = abi::StackHooks
 path: ep9_vm::abi::StackFrame
 path: ep9_vm::abi::StackHooks
+path: ep9_vm::abi::ThrownAt
 abi: impl<'s> Cx<'s> :: pub fn set_own_integrity(&mut self, impl Into<Local<'s, JsObject>>, bool) -> JsResult<bool>
 abi: #[derive(Clone, Copy, Debug)] pub enum HostKey { Text(&'static str), Symbol(WellKnownSymbol), For(&'static str), Item(u32) }
 abi: #[derive(Default)] pub struct HostTable { .. }

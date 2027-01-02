@@ -478,7 +478,7 @@ impl PendingOp {
         )
     }
 
-    fn mode(&self) -> Mode {
+    pub(super) fn mode(&self) -> Mode {
         match self {
             PendingOp::Access { mode, .. }
             | PendingOp::Simple { mode, .. }

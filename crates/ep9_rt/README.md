@@ -33,6 +33,37 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 
 `crates/ep9_cli/tests/run.rs` runs the programs of `tests/e2e` and `tests/hono` through `ep9 run`.
 
+## The command line of node
+
+Programs start `process.execPath` with the arguments of node: `execPath file.js`, `-e`, `-p`, `-c`, `-r`, `--import`, a
+text on stdin. But `ep9 file.js` is the shell of the engine, with its own flags, and test262 and the tools use it.
+
+```text
+ ep9 file.js      the shell of the engine             (no change)
+ ep9 run file.js  a program with the runtime ─► child_process, cluster, process.execve: EP9_AS_NODE=1 in the
+                                                environment of each process that it starts
+ EP9_AS_NODE is set, or the name of the program is `node` ─► node's command line (src/cli/node.rs)
+```
+
+- Why a variable: a shell often stands between the two (`exec('"' + process.execPath + '" -e 1')`, a script of
+  package.json, `npx`). It gives the environment on, and nothing else says who started the program. A program does not see the
+  variable in `process.env`; a child that is another program does. The name `node` (a link to `ep9`) is for a program
+  that looks for `node` in the PATH. `run`, `check` and `snapshot` stay commands of ep9 as the first argument of a child, but
+  not behind `fork`, and not under the name `node`.
+- `src/cli/flags.rs` has each option of node 24.22.1. Those with a use here work: `-e`, `-p`, `-c`, `-i` (an error: no REPL),
+  `-r`, `--import`, `-C`, `--input-type`, `--title`, `--stack-trace-limit`, `--unhandled-rejections`, `--no-warnings` and the other
+  options of the warnings, `--enable-source-maps`, `--env-file`, `--max-http-header-size`, `--insecure-http-parser`, `--network-family-autoselection`,
+  `--dns-result-order`, `--test` and its flags, `--tls-min-v1.x`, `--tls-max-v1.x`, `--tls-cipher-list`, `--tls-keylog`, `--use-system-ca` and so on.
+  The others that node documents are taken and do nothing; of these `--no-experimental-detect-module`,
+  `--no-experimental-require-module`, `--trace-exit` and a wrong `--dns-result-order` have an effect in node. The text of `-e`, `-p`
+  and stdin can have types, as in node. One that node does not know is node's error
+  (`bad option: --x`, status 9), and so is one that `NODE_OPTIONS` may not have. The options of ep9 (`--tier=baseline`)
+  are good there too, and `process.execArgv` has them: a `fork()` and the workers of a cluster run in the tier of their parent.
+- An uncaught error has node's report: the place of the `throw` with its line, `util.inspect` of the error, the version.
+- `require` looks into the folders of `NODE_PATH`, `~/.node_modules`, `~/.node_libraries` and `lib/node` beside the program behind each
+  `node_modules`, as node does.
+- `tests/e2e/node/command_line.js` and `command_line_place.js` have the forms; `tests/child.rs` and `crates/ep9_cli/tests` the two command lines.
+
 ## Stages
 
 | Stage | Content | On the switch path list? |
@@ -370,7 +401,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   CommonJS names (`require`, `module`, `exports`, `__filename`, `__dirname`). `.mts` is an ES module, `.cts` CommonJS, `.ts` goes by the `package.json`, else by the syntax; `.tsx`, and any of them under `node_modules`, is an error.
 - Resolution is `oxc_resolver` with node's conditions (`node`, `import` or `require`, `module-sync`,
   `default`). `import` takes the exact file; `require` searches `.js`, `.json`, `.node` and
-  directories. No `NODE_PATH`. In a `package.json`, `exports` that is null is no `exports`, and a null
+  directories, and then the folders of `NODE_PATH` (above). In a `package.json`, `exports` that is null is no `exports`, and a null
   under a condition that fits in `exports` ends the search. Under `import` a Windows path with a drive is a URL with
   an unknown scheme, as in node. The errors of `import`, `import()` and `require` have node's class,
   `code`, text and own properties (`url`, `requireStack`, `path`; `src/module/error.rs`,
@@ -674,10 +705,10 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
   does not know such names, so there the zone stays (node reads it from its own data).
 - `console` writes to the file at once while nobody can see a difference; if the program has changed the
   stream (its own `write`, a listener, another object in `process.stdout`), through the stream.
-- Not in `process`: these throw and name themselves: `execve`, `binding`,
+- Not in `process`: these throw and name themselves: `binding`,
   `report.reportOnFatalError = true`, `report.reportOnUncaughtException =
   true`. `memoryUsage().heapUsed` is `heapTotal` (ep9 counts the live bytes only in a collection);
-  `allowedNodeEnvironmentFlags` is empty (ep9 reads no `NODE_OPTIONS`); `process.config` has no list of
+  `process.config` has no list of
   node's source files; `process.env` is a Proxy; `getActiveResourcesInfo()` does not count the timer that
   runs.
 - `console` (`console.rs`, `console_state.rs`): the output functions, `assert`, `count`, `group`,
@@ -746,13 +777,14 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:buffer`, the global `Buffer` | `src/node/buffer/` (Rust only) | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`, `read*` and `write*` for numbers, `swap16` to `swap64`, `asciiSlice` to `utf8Write`, `copyBytesFrom`; `transcode`, `isUtf8`, `isAscii`, `SlowBuffer`, `atob`, `btoa`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool. Not here: `Blob`, `File`, `resolveObjectURL` |
 | `node:fs`, `node:fs/promises` | `fs.rs`, `fs/` (Rust), lazy `lib/fs_lines.ts` and `lib/fs_watch.ts`; the section below | all but the functions named below |
 | `node:string_decoder` | `string_decoder.rs` (Rust only) | all |
-| `node:assert`, `node:assert/strict` | `src/node/assert/` (Rust only) | all but `CallTracker` |
+| `node:assert`, `node:assert/strict` | `src/node/assert/` (Rust only) | all |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `stream/` (Rust), lazy `lib/stream_iter.ts`, `lib/stream_from.ts` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `pipeline`, `Readable.from`, `addAbortSignal`; `text` (`flow::Flow`, not `AsyncFunction`) |
 | `node:crypto`, the globals `crypto`, `Crypto`, `CryptoKey`, `SubtleCrypto` | `crypto.rs`, `crypto/` and the crate `ep9_crypto` (Rust; aws-lc below it) | all of node's module, webcrypto too. The section "node:crypto" below has what differs |
-| `node:child_process` | `child.rs`, `child/` (Rust only) | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
+| `node:child_process` | `child.rs`, `child/`, `src/net/child.rs` (Rust only); its section below | all |
+| `node:cluster` | `cluster/` (Rust only); its section below | all |
 | `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` (Rust only) | all |
-| `node:net` | `net/` (Rust only), `src/net/sock.rs`; its section below | all but the transfer of a socket to a worker, sockets of `cluster`, and what is named below |
-| `node:dgram` | `dgram/` (Rust only), `src/net/udp.rs`; its section below | all but the sockets of `cluster` |
+| `node:net` | `net/` (Rust only), `src/net/sock.rs`; its section below | all but the transfer of a socket to a worker, and what is named below |
+| `node:dgram` | `dgram/` (Rust only), `src/net/udp.rs`; its section below | all |
 | `node:dns`, `node:dns/promises` | `dns.rs`, `dns/` (Rust only), `src/net/dns/`; its section below | all |
 | `node:readline` | `readline.rs` (Rust only) | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:readline`, `node:readline/promises` | `readline.rs`, `readline/`, `util/width.rs` (Rust only); its section below | all |
@@ -821,9 +853,43 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - Gaps of `node:child_process` to node: on Windows `argv0` is the path of the program, and a child does
   not end with this process; on Linux a stream of a child is a pipe of 64 KB (node: a pair of sockets), so
   a longer `write` gives false.
+- The globals `Crypto`, `CryptoKey` and `SubtleCrypto` of node are not there: each lazy global costs
+  4,800 instructions at each start. `crypto.constructor` is the class.
 - The pool of the small Buffers cannot be transferred away (it has a detach key).
 - Gaps: a path of bytes that are no UTF-8 on Windows (it throws); `console.log` of a Buffer above
   1 MiB does not show keys that a program added.
+
+## node:child_process and node:cluster
+
+```text
+ spawn ─► process_handle.rs: one Slot for each descriptor ─► ep9_platform::child::start ─► watch.rs: a thread waits for the end
+             'pipe', 'overlapped', 'ipc'   one end of a pair of sockets (Windows: a named pipe); the other end is a
+                                           net.Socket of this program (src/net/child.rs), at the reactor
+             a number, a stream            a copy of that descriptor
+ fork  ─► 'ipc' ─► NODE_CHANNEL_FD, NODE_CHANNEL_SERIALIZATION_MODE ─► the child: process.send, 'message', disconnect (channel.rs)
+             json      one line for each message
+             advanced  4 bytes of length, then the format of v8.serialize (src/clone/channel.rs)
+             a handle  beside the bytes: SCM_RIGHTS on unix, WSADuplicateSocket in the frames of libuv on Windows
+ cluster ─► fork ─► a worker asks for each server: round robin (the primary accepts) or the listening socket itself
+```
+
+- The messages are those of node, byte by byte, so one of the two programs can be node (but not on Windows, if the parent is
+  node: libuv opens the channel in its own way there).
+- The thread of the loop alone takes the status of a child, so `kill` hits no other process. The end of a child comes behind its
+  last bytes, as in node (`loop_/handles.rs`). `spawnSync` has a thread for each pipe and one for the end.
+- `ep9_platform::child` starts a child on Linux and macOS: node's rules for the signals, the session, the ids and the
+  descriptors (a child gets none that it was not given). On Windows it is `CreateProcessW` with the descriptors in the block
+  that the C runtime of the child reads; the search for the program and the quotes of the command line are libuv's
+  (`child/windows.rs`), and a `.bat` or `.cmd` file with no shell is EINVAL.
+- A descriptor of the parent (3 and up) is good for `fs`, for `new net.Socket({ fd })` and as a stream of a child
+  (`node/fs/files.rs`). Any other number of the process (`socket._handle.fd`) is good for one call of `fs`, on unix.
+- `node:cluster` is the primary or the worker form, by `NODE_UNIQUE_ID` at the first load, as in node. `net.Server.listen` asks it
+  (`node/net/server.rs` `start`), and so do the servers of TLS and https, and `bind` of a UDP socket (`node/dgram/child.rs`).
+  Each worker has the one UDP socket of the primary (never round robin, as in node). A TLS server has its connections by
+  round robin: the handshake is in the worker.
+- Gaps: on Windows a UDP socket goes to no child (ENOTSUP, as in node), and a child does
+  not end with this process (node puts it in a job object), and 'wrap' as a stream of a child works for sockets only;
+  `process.execve` gives the marker variable to the new program.
 
 ## node:readline
 
@@ -951,7 +1017,7 @@ requests and the queue of answers.
 
 - The bytes of a plain connection go to the parser straight. As in node, `parser._consumed` and `handle._consumed` tell it,
   and the ticks and the jobs run behind each part of a body: the turn ends there and `parser.rs go_on` has the rest.
-- Not as in node: there is no `--max-http-header-size` and no `--insecure-http-parser`; a parser has no `getAsyncId`, and
+- Not as in node: a parser has no `getAsyncId`, and
   its `execute()` from inside its own callback for a head is a parse error; a header value with a NUL byte and
   `httpValidation: 'relaxed'` is a parse error (the parser of node 24.22.1 never comes back from it).
 - The client, not as in node: `http.WebSocket` and `http.CloseEvent` throw (no undici); `setGlobalProxyFromEnv` throws if there
@@ -1019,6 +1085,8 @@ requests and the queue of answers.
   `--test-force-exit`, `--test-update-snapshots`, `--test-global-setup`, `--test-rerun-failures`, `--test-randomize`,
   `--test-random-seed`, `--experimental-test-tag-filter` and `--experimental-test-module-mocks`. With no pattern it takes the
   files that have the names of tests.
+- The process of a file has the command line of node: the flags of the runner (`config.rs`), its `execArgv`, `--require` and
+  `--import`. With `--test-isolation=none` those modules run here, behind the global setup, and their hooks are those of the root.
 - The numbers, the flags and the lists of a test are in Rust (`tree::Node`); its values are in one record for each test.
 - Not as in node:
   - Coverage: a run that asks for it gives the warning that a node with no inspector gives, and goes on. No `--watch`, and
@@ -1026,7 +1094,6 @@ requests and the queue of answers.
   - The stack of an error has no frames of node's own files.
   - `mock.method` puts a method back whose name is a symbol. In node such a method is broken after `restore()`.
   - An `AbortError` of a child keeps its name and its text. node shows an empty error.
-  - `process.execArgv` of a child has no flags.
 - Tests: `tests/e2e/node_test/`, `tests/e2e/assert/call_tracker.js` against node; the units in `src/node/test_runner/`.
 
 ## node:util (map M4 S4 RT-NODE-B, the util part)
@@ -1303,7 +1370,8 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 - Gaps, each throws an error that names it: the options `stdin`, `stdout`, `stderr`, `env: SHARE_ENV`
   and `trackUnmanagedFds: false`, `worker.stdout`, `worker.stderr`, `getHeapSnapshot`,
   `getHeapStatistics`, `cpuUsage`, `startCpuProfile`, `startHeapProfile`. The names in `execArgv` are
-  not checked. A file number of one thread is not open in another one.
+  not checked. A file number of one thread is good in another one for a call
+  of `fs`, but not for `closeSync` (Windows: for none).
 - Tests: `node/worker/tests.rs`, `tests/e2e/workers/`.
 
 ## node:vm (map M4 W8)
@@ -1605,7 +1673,7 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   a token of this process (rustls has no bytes for a session): it cannot be stored in a file or sent to another process.
 - The certificates that a program trusts with no `ca`: the list of node 24.22.1 (`ep9_tls/data/roots.der`,
   `scripts/sync-node-roots.sh`), with `NODE_EXTRA_CA_CERTS` and `tls.setDefaultCACertificates`. Those of the system
-  (`getCACertificates('system')`) are read only if a program asks. A file of `NODE_EXTRA_CA_CERTS` that cannot be read to its
+  (`getCACertificates('system')`, `NODE_USE_SYSTEM_CA=1`, `--use-system-ca`) are read only if a program asks. A file of `NODE_EXTRA_CA_CERTS` that cannot be read to its
   end is told when the module is loaded.
 - The code and the text of an error are those of a node that is built with BoringSSL, because aws-lc is one
   (`ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION`, `error:1000042e:SSL routines:OPENSSL_internal:..`).

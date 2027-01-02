@@ -11,13 +11,14 @@
 //!
 //! | Module | Form | Made |
 //! |---|---|---|
-//! | `node:process` (and the global `process`) | Rust (`process.rs`, `process/`, `signals.rs`, `sys.rs`: a port of parts of node's, MIT) on `node:events` | first use |
+//! | `node:process` (and the global `process`) | Rust (`process.rs`, `process/`, `line.rs`: what the command line changes, `signals.rs`, `sys.rs`: a port of parts of node's, MIT) on `node:events` | first use |
 //! | `node:buffer` (and the global `Buffer`) | Rust (`buffer/`, a port of node's, MIT) | first use |
 //! | `node:assert`, `node:assert/strict` | Rust (`assert/`, a port of node's, MIT) on `errors/`, `inspect.rs`, and `crate::flow` | first use |
 //! | `node:stream`, `node:stream/consumers` | Rust (`stream.rs`, `stream/`: ports of node's, MIT) + lazy strict-TS `lib/stream_iter.ts` (R2) | first use |
 //! | `node:readline`, `node:readline/promises` | Rust (`readline.rs`, `readline/`: a port of node's, MIT) | first use |
 //! | `node:crypto`, the globals `crypto`, `Crypto`, `CryptoKey`, `SubtleCrypto` | Rust (`crypto.rs`, `crypto/`, a port of node's, MIT) on the crate `ep9_crypto` (aws-lc) | first use |
 //! | `node:child_process` | Rust (`child.rs`, `child/`: `ep9_platform::child`, threads that wait, a handle of the loop; a port of node's, MIT) | first use |
+//! | `node:cluster` | Rust (`cluster/`, on `child_process.fork` and `net/`: a port of node's, MIT) | first use; a worker of a cluster loads it at its start |
 //! | `node:string_decoder` | Rust (`string_decoder.rs`, a port of node's, MIT) | first use |
 //! | `node:async_hooks` | Rust (`async_hooks.rs` and its parts, a port of node's, MIT) | first use |
 //! | `node:diagnostics_channel` | Rust (`diagnostics_channel.rs`, a port of node's, MIT) | first use |
@@ -70,6 +71,7 @@ mod assert;
 pub(crate) mod async_hooks;
 pub(crate) mod buffer;
 pub(crate) mod child;
+mod cluster;
 mod console;
 pub(crate) mod console_state;
 mod constants;
@@ -77,7 +79,7 @@ pub(crate) mod crypto;
 pub(crate) mod dgram;
 pub(crate) mod diagnostics_channel;
 pub(crate) mod dns;
-mod dotenv;
+pub(crate) mod dotenv;
 pub(crate) mod errors;
 pub(crate) mod event_target;
 mod events;
@@ -85,6 +87,7 @@ mod fs;
 pub(crate) mod http;
 pub(crate) mod inspect;
 mod lazy_global;
+pub(crate) mod line;
 mod message_event;
 pub(crate) mod module;
 pub(crate) mod net;
@@ -134,6 +137,8 @@ pub(crate) use fs::Trees;
 pub(crate) use fs::{Dirs, Files, SharedNumbers, last_calls, watched, watcher_of};
 /// The define of a lazy global as a data property (also for `crate::clone`).
 pub(crate) use lazy_global::settle;
+
+pub(crate) use module::run_patched_main;
 /// `path.posix.resolve` and `path.win32.resolve` for `web/url/node_url.rs`.
 pub(crate) use path::resolve_one as path_resolve;
 /// `performance.eventLoopUtilization` of `web/performance.rs`.
@@ -631,6 +636,7 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:readline/promises" => readline::PROMISES_NAMES,
         "node:crypto" => CRYPTO,
         "node:child_process" => CHILD_PROCESS,
+        "node:cluster" => cluster::names(),
         "node:string_decoder" => &["StringDecoder"],
         "node:async_hooks" => async_hooks::EXPORTS,
         "node:constants" => &constants::NAMES,
@@ -742,6 +748,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:readline" | "node:readline/promises" => readline::make(cx, k, name)?,
         "node:crypto" => crypto::make(cx, k)?,
         "node:child_process" => child::make(cx, k)?,
+        "node:cluster" => cluster::make(cx, k)?,
         "node:string_decoder" => string_decoder::make(cx, k)?,
         "node:async_hooks" => async_hooks::make(cx, k)?,
         "node:constants" => constants::make(cx)?,
@@ -820,7 +827,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
                 return Ok(v);
             }
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dgram, node:dns, node:dns/promises, node:async_hooks, node:constants, node:diagnostics_channel, node:punycode, node:zlib, node:readline/promises, node:_http_common, node:_http_incoming, node:_http_outgoing, node:_http_server, node:_http_client, node:_http_agent, node:http, node:test, node:test/reporters, node:https, node:tls, node:_tls_common, node:_tls_wrap; of node:http2 only the names)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty, node:net, node:dgram, node:dns, node:dns/promises, node:async_hooks, node:constants, node:diagnostics_channel, node:punycode, node:zlib, node:readline/promises, node:_http_common, node:_http_incoming, node:_http_outgoing, node:_http_server, node:_http_client, node:_http_agent, node:http, node:test, node:test/reporters, node:https, node:tls, node:_tls_common, node:_tls_wrap, node:cluster; of node:http2 only the names)"
             );
             return Err(throw_code(
                 cx,

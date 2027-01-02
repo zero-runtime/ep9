@@ -99,7 +99,10 @@ pub(super) fn of<'s>(
     payload.push_str(&format!("host: {place}\r\n\r\n"));
     let max_header = match at(cx, h, options, Nm::MaxHeaderSize)?.as_number() {
         Some(n) if n > 0.0 => n as u64,
-        _ => super::super::super::shared(cx)?.http.max_header_size(),
+        _ => {
+            let rt = super::super::super::shared(cx)?;
+            super::super::parser::max_header_size(&rt)
+        }
     };
     let request = cx.new_object_with_proto(Local::null());
     let of_options = is_on(cx, h, options, Nm::Servername)?;

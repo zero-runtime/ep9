@@ -31,7 +31,8 @@
 //!  Accepted ─► onconnection(status, handle) ─► new Socket({ handle }) ─► 'connection'
 //! ```
 //!
-//! A `Server` is a function of the old kind on `EventEmitter`. It has no workers: `cluster` is not built.
+//! A `Server` is a function of the old kind on `EventEmitter`. Its workers are the processes that it has sent
+//! connections to (`socket_list.rs` of `node/child/`): they count with its own connections.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -41,13 +42,13 @@
 )]
 
 use ep9_vm::{
-    Args, Cx, HostFn, HostKey, HostTable, IntrinsicId, JsArray, JsResult, Local, PropAttrs,
-    WellKnownSymbol,
+    Args, Cx, HostFn, HostKey, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local,
+    PropAttrs, Throw, WellKnownSymbol,
 };
 
 use super::super::buffer::check::old_kind;
 use super::super::errors::{self, Code, host, validate};
-use super::super::uv;
+use super::super::{cluster, uv};
 use super::connect::{dispose_of, listen_once, normalize_call};
 use super::socket::{block_list_option, clamp_delay, handle_for, handle_of, method};
 use super::{
@@ -414,10 +415,108 @@ fn listen2_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResu
     Ok(none)
 }
 
-/// What `listenInCluster` gives to `_listen2` (there is no cluster).
-fn start<'s>(cx: &mut Cx<'s>, server: Local<'s>, all: [Local<'s>; 6]) -> JsResult<()> {
+/// Who may share a server with the other workers of a cluster, and how.
+#[derive(Clone, Copy)]
+enum Share {
+    /// `exclusive`
+    No,
+    Yes,
+    /// A local socket: for all to read, for all to write.
+    Path(bool, bool),
+}
+
+/// `listenInCluster(server, ...)`: a worker of a cluster asks the primary for the handle.
+fn start<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    server: Local<'s>,
+    all: [Local<'s>; 6],
+    share: Share,
+) -> JsResult<()> {
+    let k = n.keep(cx)?;
+    if matches!(share, Share::No) || !cluster::is_worker(cx, k)? {
+        call_m(cx, server, "_listen2", &all)?;
+        return Ok(());
+    }
+    let query = cx.new_object();
+    let [address, port, kind, backlog, fd, flags] = all;
+    for (name, v) in [
+        ("address", address),
+        ("port", port),
+        ("addressType", kind),
+        ("fd", fd),
+        ("flags", flags),
+        ("backlog", backlog),
+    ] {
+        super::define(cx, query, name, v)?;
+    }
+    if let Share::Path(read, write) = share {
+        for (name, on) in [("readableAll", read), ("writableAll", write)] {
+            super::define(cx, query, name, Local::boolean(on))?;
+        }
+    }
+    let id = read(cx, server, "_listeningId")?;
+    let list = cx.new_record(&all);
+    let f = n.closure(
+        cx,
+        on_primary_handle,
+        "listenOnPrimaryHandle",
+        2,
+        &[server, id, list.into()],
+    );
+    cluster::get_server(cx, k, [server, query.into(), f])
+}
+
+/// `listenOnPrimaryHandle(err, handle)`.
+fn on_primary_handle<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let none = Local::undefined();
+    let (_, state) = N::bound(cx, &args)?;
+    let (server, handle) = (state.item(cx, 1), args.get(1));
+    let now = read(cx, server, "_listeningId")?;
+    if !cx.is_strictly_equal(now, state.item(cx, 2)) {
+        // (node has a TypeError here for an answer that is an error)
+        if handle.is_object() {
+            call_m(cx, handle, "close", &[])?;
+        }
+        return Ok(none);
+    }
+    let Some(list) = state.item(cx, 3).as_array() else {
+        return Ok(none);
+    };
+    let all: [Local<'s>; 6] = std::array::from_fn(|i| {
+        cx.dense_element(list, i as u64)
+            .unwrap_or(Local::undefined())
+    });
+    let [address, port, ..] = all;
+    // `checkBindError`: the address is in use, and the system says so only at `listen`.
+    let mut status = args.get(0);
+    if status.as_number() == Some(0.0) && port.as_number().is_some_and(|p| p > 0.0) {
+        let f = read(cx, handle, "getsockname")?;
+        if f.is_callable() {
+            let out: Local<'s> = cx.new_object().into();
+            status = cx.call(f, handle, &[out])?;
+            let real = read(cx, out, "port")?;
+            if status.as_number() == Some(0.0) && !cx.is_strictly_equal(port, real) {
+                status = Local::int32(errno("EADDRINUSE"));
+            }
+        }
+    }
+    if cx.to_boolean(status) {
+        let e = host::connect_error(cx, uv::int(status), "bind", address, port, None)?;
+        emit(cx, server, "error", &[e])?;
+        return Ok(none);
+    }
+    if let Some(old) = handle_of(cx, server)? {
+        call_m(cx, old, "close", &[])?;
+    }
+    write(cx, server, "_handle", handle)?;
     call_m(cx, server, "_listen2", &all)?;
-    Ok(())
+    Ok(none)
 }
 
 /// `server._listeningId++`: what a lookup before it finds is of no use any more.
@@ -465,7 +564,13 @@ fn listen_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResul
         }
         super::socket::set_async_id(cx, n, this)?;
         next_id(cx, this)?;
-        start(cx, this, [null, minus, minus, backlog, none, none])?;
+        start(
+            cx,
+            n,
+            this,
+            [null, minus, minus, backlog, none, none],
+            Share::No,
+        )?;
         return Ok(this);
     }
     for name in ["_handle", "handle"] {
@@ -489,13 +594,25 @@ fn listen_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResul
     if is_a(cx, n, options, It::Tcp)? {
         write(cx, this, "_handle", options)?;
         super::socket::set_async_id(cx, n, this)?;
-        start(cx, this, [null, minus, minus, backlog, none, none])?;
+        start(
+            cx,
+            n,
+            this,
+            [null, minus, minus, backlog, none, none],
+            Share::No,
+        )?;
         return Ok(this);
     }
     add_abort_signal(cx, n, this, options)?;
     let fd = read(cx, options, "fd")?;
     if fd.as_number().is_some_and(|fd| fd >= 0.0) {
-        start(cx, this, [null, null, null, backlog, fd, none])?;
+        start(
+            cx,
+            n,
+            this,
+            [null, null, null, backlog, fd, none],
+            Share::Yes,
+        )?;
         return Ok(this);
     }
 
@@ -522,12 +639,16 @@ fn listen_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResul
         if read(cx, options, "reusePort")?.as_bool() == Some(true) {
             write(cx, options, "exclusive", Local::boolean(true))?;
         }
+        let share = match is_true(cx, options, "exclusive")? {
+            true => Share::No,
+            false => Share::Yes,
+        };
         let name = read(cx, options, "host")?;
         if cx.to_boolean(name) {
-            lookup_and_listen(cx, n, this, [number, name, backlog, flags])?;
+            lookup_and_listen(cx, n, this, [number, name, backlog, flags], share)?;
         } else {
-            let four = Local::int32(4);
-            start(cx, this, [null, number, four, backlog, none, flags])?;
+            let all = [null, number, Local::int32(4), backlog, none, flags];
+            start(cx, n, this, all, share)?;
         }
         return Ok(this);
     }
@@ -555,7 +676,17 @@ fn listen_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResul
         if cx.to_boolean(own) {
             backlog = own;
         }
-        start(cx, this, [path, minus, minus, backlog, none, none])?;
+        let share = match is_true(cx, options, "exclusive")? {
+            true => Share::No,
+            false => Share::Path(mode & 1 != 0, mode & 2 != 0),
+        };
+        start(
+            cx,
+            n,
+            this,
+            [path, minus, minus, backlog, none, none],
+            share,
+        )?;
         if mode != 0
             && let Some(h) = handle_of(cx, this)?
         {
@@ -642,11 +773,14 @@ fn lookup_and_listen<'s>(
     n: N<'s>,
     server: Local<'s>,
     [port, name, backlog, flags]: [Local<'s>; 4],
+    share: Share,
 ) -> JsResult<()> {
     let k = n.keep(cx)?;
     let dns = get(cx, k, "node:dns")?;
     let id = read(cx, server, "_listeningId")?;
-    let done = n.closure(cx, listen_found, "", 2, &[server, id, port, backlog, flags]);
+    let exclusive = Local::boolean(matches!(share, Share::No));
+    let state = [server, id, port, backlog, flags, exclusive];
+    let done = n.closure(cx, listen_found, "", 2, &state);
     let options = cx.new_object();
     super::define(cx, options, "all", Local::boolean(true))?;
     call_m(cx, dns, "lookup", &[name, options.into(), done])?;
@@ -660,7 +794,7 @@ fn listen_found<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let none = Local::undefined();
-    let (_, state) = N::bound(cx, &args)?;
+    let (n, state) = N::bound(cx, &args)?;
     let server = state.item(cx, 1);
     let now = read(cx, server, "_listeningId")?;
     if !cx.is_strictly_equal(now, state.item(cx, 2)) {
@@ -696,7 +830,17 @@ fn listen_found<'s>(
         family = Local::int32(4);
     }
     let (port, backlog, flags) = (state.item(cx, 3), state.item(cx, 4), state.item(cx, 5));
-    start(cx, server, [ip, port, family, backlog, none, flags])?;
+    let share = match state.item(cx, 6).as_bool() {
+        Some(true) => Share::No,
+        _ => Share::Yes,
+    };
+    start(
+        cx,
+        n,
+        server,
+        [ip, port, family, backlog, none, flags],
+        share,
+    )?;
     Ok(none)
 }
 
@@ -823,8 +967,59 @@ fn get_connections_steps<'s>(
 ) -> JsResult<Local<'s>> {
     let n = N::of(cx, &args)?;
     let count = read(cx, this, "_connections")?;
-    n.tick(cx, &[args.get(0), Local::null(), count])?;
+    if !is_true(cx, this, "_usingWorkers")? {
+        n.tick(cx, &[args.get(0), Local::null(), count])?;
+        return Ok(this);
+    }
+    let (workers, left) = workers_of(cx, this)?;
+    let state = cx.new_record(&[Local::number(left as f64), count]);
+    let f = n.closure(cx, on_count, "oncount", 2, &[args.get(0), state.into()]);
+    for i in 0..left {
+        let worker = cx.get_index(workers, i)?;
+        call_m(cx, worker, "getConnections", &[f])?;
+    }
     Ok(this)
+}
+
+/// `server._workers`, and how many there are.
+fn workers_of<'s>(cx: &mut Cx<'s>, this: Local<'s>) -> JsResult<(Local<'s, JsObject>, u64)> {
+    let workers = read(cx, this, "_workers")?;
+    let workers = cx.to_object(workers)?;
+    let count = cx.get(workers, "length")?;
+    Ok((workers, cx.to_length(count)?))
+}
+
+/// The number `i` of the record `state`.
+fn number_at<'s>(cx: &Cx<'s>, state: Local<'s, JsArray>, i: u64) -> f64 {
+    let v = cx.dense_element(state, i);
+    v.and_then(|v| v.as_number()).unwrap_or(0.0)
+}
+
+/// One worker has said how many connections it has.
+fn on_count<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let (n, all) = N::bound(cx, &args)?;
+    let (callback, e) = (all.item(cx, 1), args.get(0));
+    let Some(state) = all.item(cx, 2).as_array() else {
+        return Ok(Local::undefined());
+    };
+    if cx.to_boolean(e) {
+        cx.set_dense_item(state, 0, Local::int32(-1));
+        n.tick(cx, &[callback, e, Local::undefined()])?;
+        return Ok(Local::undefined());
+    }
+    let total = number_at(cx, state, 1) + cx.to_number(args.get(1))?;
+    let left = number_at(cx, state, 0) - 1.0;
+    cx.set_dense_item(state, 0, Local::number(left));
+    cx.set_dense_item(state, 1, Local::number(total));
+    if left == 0.0 {
+        n.tick(cx, &[callback, Local::null(), Local::number(total)])?;
+    }
+    Ok(Local::undefined())
 }
 
 // ---- the rest of the class --------------------------------------------------------------------------------------------------
@@ -875,8 +1070,48 @@ fn close_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult
         call_m(cx, h, "close", &[])?;
         write(cx, this, "_handle", Local::null())?;
     }
-    call_m(cx, this, "_emitCloseIfDrained", &[])?;
+    if !is_true(cx, this, "_usingWorkers")? {
+        call_m(cx, this, "_emitCloseIfDrained", &[])?;
+        return Ok(this);
+    }
+    let (workers, left) = workers_of(cx, this)?;
+    let state = cx.new_record(&[Local::number(left as f64)]);
+    let f = n.closure(
+        cx,
+        on_worker_close,
+        "onWorkerClose",
+        0,
+        &[this, state.into()],
+    );
+    // (so `close` comes once, also if all connections end while the workers are asked)
+    let count = read(cx, this, "_connections")?;
+    let count = cx.to_number(count)?;
+    write(cx, this, "_connections", Local::number(count + 1.0))?;
+    for i in 0..left {
+        let worker = cx.get_index(workers, i)?;
+        call_m(cx, worker, "close", &[f])?;
+    }
     Ok(this)
+}
+
+/// One worker has closed all its connections, or it has gone.
+fn on_worker_close<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let (_, all) = N::bound(cx, &args)?;
+    let (server, Some(state)) = (all.item(cx, 1), all.item(cx, 2).as_array()) else {
+        return Ok(Local::undefined());
+    };
+    let left = number_at(cx, state, 0) - 1.0;
+    cx.set_dense_item(state, 0, Local::number(left));
+    if left == 0.0 {
+        write(cx, server, "_connections", Local::int32(0))?;
+        call_m(cx, server, "_emitCloseIfDrained", &[])?;
+    }
+    Ok(Local::undefined())
 }
 
 fn not_running<'s>(
@@ -906,15 +1141,30 @@ fn emit_close_if_drained_steps<'s>(
     Ok(Local::undefined())
 }
 
-fn setup_worker_steps<'s>(
+/// `server._setupWorker(socketList)`: another process has connections of this server.
+fn setup_worker_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
+    let n = N::of(cx, &args)?;
+    let list = args.get(0);
+    write(cx, this, "_usingWorkers", Local::boolean(true))?;
+    let workers = read(cx, this, "_workers")?;
+    call_m(cx, workers, "push", &[list])?;
+    let f = n.closure(cx, on_worker_exit, "", 1, &[this]);
+    let event = cx.key("exit").value();
+    call_m(cx, list, "once", &[event, f])?;
+    Ok(Local::undefined())
+}
+
+fn on_worker_exit<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
-    _args: Args<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Err(errors::throw_not_built(
-        cx,
-        "net.Server.prototype._setupWorker",
-    ))
+    let (_, all) = N::bound(cx, &args)?;
+    let server = all.item(cx, 1);
+    let workers = read(cx, server, "_workers")?;
+    let at = call_m(cx, workers, "indexOf", &[args.get(0)])?;
+    call_m(cx, workers, "splice", &[at, Local::int32(1)])
 }
 
 fn set_ref<'s>(cx: &mut Cx<'s>, this: Local<'s>, name: &str) -> JsResult<Local<'s>> {
@@ -1227,12 +1477,54 @@ fn bound_is_pipe<'s>(
     Ok(Local::boolean(!path.is_undefined()))
 }
 
-/// `net._TransferredBoundSocket()`: only a message from another thread makes one.
+/// `net._TransferredBoundSocket()`: an object that gets its handle later.
 pub(super) fn transferred<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
-    _args: Args<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Err(errors::throw_not_built(cx, "net._TransferredBoundSocket"))
+    let n = N::of(cx, &args)?;
+    empty_bound(cx, n).map(Local::from)
+}
+
+fn empty_bound<'s>(cx: &mut Cx<'s>, n: N<'s>) -> JsResult<Local<'s, JsObject>> {
+    let class = n.item(cx, It::BoundSocket);
+    let proto = read(cx, class, "prototype")?;
+    let this = cx.new_object_with_proto(proto);
+    let address = cx.new_object();
+    let record = cx.new_record(&[Local::null(), address.into(), Local::undefined()]);
+    let key = n.key(cx, It::PBound)?;
+    cx.private_define(this, key, record);
+    Ok(this)
+}
+
+fn not_transferable<'s>(cx: &mut Cx<'s>) -> Throw {
+    errors::throw_with(cx, Code::WorkerHandleNotTransferable, &["net.BoundSocket"])
+}
+
+/// A `BoundSocket` with the TCP handle `handle`, which came from another process.
+pub(super) fn bound_of<'s>(cx: &mut Cx<'s>, n: N<'s>, handle: Local<'s>) -> JsResult<Local<'s>> {
+    if !is_a(cx, n, handle, It::Tcp)? {
+        return Err(not_transferable(cx));
+    }
+    let this = empty_bound(cx, n)?;
+    let address = bound_item(cx, n, this.into(), ADDRESS)?;
+    let status = call_m(cx, handle, "getsockname", &[address])?;
+    if cx.to_boolean(status) {
+        call_m(cx, handle, "close", &[])?;
+        return Err(not_transferable(cx));
+    }
+    let record = bound_record(cx, n, this.into())?;
+    cx.set_dense_item(record, HANDLE, handle);
+    Ok(this.into())
+}
+
+/// Takes the TCP handle out of a `BoundSocket` that no socket and no server has taken over.
+pub(super) fn transfer<'s>(cx: &mut Cx<'s>, n: N<'s>, this: Local<'s>) -> JsResult<Local<'s>> {
+    let handle = bound_item(cx, n, this, HANDLE)?;
+    if !is_a(cx, n, handle, It::Tcp)? {
+        return Err(not_transferable(cx));
+    }
+    consume(cx, n, this)
 }

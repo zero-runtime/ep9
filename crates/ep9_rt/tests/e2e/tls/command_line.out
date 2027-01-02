@@ -1,0 +1,25 @@
+-e console.log(tls.DEFAULT_MIN_VERSION, tls.DEFAULT_MAX_VERSION, tls.DEFAULT_CIPHERS.slice(0, 50)) => 0 TLSv1.2 TLSv1.3 TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA25
+--tls-min-v1.0 -e console.log(tls.DEFAULT_MIN_VERSION, tls.DEFAULT_MAX_VERSION, tls.DEFAULT_CIPHERS.slice(0, 5 => 0 TLSv1 TLSv1.3 TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA25
+--tls-min-v1.1 -e console.log(tls.DEFAULT_MIN_VERSION, tls.DEFAULT_MAX_VERSION, tls.DEFAULT_CIPHERS.slice(0, 5 => 0 TLSv1.1 TLSv1.3 TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA25
+--tls-min-v1.2 -e console.log(tls.DEFAULT_MIN_VERSION, tls.DEFAULT_MAX_VERSION, tls.DEFAULT_CIPHERS.slice(0, 5 => 0 TLSv1.2 TLSv1.3 TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA25
+--tls-min-v1.3 -e console.log(tls.DEFAULT_MIN_VERSION, tls.DEFAULT_MAX_VERSION, tls.DEFAULT_CIPHERS.slice(0, 5 => 0 TLSv1.3 TLSv1.3 TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA25
+--tls-max-v1.2 -e console.log(tls.DEFAULT_MIN_VERSION, tls.DEFAULT_MAX_VERSION, tls.DEFAULT_CIPHERS.slice(0, 5 => 0 TLSv1.2 TLSv1.2 TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA25
+--tls-max-v1.3 -e console.log(tls.DEFAULT_MIN_VERSION, tls.DEFAULT_MAX_VERSION, tls.DEFAULT_CIPHERS.slice(0, 5 => 0 TLSv1.2 TLSv1.3 TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA25
+--tls-min-v1.3 --tls-min-v1.0 --tls-max-v1.2 --tls-max-v1.3 -e console.log(tls.DEFAULT_MIN_VERSION, tls.DEFAUL => 9 
+--tls-cipher-list=ABC -e console.log(tls.DEFAULT_MIN_VERSION, tls.DEFAULT_MAX_VERSION, tls.DEFAULT_CIPHERS.sli => 0 TLSv1.2 TLSv1.3 ABC
+--tls-min-v1.3 FILE talk => 0 TLSv1.3 TLS_AES_256_GCM_SHA384
+--tls-max-v1.2 --tls-cipher-list=ECDHE-RSA-AES256-GCM-SHA384 FILE talk => 0 TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384
+--tls-keylog=LOG --tls-max-v1.2 FILE talk => 0 TLSv1.2 ECDHE-RSA-AES128-GCM-SHA256
+true
+[["CLIENT_RANDOM",2]]
+--tls-keylog=LOG --tls-min-v1.3 FILE talk => 0 TLSv1.3 TLS_AES_256_GCM_SHA384
+true
+[["CLIENT_HANDSHAKE_TRAFFIC_SECRET",2],["CLIENT_TRAFFIC_SECRET_0",2],["EXPORTER_SECRET",2],["SERVER_HANDSHAKE_TRAFFIC_SECRET",2],["SERVER_TRAFFIC_SECRET_0",2]]
+--tls-keylog=DIR/none/x --tls-max-v1.2 FILE talk => 0 TLSv1.2 ECDHE-RSA-AES128-GCM-SHA256
+true
+--use-system-ca -p const all = new Set(tls.getCACertificates('default')); tls.getCACertificates('system').ever => 0 true
+env_sysca_overridden 0 true
+use_openssl_ca 0 0
+conflict_flags 9 true
+conflict_env 9 true
+cli_over_env_cipher 0 NEW_CIPHER

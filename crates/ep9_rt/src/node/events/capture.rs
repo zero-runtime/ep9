@@ -129,9 +129,10 @@ fn emit_rejection_body<'s>(
     match r {
         Ok(()) => cx.put(ee, key, before)?,
         Err(t) => {
+            let at = cx.thrown_at();
             let e = cx.catch_exception(t)?;
             cx.put(ee, key, before)?;
-            return Err(cx.throw(e));
+            return Err(cx.throw_again(e, at));
         }
     }
     Ok(Local::undefined())

@@ -10,6 +10,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
@@ -37,12 +38,16 @@ impl Bell {
         // SAFETY: the event is open.
         unsafe { SetEvent(self.0.as_raw_handle()) };
     }
+
+    pub(super) fn raw(&self) -> *mut std::ffi::c_void {
+        self.0.as_raw_handle()
+    }
 }
 
 /// The end of a pipe with at most one call on it.
 #[derive(Debug)]
 struct Calls {
-    end: OwnedHandle,
+    end: Arc<OwnedHandle>,
     event: Arc<OwnedHandle>,
     /// A box. The system writes to it while `runs`.
     state: *mut OVERLAPPED,
@@ -57,7 +62,7 @@ unsafe impl Send for Calls {}
 impl Calls {
     fn new(end: OwnedHandle) -> Result<Calls> {
         Ok(Calls {
-            end,
+            end: Arc::new(end),
             event: Arc::new(event()?),
             state: Box::into_raw(Box::default()),
             runs: false,
@@ -148,6 +153,10 @@ impl Reader {
         Calls::new(end).map(Reader)
     }
 
+    pub(super) fn probe(&self) -> ReadProbe {
+        ReadProbe(Arc::downgrade(&self.0.end))
+    }
+
     pub(super) fn read(&mut self, buf: &mut [u8], bell: &Bell) -> Result<Option<usize>> {
         let calls = &mut self.0;
         let (to, len) = (buf.as_mut_ptr(), buf.len());
@@ -172,6 +181,37 @@ impl Reader {
                 Some(ERROR_BROKEN_PIPE) => Ok(Some(0)),
                 _ => Err(e),
             },
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct ReadProbe(Weak<OwnedHandle>);
+
+impl ReadProbe {
+    pub(super) fn has_ready(&self) -> bool {
+        let Some(end) = self.0.upgrade() else {
+            return false;
+        };
+        let mut avail = 0u32;
+        // SAFETY: `end` is open for the call, and `avail` is a valid out pointer. No wait.
+        let ok = unsafe {
+            PeekNamedPipe(
+                end.as_raw_handle(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &raw mut avail,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok != 0 {
+            avail > 0
+        } else {
+            Error::last_os_error()
+                .raw_os_error()
+                .map(i32::cast_unsigned)
+                == Some(ERROR_BROKEN_PIPE)
         }
     }
 }

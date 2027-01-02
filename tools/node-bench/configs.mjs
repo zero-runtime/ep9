@@ -2,15 +2,15 @@
 
 /** The modules of benchmark/ that ep9 has. `--` with no name after it takes all of them. */
 export const MODULES = [
-  'abort_controller', 'assert', 'blob', 'buffers', 'child_process', 'console', 'crypto', 'dgram', 'dns', 'error', 'es',
-  'esm', 'events', 'fs', 'mime', 'misc', 'module', 'os', 'path', 'perf_hooks', 'process', 'querystring', 'readline',
+  'abort_controller', 'assert', 'blob', 'buffers', 'child_process', 'cluster', 'console', 'crypto', 'dgram', 'dns',
+  'error', 'es', 'esm', 'events', 'fs', 'mime', 'misc', 'module', 'os', 'path', 'perf_hooks', 'process', 'querystring',
+  'readline',
   'source_map', 'streams', 'string_decoder', 'timers', 'url', 'util', 'v8', 'vm', 'webstreams', 'worker',
 ];
 
 /** The folders of benchmark/ that are not measured, with the reason. */
 export const NOT_MEASURED = {
   async_hooks: 'node:async_hooks is not built yet',
-  cluster: 'ep9 has no node:cluster',
   diagnostics_channel: 'node:diagnostics_channel is not built yet',
   domain: 'ep9 has no node:domain',
   fetch: 'needs an HTTP server',

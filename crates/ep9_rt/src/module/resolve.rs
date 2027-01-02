@@ -12,7 +12,7 @@
 //!                          a directory: package.json main, then index.*
 //!                 both     node_modules from the directory up (R5), exports (R6), imports (R7),
 //!                          the package's own name (R8), main then index (R9); symbolic links
-//!                          resolved; no NODE_PATH
+//!                          resolved; `require` goes on with NODE_PATH and its like (`global_folders`)
 //!            ─► the canonical path (no `\\?\` prefix on Windows) and its format, read at that
 //!               path (a symbolic link takes the format of the file it names: the nearest
 //!               package.json type there, R4)
@@ -294,13 +294,45 @@ fn names(conditions: &[&str]) -> Vec<String> {
     conditions.iter().map(ToString::to_string).collect()
 }
 
+/// Where `require` looks for a package: each `node_modules` from the directory up, then the folders of
+/// `NODE_PATH`, those of the home directory and the one beside the program (node's `Module._initPaths`).
+fn global_folders(cwd: &Path) -> Vec<String> {
+    let mut all = vec!["node_modules".to_owned()];
+    let mut add = |folder: PathBuf| {
+        if let Some(text) = cwd.join(folder).to_str() {
+            all.push(text.to_owned());
+        }
+    };
+    if let Some(list) = std::env::var_os("NODE_PATH") {
+        for folder in std::env::split_paths(&list).filter(|p| !p.as_os_str().is_empty()) {
+            add(folder);
+        }
+    }
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    if let Some(home) = std::env::var_os(home).filter(|home| !home.is_empty()) {
+        add(Path::new(&home).join(".node_modules"));
+        add(Path::new(&home).join(".node_libraries"));
+    }
+    let program = std::env::current_exe().ok();
+    let folder = program.as_deref().and_then(Path::parent);
+    let prefix = if cfg!(windows) {
+        folder
+    } else {
+        folder.and_then(Path::parent)
+    };
+    if let Some(prefix) = prefix {
+        add(prefix.join("lib").join("node"));
+    }
+    all
+}
+
 impl NodeResolver {
     pub(crate) fn new(cwd: PathBuf, addons: bool) -> NodeResolver {
         let common = ResolveOptions {
             // The format of each result (ESM_FILE_FORMAT: the extension, then the nearest
             // package.json `type`).
             module_type: true,
-            // NODE_PATH is not first (design 7.2, "Not first").
+            // ([`global_folders`] has it, for `require` only)
             node_path: false,
             // The loader checks the built-in ids first (R1).
             builtin_modules: false,
@@ -316,6 +348,7 @@ impl NodeResolver {
         // The same file cache for both.
         let require = import.clone_with_options(ResolveOptions {
             condition_names: names(conditions(Kind::Require, addons)),
+            modules: global_folders(&cwd),
             ..common
         });
         NodeResolver {
@@ -326,6 +359,22 @@ impl NodeResolver {
             custom: None,
             custom_on: false,
             folders: HashMap::new(),
+        }
+    }
+
+    /// `--conditions`: more names for both ways to load.
+    pub(super) fn add_conditions(&mut self, more: &[String]) {
+        for (resolver, kind) in [
+            (&mut self.import, Kind::Import),
+            (&mut self.require, Kind::Require),
+        ] {
+            let mut names = names(conditions(kind, self.addons));
+            names.extend(more.iter().cloned());
+            let options = ResolveOptions {
+                condition_names: names,
+                ..resolver.options().clone()
+            };
+            *resolver = resolver.clone_with_options(options);
         }
     }
 
@@ -622,7 +671,7 @@ impl Resolve for NodeResolver {
         let from = match &referrer.path {
             Some(_) => &*file,
             None => {
-                shown = self.cwd.join(&referrer.name).display().to_string();
+                shown = super::shown_name(&self.cwd, &referrer.name);
                 &shown
             }
         };
