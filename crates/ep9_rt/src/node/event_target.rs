@@ -342,14 +342,15 @@ const GLOBALS: [LazyGlobal; 4] = [
     (lazy_names!("MessageEvent"), global_message_event),
 ];
 
-/// Defines the 4 lazy globals, the 2 of `abort.rs` and the 3 of `worker_threads.rs`: an accessor
+/// Defines the 4 lazy globals, the 2 of `abort.rs`, the 3 of `worker_threads.rs` and the 3 of `crypto.rs`: an accessor
 /// (not enumerable, configurable) until the first read or the first write with the global as the
 /// receiver; then node's data property (writable, not enumerable, configurable), and the global object keeps a fast shape
 /// ([`settle`]). A write with another receiver lands on it ([`set_lazy`]).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
     let more = super::abort::GLOBALS
         .into_iter()
-        .chain(super::worker_threads::GLOBALS);
+        .chain(super::worker_threads::GLOBALS)
+        .chain(super::crypto::GLOBALS);
     for ([name, get, set], getter) in GLOBALS.into_iter().chain(more) {
         let g = cx.global();
         let get_fn = cx.new_builtin_closure(getter, get, 0, k);

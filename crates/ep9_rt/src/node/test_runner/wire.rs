@@ -125,9 +125,13 @@ impl Input {
 }
 
 /// The event of a message.
-pub(super) fn event<'s>(cx: &mut Cx<'s>, bytes: &[u8]) -> JsResult<V<'s>> {
+pub(super) fn event<'s>(cx: &mut Cx<'s>, bytes: Vec<u8>) -> JsResult<V<'s>> {
     let k = keep(cx)?;
-    clone::read(cx, k, bytes, &[], None, None)
+    let wire = clone::Wire {
+        bytes,
+        ..clone::Wire::default()
+    };
+    clone::read(cx, k, &wire, None, None)
 }
 
 /// The error of an event, as the child had it.

@@ -21,20 +21,26 @@
 //
 // Ported for ep9 from Node.js lib/crypto.js (v24.22.1).
 
-//! `node:crypto`, the part with hash functions and random values, and the global `crypto`: what
-//! bundlers and their plugins call. A port of parts of node's files (v24.22.1, MIT). Each other function of
-//! node's module is there and throws an error with its name. No JS file runs.
+//! `node:crypto` and the global `crypto`: a port of node's files (v24.22.1, MIT) on the functions of `ep9_crypto`,
+//! which has aws-lc below it. No JS file runs. What node has only with OpenSSL 3 (`createMac`, engines, a FIPS mode, a
+//! heap of its own, the curves and ciphers that aws-lc leaves out) gives the answers of a node that is built on
+//! BoringSSL: `process.features.openssl_is_boringssl` is true.
 //!
 //! | File | What |
 //! |---|---|
-//! | `argon2.rs` | `argon2`, `argon2Sync` |
-//! | `hash.rs` | `createHash`, `hash`, `getHashes`, the class `Hash` |
-//! | `stream.rs` | a `Hash` as a stream: node:stream is loaded at the first use as one |
-//! | `digest.rs` | the hash functions themselves, plain Rust |
-//! | `random_values.rs`, `random.rs` | the random functions; the store of random bytes |
-//! | `webcrypto.rs` | the object `crypto` with the classes `Crypto` and `SubtleCrypto` |
-//! | `constants.rs` | `crypto.constants` |
-//! | `checks.rs`, `data.rs` | the errors and checks of node; the record of the functions |
+//! | `argon2.rs`, `kdf.rs` | `argon2`; `pbkdf2`, `scrypt`, `hkdf` |
+//! | `hash.rs`, `hmac.rs` | `createHash`, `hash`, `getHashes`, the class `Hash`; `createHmac`, the class `Hmac` |
+//! | `cipher.rs`, `rsa.rs` | `createCipheriv`, `createDecipheriv`; `publicEncrypt` and the other 3 |
+//! | `stream.rs` | a `Hash` or a cipher as a stream: node:stream is loaded at the first use as one |
+//! | `keys.rs`, `keygen.rs` | the key objects and their formats; `generateKeyPair`, `generateKey` |
+//! | `sig.rs`, `kem.rs`, `dh.rs` | `sign`, `verify`; `encapsulate`, `decapsulate`; Diffie-Hellman on groups and curves |
+//! | `x509.rs`, `certificate.rs` | `X509Certificate`, `parsePKCS12`; `Certificate` (SPKAC) |
+//! | `prime.rs`, `random_values.rs`, `random.rs` | prime numbers; the random functions; the store of random bytes |
+//! | `webcrypto.rs`, `webcrypto/` | the object `crypto`, `crypto.subtle`, `CryptoKey` |
+//! | `info.rs`, `constants.rs` | the lists of names and what the module says of itself; `crypto.constants` |
+//! | `native.rs`, `jobs.rs` | the parts of objects in Rust; the work on threads |
+//! | `seam.rs` | what `node:tls` takes from here |
+//! | `args.rs`, `checks.rs`, `data.rs` | arguments and errors; the record of the functions |
 //! | `calls.rs`, `lists.rs` | one copy of the calls into the engine that are made at many places; the lists of names |
 //!
 //! Each function is a host function of a table (`ep9_vm::HostTable`), whose closure data is one record
@@ -48,28 +54,47 @@
 )]
 
 mod argon2;
+mod args;
 pub(super) mod calls;
+mod certificate;
 pub(super) mod checks;
+mod cipher;
 pub(super) mod constants;
 pub(super) mod data;
-mod digest;
+mod dh;
 mod hash;
+mod hmac;
+mod info;
+mod jobs;
+mod kdf;
+mod kem;
+mod keygen;
+mod keys;
 pub(super) mod lists;
+pub(crate) mod native;
+mod prime;
 mod random;
 mod random_values;
+mod rsa;
+#[allow(unused_imports, reason = "node:tls uses it")]
+pub(super) mod seam;
+mod sig;
 mod stream;
 pub(super) mod webcrypto;
+mod x509;
 
+use ep9_crypto::wiped::{is_equal, wipe, wipe_vec};
 use ep9_vm::{
-    Args, Cx, ErrorKind, HostForm, HostTable, IntrinsicId, JsObject, JsResult, Local, PropAttrs,
-    PropertyDescriptor,
+    Args, Cx, ErrorKind, HostFn, HostForm, HostTable, IntrinsicId, JsObject, JsResult, Local,
+    PropAttrs, PropertyDescriptor,
 };
 
-use self::checks::old_kind;
 use self::data::Data;
 use self::lists::words;
-use self::webcrypto::Which;
+use self::native::Class;
+use super::event_target::{LazyGlobal, lazy_names};
 use super::{k_of, throw_code};
+use crate::keep;
 use crate::web::buffer_source;
 
 /// The items of the record.
@@ -107,13 +132,29 @@ enum Item {
     Constants,
     /// The function `getRandomValues` of the module, made at its first read.
     RandomValues,
-    /// The completion host function of `crypto.argon2`, made at its first call.
+    /// The completion host functions of `crypto.argon2` and of `jobs.rs`, made at the first call.
     Argon2Done,
-    /// The private names of the fields of a handle (the last ones here).
+    JobDone,
+    /// The class `Writable`, when a `Sign` or a `Verify` needed it.
+    Writable,
+    /// The private names of `native.rs`: of the number of the part in Rust, and of 2 values of a class.
+    KeyNative,
+    KeyFirst,
+    KeySecond,
+    /// The objects `crypto` and `crypto.subtle`, made at the first read.
+    Crypto,
+    Subtle,
+    CryptoClass,
+    SubtleClass,
+    /// The list of `getCiphers`, from its first call on.
+    Ciphers,
+    /// The private names of the fields of a handle.
     Fields,
+    /// 3 items for each class of `native.rs` (the last ones here).
+    Classes = Item::Fields as isize + hash::FIELDS.len() as isize,
 }
 
-const ITEMS: usize = Item::Fields as usize + hash::FIELDS.len();
+const ITEMS: usize = Item::Classes as usize + 3 * native::CLASSES;
 
 impl From<Item> for u64 {
     fn from(item: Item) -> u64 {
@@ -135,17 +176,57 @@ const SECOND: &str = "scrypt scryptSync sign setEngine timingSafeEqual getFips s
 const LAST: &str = "encapsulate decapsulate Certificate Cipheriv Decipheriv DiffieHellman \
      DiffieHellmanGroup ECDH Hash Hmac KeyObject Sign Verify X509Certificate secureHeapUsed";
 
+/// The functions of the files of this folder.
+fn function(name: &str) -> Option<(u32, HostFn)> {
+    let all = hash::FUNCTIONS
+        .iter()
+        .chain(&info::FUNCTIONS)
+        .chain(&kdf::FUNCTIONS)
+        .chain(&prime::FUNCTIONS)
+        .chain(&keys::FUNCTIONS)
+        .chain(&keygen::FUNCTIONS)
+        .chain(&cipher::FUNCTIONS)
+        .chain(&rsa::FUNCTIONS)
+        .chain(&sig::FUNCTIONS)
+        .chain(&dh::FUNCTIONS)
+        .chain(&kem::FUNCTIONS)
+        .chain(&x509::FUNCTIONS)
+        .chain(&hmac::FUNCTIONS);
+    let mut all = all.filter(|(one, ..)| *one == name);
+    all.next().map(|(_, length, f)| (*length, *f))
+}
+
+/// The classes of the module.
+const CLASSES: [(&str, Class); 12] = [
+    ("Certificate", Class::Certificate),
+    ("Cipheriv", Class::Cipheriv),
+    ("Decipheriv", Class::Decipheriv),
+    ("DiffieHellman", Class::DiffieHellman),
+    ("DiffieHellmanGroup", Class::DiffieHellmanGroup),
+    ("ECDH", Class::Ecdh),
+    ("Hmac", Class::Hmac),
+    ("KeyObject", Class::KeyObject),
+    ("Sign", Class::Sign),
+    ("Verify", Class::Verify),
+    ("X509Certificate", Class::X509Certificate),
+    ("CryptoKey", Class::CryptoKey),
+];
+
 fn list(t: &mut HostTable, names: &'static str) {
     t.file("node:crypto");
     for name in words(names) {
-        match name {
-            "createHash" => t.method(name, 2, hash::create_hash),
-            "getHashes" => t.method(name, 0, hash::get_hashes),
-            "timingSafeEqual" => t
-                .method(name, 0, timing_safe_equal)
-                .short::<TimingSafeEqual>(2),
-            "getFips" => t.method(name, 0, get_fips),
-            "Hash" => t.item(name, Item::Hash as u32),
+        if name == "timingSafeEqual" {
+            t.method(name, 0, timing_safe_equal)
+                .short::<TimingSafeEqual>(2)
+                .enumerable();
+            continue;
+        }
+        let class = CLASSES.iter().find(|(one, _)| *one == name);
+        match (name, function(name), class) {
+            ("Hash", ..) => t.item(name, Item::Hash as u32),
+            (_, Some((length, f)), _) => t.method(name, length, f),
+            (_, _, Some((_, class))) => t.item(name, class.item(0) as u32),
+            // (no name of node comes here)
             _ => t.method(name, 0, absent),
         }
         .enumerable()
@@ -192,7 +273,13 @@ fn defined(t: &mut HostTable) {
 
 /// Makes `node:crypto`.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let data = record(cx, k)?;
+    let data = data_of(cx, k)?;
+    hash_record(cx, data)?;
+    for (_, class) in CLASSES {
+        if class != Class::CryptoKey {
+            class.ctor(cx, data)?;
+        }
+    }
     let exports = cx.new_object();
     for table in [
         argon2::members as fn(&mut HostTable),
@@ -204,14 +291,25 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     ] {
         cx.define_host_members(exports, table, data.value())?;
     }
+    let none = Local::undefined();
     // crypto.fips is deprecated. DEP0093. Use crypto.getFips()/crypto.setFips()
     let fips = PropertyDescriptor {
-        get: Some(calls::read(cx, exports.into(), "getFips")?),
-        set: Some(calls::read(cx, exports.into(), "setFips")?),
+        get: Some(calls::closure(cx, info::fips::<false>, "getFips", 0, none)),
+        set: Some(calls::closure(cx, info::fips::<true>, "setFips", 1, none)),
         ..PropertyDescriptor::default()
     };
     calls::define(cx, exports, "fips", fips)?;
     cx.define_host_members(exports, defined, data.value())?;
+    // `util.promisify(generateKeyPair)` gives an object with both keys (node: `customPromisifyArgs`).
+    let pair = calls::read(cx, exports.into(), "generateKeyPair")?;
+    if let Some(pair) = pair.as_object() {
+        let name = cx.new_string("nodejs.util.promisify.args")?;
+        let symbol = cx.symbol_for(name)?;
+        let key = cx.to_property_key(symbol)?;
+        let names = calls::texts(cx, &mut ["publicKey", "privateKey"].into_iter())?;
+        let own = PropertyDescriptor::data(names.into(), false, false, false);
+        calls::define(cx, pair, key, own)?;
+    }
     // Aliases for randomBytes are deprecated.
     // The ecosystem needs those to exist for backwards compatibility.
     let random_bytes = calls::read(cx, exports.into(), "randomBytes")?;
@@ -221,10 +319,42 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     Ok(exports.into())
 }
 
-/// The record, with the class `Hash`.
-fn record<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Data<'s>> {
+/// The name of the record in the table of the modules.
+const RECORD: &str = "ep9:crypto";
+
+/// The record of the realm of `k`, made at its first use: by `node:crypto`, or by the global `crypto`.
+fn data_of<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Data<'s>> {
+    if let Some(data) = keep::mods_get(cx, k, RECORD)?.and_then(Data::from) {
+        return Ok(data);
+    }
     let data = Data::new::<ITEMS>(cx);
     data.put(cx, Item::Keep, k)?;
+    for (item, name) in [
+        (Item::KeyNative, "#native"),
+        (Item::KeyFirst, "#first"),
+        (Item::KeySecond, "#second"),
+    ] {
+        let name = cx.new_private_name(name);
+        data.put(cx, item, name.value())?;
+    }
+    keep::mods_set(cx, k, RECORD, data.value())?;
+    Ok(data)
+}
+
+/// [`data_of`] for the realm that runs.
+fn data_of_realm<'s>(cx: &mut Cx<'s>) -> JsResult<Data<'s>> {
+    let k = keep::of_global(cx)?;
+    data_of(cx, k)
+}
+
+/// The record, if the realm has one: with none there is no key and no certificate.
+fn data_if_there<'s>(cx: &mut Cx<'s>) -> JsResult<Option<Data<'s>>> {
+    let k = keep::of_global(cx)?;
+    Ok(keep::mods_get(cx, k, RECORD)?.and_then(Data::from))
+}
+
+/// The items for the class `Hash` and for the constants.
+fn hash_record<'s>(cx: &mut Cx<'s>, data: Data<'s>) -> JsResult<()> {
     for (item, text) in [
         (Item::KeyHandle, "kHandle"),
         (Item::KeyState, "kState"),
@@ -297,8 +427,7 @@ fn record<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Data<'s>> {
     ];
     let proto = data.object(cx, Item::HashProto)?;
     let like = cx.new_template(proto, &fields);
-    data.put(cx, Item::LikeHash, like)?;
-    Ok(data)
+    data.put(cx, Item::LikeHash, like)
 }
 
 /// A function or a class of node that is not here.
@@ -312,23 +441,14 @@ fn absent<'s>(
     Err(checks::not_built(cx, &format!("crypto.{name}()")))
 }
 
-fn get_fips<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    old_kind(cx, nt, Local::int32(0))
-}
-
 fn get_webcrypto<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let k = Data::of(cx, &args)?.object(cx, Item::Keep)?;
-    webcrypto::object(cx, k, Which::Crypto)
+    let data = Data::of(cx, &args)?;
+    webcrypto::object(cx, data, Item::Crypto)
 }
 
 fn get_subtle<'s>(
@@ -337,8 +457,8 @@ fn get_subtle<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let k = Data::of(cx, &args)?.object(cx, Item::Keep)?;
-    webcrypto::object(cx, k, Which::Subtle)
+    let data = Data::of(cx, &args)?;
+    webcrypto::object(cx, data, Item::Subtle)
 }
 
 /// The function `getRandomValues` of the module, on an object of its own.
@@ -433,9 +553,29 @@ fn write_alias<'s>(
 
 // ---- the global ----------------------------------------------------------------------------------
 
+/// The global classes.
+pub(super) const GLOBALS: [LazyGlobal; 3] = [
+    (lazy_names!("Crypto"), global_class::<0>),
+    (lazy_names!("CryptoKey"), global_class::<1>),
+    (lazy_names!("SubtleCrypto"), global_class::<2>),
+];
+
+fn global_class<'s, const WHICH: usize>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let name = GLOBALS.get(WHICH).map_or("", |([name, ..], _)| *name);
+    let k = k_of(cx, &args)?;
+    let data = data_of(cx, k)?;
+    let v = webcrypto::global_class(cx, data, name)?;
+    super::settle(cx, name, PropertyDescriptor::data(v, true, false, true))?;
+    Ok(v)
+}
+
 /// Defines `globalThis.crypto`: node's accessor (enumerable, configurable, with no setter). The object
-/// is made at the first read, without node:crypto. Not here: the globals `Crypto`, `CryptoKey` and
-/// `SubtleCrypto`, which cost each start of a program 3 times as much as this one.
+/// is made at the first read, without node:crypto.
 pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
     let get_fn = calls::closure(cx, global_crypto, "get crypto", 0, k.into());
     let g = cx.global();
@@ -461,7 +601,8 @@ fn global_crypto<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let k = k_of(cx, &args)?;
-    webcrypto::object(cx, k, Which::Crypto)
+    let data = data_of(cx, k)?;
+    webcrypto::object(cx, data, Item::Crypto)
 }
 
 // ---- the bytes of a buffer -------------------------------------------------------------------------
@@ -536,17 +677,31 @@ fn compare_non_shared_large<'s>(cx: &mut Cx<'s>, a: BytesAt<'s>, b: BytesAt<'s>)
     let (buf_b, off_b, _) = b;
     let mut chunk = [0u8; 1024];
     let mut at = 0u64;
-    let mut differs = 0u64;
+    let mut differs = 0u8;
+    let mut err = None;
     while at < len {
         let count = (len - at).min(chunk.len() as u64);
         let part = chunk.get_mut(..count as usize).unwrap_or_default();
-        cx.fill_buffer_bytes(buf_a, off_a + at, count, |bytes| {
+        if let Err(t) = cx.fill_buffer_bytes(buf_a, off_a + at, count, |bytes| {
             part.copy_from_slice(bytes);
-        })?;
-        differs |= cx.fill_buffer_bytes(buf_b, off_b + at, count, |bytes| {
-            random::difference(part, bytes)
-        })?;
+        }) {
+            err = Some(t);
+            break;
+        }
+        match cx.fill_buffer_bytes(buf_b, off_b + at, count, |bytes| {
+            u8::from(!is_equal(part, bytes))
+        }) {
+            Ok(d) => differs |= d,
+            Err(t) => {
+                err = Some(t);
+                break;
+            }
+        }
         at += count;
+    }
+    wipe(&mut chunk);
+    if let Some(t) = err {
+        return Err(t);
     }
     Ok(std::hint::black_box(differs) == 0)
 }
@@ -564,11 +719,13 @@ fn compare_non_shared<'s>(cx: &mut Cx<'s>, a: BytesAt<'s>, b: BytesAt<'s>) -> Js
         && n <= 64
     {
         let mut first = [0u8; 64];
-        let first = first.get_mut(..n).unwrap_or_default();
-        cx.fill_buffer_bytes(buf_a, off_a, len, |bytes| first.copy_from_slice(bytes))?;
-        let differs =
-            cx.fill_buffer_bytes(buf_b, off_b, len, |bytes| random::difference(first, bytes))?;
-        return Ok(differs == 0);
+        let res = (|| {
+            let slice = first.get_mut(..n).unwrap_or_default();
+            cx.fill_buffer_bytes(buf_a, off_a, len, |bytes| slice.copy_from_slice(bytes))?;
+            cx.fill_buffer_bytes(buf_b, off_b, len, |bytes| is_equal(slice, bytes))
+        })();
+        wipe(&mut first);
+        return res;
     }
     compare_non_shared_large(cx, a, b)
 }
@@ -600,7 +757,7 @@ fn timing_safe_equal<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
-    nt: Local<'s>,
+    _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let mut places = [None, None];
     for (i, place) in places.iter_mut().enumerate() {
@@ -632,19 +789,30 @@ fn timing_safe_equal<'s>(
         let mut ca: Vec<u8> = Vec::new();
         let mut cb: Vec<u8> = Vec::new();
         let mut at = 0u64;
-        let mut differs = 0u64;
+        let mut differs = 0u8;
+        let mut err = None;
         while at < a.2 {
             let count = (a.2 - at).min(PIECE);
             ca.clear();
             cb.clear();
-            cx.read_buffer_bytes(a.0, a.1 + at, count, &mut ca)?;
-            cx.read_buffer_bytes(b.0, b.1 + at, count, &mut cb)?;
-            differs |= random::difference(&ca, &cb);
+            if let Err(t) = cx
+                .read_buffer_bytes(a.0, a.1 + at, count, &mut ca)
+                .and_then(|()| cx.read_buffer_bytes(b.0, b.1 + at, count, &mut cb))
+            {
+                err = Some(t);
+                break;
+            }
+            differs |= u8::from(!is_equal(&ca, &cb));
             at += count;
+        }
+        wipe_vec(&mut ca);
+        wipe_vec(&mut cb);
+        if let Some(t) = err {
+            return Err(t);
         }
         std::hint::black_box(differs) == 0
     };
-    old_kind(cx, nt, Local::boolean(eq))
+    Ok(Local::boolean(eq))
 }
 
 #[cfg(test)]
@@ -689,7 +857,7 @@ new Uint8Array(sab2)[31] ^= 1;
 out.push(c.timingSafeEqual(sab1, sab2));
 try { c.timingSafeEqual(Buffer.alloc(4), Buffer.alloc(5)); } catch (e) { out.push(e.code); }
 try { c.timingSafeEqual('abcd', Buffer.alloc(4)); } catch (e) { out.push(e.code); }
-out.push(typeof new c.timingSafeEqual(Buffer.alloc(4), Buffer.alloc(4)));
+try { new c.timingSafeEqual(Buffer.alloc(4), Buffer.alloc(4)); out.push('ok'); } catch (e) { out.push(e.name); }
 const det = new ArrayBuffer(16);
 const detView = new Uint8Array(det);
 structuredClone(det, { transfer: [det] });

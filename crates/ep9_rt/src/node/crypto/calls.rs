@@ -68,6 +68,18 @@ pub(in crate::node) fn add<'s>(
     cx.create_data_property_or_throw(o, name, v)
 }
 
+/// Set(o, name, v, true).
+#[inline(never)]
+pub(in crate::node) fn set<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    name: &str,
+    v: Local<'s>,
+) -> JsResult<()> {
+    let key = cx.key(name);
+    cx.put(o, key, v)
+}
+
 /// DefinePropertyOrThrow(o, key, own).
 pub(in crate::node) fn define<'s>(
     cx: &mut Cx<'s>,

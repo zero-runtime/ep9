@@ -30,6 +30,7 @@ use ep9_vm::{
     PropertyDescriptor,
 };
 
+use crate::node::crypto::native::{self, SharedKey};
 use crate::node::inspect;
 
 /// The `util.types` exports object (`node:util/types`).
@@ -272,7 +273,12 @@ fn check<'s>(cx: &mut Cx<'s>, kind: u8, v: Local<'s>) -> JsResult<bool> {
         k if k == Kind::DataView as u8 => cx.is_data_view(o),
         k if k == Kind::TypedArray as u8 => cx.typed_array_element(o).is_some(),
         k if k == Kind::External as u8 => class == Some(ObjectClass::External),
-        // KeyObject, CryptoKey.
+        k if k == Kind::KeyObject as u8 => {
+            matches!(native::shared_key(cx, v)?, Some(SharedKey::KeyObject(_)))
+        }
+        k if k == Kind::CryptoKey as u8 => {
+            matches!(native::shared_key(cx, v)?, Some(SharedKey::CryptoKey(_)))
+        }
         _ => false,
     })
 }

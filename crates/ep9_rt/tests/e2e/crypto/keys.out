@@ -1,0 +1,182 @@
+secret secret,16,,0123456789abcdef,{"kty":"oct","k":"MDEyMzQ1Njc4OWFiY2RlZg"},[object KeyObject],SecretKeyObject [KeyObject] {},SecretKeyObject,true
+secret equals true,false,true,true,false
+secret empty 0
+secret type ! TypeError ERR_INVALID_ARG_TYPE
+equals type ! TypeError ERR_INVALID_ARG_TYPE
+illegal ! TypeError ERR_INVALID_ARG_TYPE
+illegal type ! TypeError ERR_INVALID_ARG_VALUE
+getter ! TypeError ERR_INVALID_THIS
+rsa private public rsa { modulusLength: 2048, publicExponent: 65537n } PublicKeyObject [KeyObject] {} 
+  private pkcs8 pem 1704 f9c56cd0f9d56dc0 true
+  private pkcs1 pem 1675 4ea11c1599ff317f true
+  private sec1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki pem 451 ab6a20e717868e4d true
+  public pkcs1 pem 426 28c527656b12c47c true
+  private pkcs8 der 1216 baca515bdb03e7e0 true
+  private pkcs1 der 1190 782826151f218dc4 true
+  private sec1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki der 294 3c68f666c03259c1 true
+  public pkcs1 der 270 590d408937545add true
+  jwk true kty,n,e true
+  raw-public ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  raw-private ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  raw-seed ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  locked -----BEGIN ENCRYPTED PRIVATE KEY----- true false
+p256 private public ec { namedCurve: 'prime256v1' } PublicKeyObject [KeyObject] {} 
+  private pkcs8 pem 241 9a59652debb8e958 true
+  private pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 pem 227 0bb6b0dbd832e37c true
+  public spki pem 178 9e776aa24d1aec33 true
+  public pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private pkcs8 der 138 4cb6312f74a894cf true
+  private pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 der 121 6f4c32d1c7f0d29c true
+  public spki der 91 dda9db96b5daf99c true
+  public pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  jwk true kty,x,y,crv true
+  raw-public 63e13a64151aa79c
+  raw-private 0ef40df7a8059ec1
+  raw-seed ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  locked -----BEGIN ENCRYPTED PRIVATE KEY----- true false
+p384 private public ec { namedCurve: 'secp384r1' } PublicKeyObject [KeyObject] {} 
+  private pkcs8 pem 306 95b53ee4cbd9c1a6 true
+  private pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 pem 288 57a1712f894c4047 true
+  public spki pem 215 0bd3811337b28858 true
+  public pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private pkcs8 der 185 d638ab995421308c true
+  private pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 der 167 80d277b5857c2e06 true
+  public spki der 120 7a6b82a08cb581a9 true
+  public pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  jwk true kty,x,y,crv true
+  raw-public 82abaa704b4b180a
+  raw-private 121b4992a27e5e5d
+  raw-seed ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  locked -----BEGIN ENCRYPTED PRIVATE KEY----- true false
+k256 private public ec { namedCurve: 'secp256k1' } PublicKeyObject [KeyObject] {} 
+  private pkcs8 pem 237 69d767a09d2d1925 true
+  private pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 pem 223 d0ea4299f7c1e02a true
+  public spki pem 174 159684229f2c432f true
+  public pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private pkcs8 der 135 87a5b1faef61593e true
+  private pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 der 118 4849bfa6a66e4692 true
+  public spki der 88 b987ca573f42982f true
+  public pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  jwk true kty,x,y,crv true
+  raw-public 9d3f9b3879c17e94
+  raw-private 22fcff271857ccf0
+  raw-seed ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  locked -----BEGIN ENCRYPTED PRIVATE KEY----- true false
+ed25519 private public ed25519 {} PublicKeyObject [KeyObject] {} 
+  private pkcs8 pem 119 b3ee8d47ce87d5f0 true
+  private pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki pem 113 af0b0bfd96082091 true
+  public pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private pkcs8 der 48 6ca8d80131782d95 true
+  private pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki der 44 73af12a06bbc2f3d true
+  public pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  jwk true kty,crv,x true
+  raw-public dec5df664f5a0ebe
+  raw-private cb811fadc809809f
+  raw-seed ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  locked -----BEGIN ENCRYPTED PRIVATE KEY----- true false
+x25519 private public x25519 {} PublicKeyObject [KeyObject] {} 
+  private pkcs8 pem 119 40101f964e798893 true
+  private pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki pem 113 08c2b41331bd0b9b true
+  public pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private pkcs8 der 48 885b81614e347e98 true
+  private pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki der 44 616b0021d4674110 true
+  public pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  jwk true kty,crv,x true
+  raw-public 4acfa4fe7151ec89
+  raw-private 8460e5a448a6f720
+  raw-seed ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  locked -----BEGIN ENCRYPTED PRIVATE KEY----- true false
+rsaPss private public rsa-pss {
+  modulusLength: 2048,
+  publicExponent: 65537n,
+  hashAlgorithm: 'sha256',
+  mgf1HashAlgorithm: 'sha256',
+  saltLength: 16
+} PublicKeyObject [KeyObject] {} 
+  private pkcs8 pem 1777 9b7eaaed2a2e90af true
+  private pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki pem 524 82f99796bd7f79e2 true
+  public pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private pkcs8 der 1271 25d810ede5940057 true
+  private pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki der 346 f30eb6018b0b342c true
+  public pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  jwk ! Error ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE
+  raw-public ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  raw-private ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  raw-seed ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  locked -----BEGIN ENCRYPTED PRIVATE KEY----- true false
+dsa private public dsa { modulusLength: 2048, divisorLength: 256 } PublicKeyObject [KeyObject] {} 
+  private pkcs8 pem 891 2974c4599f3de057 true
+  private pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki pem 1198 d32164af74c0a40c true
+  public pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private pkcs8 der 617 d4e60b79df64abb8 true
+  private pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki der 844 e9af212370888278 true
+  public pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  jwk ! Error ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE
+  raw-public ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  raw-private ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  raw-seed ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  locked -----BEGIN ENCRYPTED PRIVATE KEY----- true false
+dh private public dh {} PublicKeyObject [KeyObject] {} 
+  private pkcs8 pem 493 bb866dd3a1c8752e true
+  private pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki pem 804 0692b30cf5cf877a true
+  public pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private pkcs8 der 322 3ddbbeb20ce0bbd9 true
+  private pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  private sec1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  public spki der 553 2aed904b622c25e3 true
+  public pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  jwk ! Error ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE
+  raw-public ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  raw-private ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  raw-seed ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS
+  locked -----BEGIN ENCRYPTED PRIVATE KEY----- true false
+no key ! TypeError ERR_INVALID_ARG_TYPE
+number ! TypeError ERR_INVALID_ARG_TYPE
+no type ! TypeError ERR_INVALID_ARG_VALUE
+bad type ! TypeError ERR_INVALID_ARG_VALUE
+bad format ! TypeError ERR_INVALID_ARG_VALUE
+public as private ! TypeError ERR_INVALID_ARG_TYPE
+public of secret ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE
+jwk kind ! TypeError ERR_CRYPTO_INVALID_JWK
+jwk part ! TypeError ERR_CRYPTO_INVALID_JWK
+jwk curve ! TypeError ERR_CRYPTO_INVALID_CURVE
+jwk point ! TypeError ERR_CRYPTO_INVALID_JWK
+export no options ! TypeError ERR_INVALID_ARG_TYPE
+export type ! TypeError ERR_INVALID_ARG_VALUE
+export cipher ! Error ERR_CRYPTO_UNKNOWN_CIPHER
+export passphrase ! TypeError ERR_INVALID_ARG_VALUE
+export secret ! TypeError ERR_INVALID_ARG_VALUE
+pfx ec,C=US
+ST=CA
+L=SF
+O=Joyent
+OU=Node.js
+CN=agent2
+emailAddress=..,0
+pfx junk ! Error ERR_CRYPTO_OPERATION_FAILED

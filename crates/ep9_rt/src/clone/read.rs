@@ -13,7 +13,11 @@ use ep9_vm::{
 };
 
 use super::write::{DATA_VIEW_TAG, ELEMENT_SIZES, VIEW_TAGS};
-use super::{BAD_DATA, BAD_VERSION, HOST_DOMEXCEPTION, HOST_PORT, MAX_DEPTH, MIN_VERSION, VERSION};
+use super::{
+    BAD_DATA, BAD_VERSION, HOST_DOMEXCEPTION, HOST_KEY, HOST_PORT, MAX_DEPTH, MIN_VERSION, VERSION,
+    Wire,
+};
+use crate::node::crypto::native::{self, SharedKey};
 
 /// Reads one value from `bytes` (with the header). `sabs`: the blocks that the `u` tag names;
 /// `moved`: a JS array of the transferred ArrayBuffers that the `t` tag names; `ports`: one of the
@@ -21,19 +25,19 @@ use super::{BAD_DATA, BAD_VERSION, HOST_DOMEXCEPTION, HOST_PORT, MAX_DEPTH, MIN_
 pub(crate) fn read<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
-    bytes: &[u8],
-    sabs: &[SharedBlockRef],
+    wire: &Wire,
     moved: Option<Local<'s, JsObject>>,
     ports: Option<Local<'s, JsObject>>,
 ) -> JsResult<Local<'s>> {
     let mut r = Reader {
         k,
-        data: bytes,
+        data: &wire.bytes,
         pos: 0,
         version: 0,
         ids: None,
         next_id: 0,
-        sabs,
+        sabs: &wire.sabs,
+        keys: &wire.keys,
         moved,
         ports,
         depth: 0,
@@ -58,6 +62,7 @@ struct Reader<'s, 'b> {
     ids: Option<Local<'s, JsArray>>,
     next_id: u32,
     sabs: &'b [SharedBlockRef],
+    keys: &'b [SharedKey],
     moved: Option<Local<'s, JsObject>>,
     ports: Option<Local<'s, JsObject>>,
     depth: u32,
@@ -725,6 +730,15 @@ impl<'s, 'b> Reader<'s, 'b> {
             let port = self.listed(cx, self.ports)?;
             self.add(cx, id, port)?;
             return Ok(port);
+        }
+        if kind == HOST_KEY {
+            let index = self.varint(cx)?;
+            let Some(key) = self.keys.get(index as usize) else {
+                return Err(self.bad(cx));
+            };
+            let key = native::open_key(cx, self.k, key)?;
+            self.add(cx, id, key)?;
+            return Ok(key);
         }
         if kind != HOST_DOMEXCEPTION {
             return Err(self.bad(cx));

@@ -796,11 +796,16 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           In Rust, read the same way: crates/ep9_rt/src/node/net_names.rs (the
           names and the constants of node:http, https, http2 and tls);
           crates/ep9_rt/src/node/crypto.rs and the files of
-          crates/ep9_rt/src/node/crypto/ (node:crypto: argon2.rs of
-          lib/internal/crypto/argon2.js, the class Hash of
-          lib/internal/crypto/hash.js, the random functions, the class
-          Crypto, LazyTransform of lib/internal/streams/lazy_transform.js, and
-          the constants).
+          crates/ep9_rt/src/node/crypto/ (node:crypto, from lib/crypto.js, the
+          files of lib/internal/crypto/, src/crypto/*.cc and
+          deps/ncrypto/ncrypto.cc, and LazyTransform of
+          lib/internal/streams/lazy_transform.js; the first line of each file
+          names its source), and the files of crates/ep9_crypto/src/ whose
+          first line says so (the checks, the errors and the texts of
+          src/crypto/*.cc and deps/ncrypto/ncrypto.cc). The keys and the
+          certificates in crates/ep9_rt/tests/e2e/crypto/lib/keys.js and
+          crates/ep9_crypto/tests/data/pki.txt are node's test/fixtures/keys
+          and test/fixtures/x509-escaping.
           crates/ep9_rt/src/node/timers.rs (the timer functions and the classes
           Timeout and Immediate): lib/timers.js and lib/internal/timers.js in
           Rust, read from the sources in the node v24.22.1 binary; no recorded
@@ -1629,6 +1634,21 @@ simdjson's LICENSE:
    See the License for the specific language governing permissions and
    limitations under the License.
 ----------------------------------------------------------------------
+
+OpenSSL (Apache-2.0)
+--------------------
+
+Project:  OpenSSL, the openssl/openssl repository on GitHub
+Ported:   crates/ep9_crypto/src/reject.rs: the implicit rejection of a wrong
+          padding in an RSA decryption with PKCS #1 v1.5
+          (ossl_rsa_padding_check_PKCS1_type_2 and ossl_rsa_prf of
+          crypto/rsa/rsa_pk1.c, derive_kdk of crypto/rsa/rsa_ossl.c), from tag
+          openssl-3.6.3, rewritten in Rust with changes.
+Copyright: "Copyright 1995-2023 The OpenSSL Project Authors. All Rights
+          Reserved."
+
+The licence is the Apache License, Version 2.0; its text is in the entry
+"simdjson (Apache-2.0)" above.
 
 merve and cjs-module-lexer (MIT)
 --------------------------------

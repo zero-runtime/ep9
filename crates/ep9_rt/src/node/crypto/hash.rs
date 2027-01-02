@@ -22,12 +22,13 @@
 //! - Only md5, sha1, sha224, sha256, sha384 and sha512. Another function that node has throws an error that
 //!   says so.
 
+use ep9_crypto::digest::{Alg, MAX_DIGEST, STATE, Sum};
 use ep9_vm::{Args, Cx, HostTable, IntrinsicId, JsObject, JsResult, JsStr, JsString, Local, Throw};
 
+use super::args;
 use super::calls;
 use super::checks::{self, old_kind};
 use super::data::Data;
-use super::digest::{Alg, MAX_DIGEST, STATE, Sum};
 use super::lists::words;
 use super::{BytesAt, Item, each_piece};
 use crate::node::errors::{self, Code};
@@ -48,66 +49,22 @@ const DECODED: usize = 4096;
 // ---- the names ------------------------------------------------------------------------------------
 
 /// OpenSSL's names of the functions that are here, in the order of `getHashes()`.
-const NAMES: &str = "RSA-MD5 RSA-SHA1 RSA-SHA1-2 RSA-SHA224 RSA-SHA256 RSA-SHA384 RSA-SHA512 md5 \
-     md5WithRSAEncryption sha-1 sha-224 sha-256 sha-384 sha-512 sha1 sha1WithRSAEncryption sha2-224 \
-     sha2-256 sha2-384 sha2-512 sha224 sha224WithRSAEncryption sha256 sha256WithRSAEncryption sha384 \
-     sha384WithRSAEncryption sha512 sha512WithRSAEncryption ssl3-md5 ssl3-sha1";
+const NAMES: &str = "RSA-MD5 RSA-RIPEMD160 RSA-SHA1 RSA-SHA1-2 RSA-SHA224 RSA-SHA256 RSA-SHA3-224 RSA-SHA3-256 \
+     RSA-SHA3-384 RSA-SHA3-512 RSA-SHA384 RSA-SHA512 RSA-SHA512/224 RSA-SHA512/256 RSA-SM3 blake2b-512 blake2b512 blake2s-256 \
+     blake2s256 id-rsassa-pkcs1-v1_5-with-sha3-224 id-rsassa-pkcs1-v1_5-with-sha3-256 \
+     id-rsassa-pkcs1-v1_5-with-sha3-384 id-rsassa-pkcs1-v1_5-with-sha3-512 keccak-224 keccak-256 keccak-384 keccak-512 \
+     md4 md5 md5-sha1 md5WithRSAEncryption \
+     ripemd ripemd-160 ripemd160 ripemd160WithRSA rmd160 sha-1 sha-224 sha-256 sha-256/192 sha-384 sha-512 sha-512/224 \
+     sha-512/256 sha1 sha1WithRSAEncryption sha2-224 sha2-256 sha2-256/192 sha2-384 sha2-512 sha2-512/224 sha2-512/256 sha224 \
+     sha224WithRSAEncryption sha256 sha256-192 sha256WithRSAEncryption sha3-224 sha3-256 sha3-384 sha3-512 sha384 \
+     sha384WithRSAEncryption sha512 sha512-224 sha512-224WithRSAEncryption sha512-256 sha512-256WithRSAEncryption \
+     sha512WithRSAEncryption shake128 shake256 sm3 sm3WithRSAEncryption \
+     ssl3-md5 ssl3-sha1";
 
-/// The function with one of the 6 short names.
-fn alg_of_short(name: &[u8]) -> Option<Alg> {
-    Some(match name {
-        b"md5" => Alg::Md5,
-        b"sha1" => Alg::Sha1,
-        b"sha256" => Alg::Sha256,
-        b"sha224" => Alg::Sha224,
-        b"sha512" => Alg::Sha512,
-        b"sha384" => Alg::Sha384,
-        _ => return None,
-    })
-}
-
-/// The function with the name `name`, in small letters: a short one, or a short one with something at an end.
-#[inline(never)]
-fn alg_of_name(name: &[u8]) -> Option<Alg> {
-    if let Some(alg) = alg_of_short(name) {
-        return Some(alg);
-    }
-    let short: &[u8] = match name {
-        b"sha-1" | b"rsa-sha1-2" | b"ssl3-sha1" => b"sha1",
-        b"sha-224" | b"sha2-224" => b"sha224",
-        b"sha-256" | b"sha2-256" => b"sha256",
-        b"sha-384" | b"sha2-384" => b"sha384",
-        b"sha-512" | b"sha2-512" => b"sha512",
-        b"ssl3-md5" => b"md5",
-        _ => name
-            .strip_prefix(b"rsa-")
-            .or_else(|| name.strip_suffix(b"withrsaencryption"))?,
-    };
-    alg_of_short(short)
-}
-
-/// Whether a name in small letters that is not here can be one of node's.
-fn is_other(name: &[u8]) -> bool {
-    let name = name.strip_prefix(b"rsa-").unwrap_or(name);
-    [
-        "sha",
-        "blake2",
-        "keccak",
-        "shake",
-        "ripemd",
-        "rmd160",
-        "sm3",
-        "md5-sha1",
-        "id-rsassa",
-    ]
-    .into_iter()
-    .any(|start| name.starts_with(start.as_bytes()))
-}
-
-/// The function that `name` means; `None` if there is none. An error for one of node's that is not here.
-fn lookup<'s>(cx: &mut Cx<'s>, name: Local<'s, JsString>) -> JsResult<Option<Alg>> {
-    // (no name here is longer than 23, and no start of another one than 13)
-    let mut lower = [0u8; 32];
+/// The function that `name` means, in large or small letters; `None` if there is none.
+pub(super) fn lookup<'s>(cx: &mut Cx<'s>, name: Local<'s, JsString>) -> JsResult<Option<Alg>> {
+    // (no name here is longer than 34)
+    let mut lower = [0u8; 40];
     let flat = cx.flatten(name)?;
     let text;
     let units = match cx.json_units(flat) {
@@ -118,21 +75,16 @@ fn lookup<'s>(cx: &mut Cx<'s>, name: Local<'s, JsString>) -> JsResult<Option<Alg
         }
     };
     let len = units.len();
-    let start = units.first_chunk::<32>().map_or(units, |start| start);
+    let start = units.first_chunk::<40>().map_or(units, |start| start);
     if let Some(to) = lower.get_mut(..start.len()) {
         to.copy_from_slice(start);
     }
     lower.make_ascii_lowercase();
-    let found = lower.get(..len).and_then(alg_of_name);
-    if found.is_none() && is_other(&lower) {
-        let name = cx.to_rust_string(name)?;
-        return Err(checks::not_built(cx, &format!("the hash function {name}")));
-    }
-    Ok(found)
+    Ok(lower.get(..len).and_then(Alg::of_name))
 }
 
 /// `getHashes()`.
-pub(super) fn get_hashes<'s>(
+fn get_hashes<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     _args: Args<'s>,
@@ -174,7 +126,7 @@ fn new_handle<'s>(
 }
 
 /// V8's error for a function of C++ whose receiver or argument has another class.
-fn illegal(cx: &mut Cx<'_>) -> Throw {
+pub(super) fn illegal(cx: &mut Cx<'_>) -> Throw {
     calls::type_error(cx, "Illegal invocation")
 }
 
@@ -188,7 +140,7 @@ enum Field {
     Waiting,
     /// undefined, or an ArrayBuffer with [`Sum::save`].
     Sum,
-    /// The hash function and the phase, in one number ([`kind`]).
+    /// The hash function, the phase and the length of the digest, in one number ([`Kind`]).
     Kind,
 }
 
@@ -201,14 +153,52 @@ const SPENT: i32 = 2;
 /// The names of the fields.
 pub(super) const FIELDS: [&str; 4] = ["#pieces", "#waiting", "#sum", "#kind"];
 
-/// [`Field::Kind`] for the hash function `alg` in the phase `phase`: the test of a handle reads both at once.
-fn kind<'s>(alg: Alg, phase: i32) -> Local<'s> {
-    Local::int32((alg as i32) << 2 | phase)
+/// What [`Field::Kind`] says: the test of a handle reads all of it at once.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Kind {
+    alg: Alg,
+    /// [`OPEN`], [`READ`] or [`SPENT`].
+    phase: i32,
+    /// The bytes of the digest, for a function with a length to choose; else 0.
+    len: u32,
 }
 
-/// The hash function and the phase of a [`kind`].
-fn alg_and_phase(both: i32) -> Option<(Alg, i32)> {
-    Some((Alg::of_id(both >> 2)?, both & 3))
+/// The numbers of a length start at this bit: the phase has 2 bits below it, and the function 5.
+const LENGTH: u32 = 7;
+
+impl Kind {
+    fn new(alg: Alg, len: Option<u32>) -> Kind {
+        let len = match alg.is_xof() {
+            true => len.unwrap_or(alg.size() as u32),
+            false => 0,
+        };
+        Kind {
+            alg,
+            phase: OPEN,
+            len,
+        }
+    }
+
+    fn value<'s>(self) -> Local<'s> {
+        let low = (self.alg as i32) << 2 | self.phase;
+        match self.len < 1 << (31 - LENGTH) {
+            true => Local::int32((self.len << LENGTH) as i32 | low),
+            false => Local::number(f64::from(self.len) * f64::from(1 << LENGTH) + f64::from(low)),
+        }
+    }
+
+    fn of(v: Local<'_>) -> Option<Kind> {
+        let all = match v.as_int32() {
+            Some(n) => i64::from(n),
+            None => v.as_number()? as i64,
+        };
+        let low = (all & ((1 << LENGTH) - 1)) as i32;
+        Some(Kind {
+            alg: Alg::of_id(low >> 2)?,
+            phase: low & 3,
+            len: u32::try_from(all >> LENGTH).ok()?,
+        })
+    }
 }
 
 /// The bits of the units in [`Field::Waiting`]. The count of the pieces is above them.
@@ -228,14 +218,14 @@ fn count_and_units(both: i32) -> (u32, usize) {
 }
 
 /// The values of a new handle.
-fn fresh<'s>(alg: Alg) -> [Local<'s>; FIELDS.len()] {
+fn fresh<'s>(kind: Kind) -> [Local<'s>; FIELDS.len()] {
     let (none, zero) = (Local::undefined(), Local::int32(0));
-    [none, zero, none, kind(alg, OPEN)]
+    [none, zero, none, kind.value()]
 }
 
 /// The model object of the handles.
 pub(super) fn model_values<'s>() -> [Local<'s>; FIELDS.len()] {
-    fresh(Alg::Md5)
+    fresh(Kind::new(Alg::Md5, None))
 }
 
 /// An object with the fields of a handle.
@@ -246,9 +236,7 @@ struct HashHandle<'s> {
     like: Local<'s, JsObject>,
     /// `o` has the form of `like`. (No code of a program runs while a HashHandle is in use, so it stays.)
     is_plain: bool,
-    alg: Alg,
-    /// [`OPEN`], [`READ`] or [`SPENT`].
-    phase: i32,
+    kind: Kind,
 }
 
 impl<'s> HashHandle<'s> {
@@ -266,7 +254,7 @@ impl<'s> HashHandle<'s> {
                 }
             }
         };
-        let Some((alg, phase)) = both.as_int32().and_then(alg_and_phase) else {
+        let Some(kind) = Kind::of(both) else {
             return Err(broken(cx));
         };
         Ok(Some(HashHandle {
@@ -274,8 +262,7 @@ impl<'s> HashHandle<'s> {
             data,
             like,
             is_plain: plain.is_some(),
-            alg,
-            phase,
+            kind,
         }))
     }
 
@@ -321,7 +308,7 @@ impl<'s> HashHandle<'s> {
     }
 
     fn is_open(self) -> bool {
-        self.phase == OPEN
+        self.kind.phase == OPEN
     }
 
     /// The buffer of the state, if there is one.
@@ -331,7 +318,7 @@ impl<'s> HashHandle<'s> {
 
     /// The sum of the state `state` alone.
     fn load(self, cx: &mut Cx<'s>, state: Option<Local<'s, JsObject>>) -> JsResult<Sum> {
-        let alg = self.alg;
+        let alg = self.kind.alg;
         let Some(state) = state else {
             return Ok(Sum::new(alg));
         };
@@ -417,11 +404,10 @@ impl<'s> HashHandle<'s> {
     /// The values of a copy.
     fn copied(self, cx: &mut Cx<'s>) -> JsResult<[Local<'s>; FIELDS.len()]> {
         if !self.is_open() {
-            let mut values = fresh(self.alg);
-            if let Some(to) = values.get_mut(Field::Kind as usize) {
-                *to = kind(self.alg, SPENT);
-            }
-            return Ok(values);
+            return Ok(fresh(Kind {
+                phase: SPENT,
+                ..self.kind
+            }));
         }
         // A list of pieces is not copied: both go on from the state after it. Nor is a long piece: a program
         // that makes many copies of one start would hash it again for each.
@@ -429,7 +415,7 @@ impl<'s> HashHandle<'s> {
         if count > 1 || units > LONG {
             self.fold(cx, None, &[])?;
         }
-        let mut values = fresh(self.alg);
+        let mut values = fresh(self.kind);
         for field in [Field::Pieces, Field::Waiting] {
             if let Some(to) = values.get_mut(field as usize) {
                 *to = self.get(cx, field)?;
@@ -449,12 +435,12 @@ impl<'s> HashHandle<'s> {
 
 /// An object of this file has not the form that this file gave it.
 #[cold]
-fn broken(cx: &mut Cx<'_>) -> Throw {
+pub(super) fn broken(cx: &mut Cx<'_>) -> Throw {
     calls::type_error(cx, "ep9_rt: this is not the state of a hash")
 }
 
 /// Adds the bytes of `piece` to `sum`: a string as UTF-8, or a view. Another value has none.
-fn add_piece<'s>(cx: &mut Cx<'s>, piece: Local<'s>, sum: &mut Sum) -> JsResult<()> {
+pub(super) fn add_piece<'s>(cx: &mut Cx<'s>, piece: Local<'s>, sum: &mut Sum) -> JsResult<()> {
     if let Some(text) = piece.as_string() {
         let flat = cx.flatten(text)?;
         if let JsStr::Latin1(b) = cx.json_units(flat)
@@ -473,7 +459,7 @@ fn add_piece<'s>(cx: &mut Cx<'s>, piece: Local<'s>, sum: &mut Sum) -> JsResult<(
 }
 
 /// An error of OpenSSL as node gives it: the number, the reason, and the end of the code.
-fn openssl(cx: &mut Cx<'_>, number: &str, reason: &str, code: &str) -> Throw {
+pub(super) fn openssl(cx: &mut Cx<'_>, number: &str, reason: &str, code: &str) -> Throw {
     const LIBRARY: &str = "digital envelope routines";
     let text = format!("error:{number}:{LIBRARY}::{reason}");
     let t = calls::error(cx, &text);
@@ -506,6 +492,10 @@ fn new_hash<'s>(
     nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let data = Data::of(cx, &args)?;
+    // (`createHash` gives the record as its sign: no program has it)
+    if !args.get(2).is_same_bits(&data.value()) {
+        args::warn_once(cx, "DEP0179", "crypto.Hash constructor is deprecated.")?;
+    }
     let target = match nt.as_object() {
         Some(target) => target,
         None => data.object(cx, Item::Hash)?,
@@ -538,27 +528,38 @@ fn start<'s>(
     if !is_copy && !options.is_undefined_or_null() {
         is_custom = custom(cx, k, options)?;
     }
-    let (alg, values) = match algorithm.as_string() {
+    let values = match algorithm.as_string() {
         Some(name) => match lookup(cx, name)? {
-            Some(alg) if !is_custom => (alg, fresh(alg)),
+            Some(alg) if !is_custom => {
+                check_length(cx, alg, length)?;
+                fresh(Kind::new(alg, length))
+            }
             _ => return Err(calls::error(cx, "Digest method not supported")),
         },
         None => {
             let Some(from) = HashHandle::of(cx, data, algorithm)? else {
                 return Err(illegal(cx));
             };
-            check_length(cx, from.alg, length)?;
-            (from.alg, from.copied(cx)?)
+            check_length(cx, from.kind.alg, length)?;
+            let mut values = from.copied(cx)?;
+            // (a copy has the length of its own options, or the usual one: not that of the first)
+            if from.kind.alg.is_xof()
+                && let Some(to) = values.get_mut(Field::Kind as usize)
+                && let Some(kind) = Kind::of(*to)
+            {
+                let len = Kind::new(kind.alg, length).len;
+                *to = Kind { len, ..kind }.value();
+            }
+            values
         }
     };
-    check_length(cx, alg, length)?;
     HashHandle::make(cx, data, values)
 }
 
-/// No function here has a length to choose.
+/// Only SHAKE has a length to choose.
 fn check_length(cx: &mut Cx<'_>, alg: Alg, length: Option<u32>) -> JsResult<()> {
     match length {
-        Some(n) if n as usize != alg.size() => Err(openssl(
+        Some(n) if n as usize != alg.size() && !alg.is_xof() => Err(openssl(
             cx,
             "030000B2",
             "not XOF or invalid length",
@@ -649,7 +650,7 @@ fn made<'s>(
 }
 
 /// `createHash(algorithm, options)`.
-pub(super) fn create_hash<'s>(
+fn create_hash<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
@@ -663,11 +664,11 @@ pub(super) fn create_hash<'s>(
         && let Ok(Some(alg)) = known(cx, name)
     {
         let proto = cx.get_prototype_from_constructor(class, IntrinsicId::ObjectPrototype)?;
-        let handle = HashHandle::make(cx, data, fresh(alg))?;
+        let handle = HashHandle::make(cx, data, fresh(Kind::new(alg, None)))?;
         return made(cx, data, proto, handle, options);
     }
     // (an error has the line of `new Hash` too)
-    calls::construct(cx, class.into(), &[algorithm, options])
+    calls::construct(cx, class.into(), &[algorithm, options, data.value()])
 }
 
 /// The function with the short name `name`; `Ok(None)` says nothing.
@@ -677,7 +678,7 @@ fn known<'s>(cx: &mut Cx<'s>, name: Local<'s, JsString>) -> JsResult<Option<Alg>
     }
     let flat = cx.flatten(name)?;
     Ok(match cx.json_units(flat) {
-        JsStr::Latin1(name) => alg_of_name(name),
+        JsStr::Latin1(name) => Alg::of_short(name).filter(|alg| !alg.is_xof()),
         JsStr::Utf16(_) => None,
     })
 }
@@ -695,7 +696,7 @@ fn models<'s>(cx: &mut Cx<'s>, data: Data<'s>) -> JsResult<[Local<'s, JsObject>;
 }
 
 /// `this[kState]`; an error if its `[kFinalized]` is true.
-fn open_state<'s>(
+pub(super) fn open_state<'s>(
     cx: &mut Cx<'s>,
     data: Data<'s>,
     [like, like_state]: [Local<'s, JsObject>; 2],
@@ -772,7 +773,7 @@ fn copy<'s>(
     open_state(cx, data, likes, this)?;
     let handle = handle_of(cx, data, likes[0], this)?;
     let class = data.object(cx, Item::Hash)?;
-    calls::construct(cx, class.into(), &[handle, args.get(0)])
+    calls::construct(cx, class.into(), &[handle, args.get(0), data.value()])
 }
 
 /// `hash.update(data, encoding)`.
@@ -800,13 +801,13 @@ fn update<'s>(
     Ok(this)
 }
 
-fn no_chunk<'s>(cx: &mut Cx<'s>, chunk: Local<'s>) -> Throw {
+pub(super) fn no_chunk<'s>(cx: &mut Cx<'s>, chunk: Local<'s>) -> Throw {
     let want = ["string", "Buffer", "TypedArray", "DataView"];
     checks::invalid_arg_type(cx, "data", &want, chunk)
 }
 
 /// `validateEncoding`: a text of an odd length is no hex. `encoding` is any value but undefined.
-fn check_encoding<'s>(
+pub(super) fn check_encoding<'s>(
     cx: &mut Cx<'s>,
     text: Local<'s, JsString>,
     encoding: Local<'s>,
@@ -909,14 +910,14 @@ fn take<'s>(
 
 /// The form of a digest.
 #[derive(Clone, Copy)]
-enum Out {
+pub(super) enum Out {
     Buffer,
     Text(Enc),
 }
 
 impl Out {
     /// The form with the name `name`: another name than one of an encoding is a Buffer.
-    fn of<'s>(cx: &mut Cx<'s>, name: Local<'s>) -> JsResult<Out> {
+    pub(super) fn of<'s>(cx: &mut Cx<'s>, name: Local<'s>) -> JsResult<Out> {
         Ok(match buffer::name_enc(cx, name)? {
             Some(enc) => Out::Text(enc),
             None => Out::Buffer,
@@ -924,19 +925,39 @@ impl Out {
     }
 }
 
-/// The digest of `sum`.
-fn give<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, sum: Sum, out: Out) -> JsResult<Local<'s>> {
+/// The digest of `sum`, with the length `len` if its function has a length to choose.
+fn give_sum<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    sum: Sum,
+    len: u32,
+    out: Out,
+) -> JsResult<Local<'s>> {
+    if sum.alg().is_xof() {
+        let mut bytes: Vec<u8> = vec![0u8; len as usize];
+        sum.finish_into(&mut bytes);
+        return give(cx, k, &bytes, out);
+    }
     let (bytes, size) = sum.finish();
-    let bytes = bytes.get(..size).unwrap_or_default();
+    give(cx, k, bytes.get(..size).unwrap_or_default(), out)
+}
+
+/// The bytes in the form `out`.
+pub(super) fn give<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    bytes: &[u8],
+    out: Out,
+) -> JsResult<Local<'s>> {
     match out {
         Out::Buffer => buffer::new_buffer(cx, k, bytes),
-        Out::Text(Enc::Hex) => {
+        Out::Text(Enc::Hex) if bytes.len() <= MAX_DIGEST => {
             let digit = |d: u8| if d < 10 { b'0' + d } else { b'a' + d - 10 };
             let mut text = [0u8; 2 * MAX_DIGEST];
             for (to, b) in text.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
                 *to = [digit(b >> 4), digit(b & 15)];
             }
-            let text = text.get(..2 * size).unwrap_or_default();
+            let text = text.get(..2 * bytes.len()).unwrap_or_default();
             Ok(cx.new_string_latin1(text)?.into())
         }
         Out::Text(enc) => buffer::bytes_text(cx, bytes.to_vec(), enc),
@@ -963,14 +984,23 @@ fn finish<'s>(
 /// `digest(encoding)` of the handle. A second one gives the same: the pieces and the state stay.
 fn read<'s>(cx: &mut Cx<'s>, handle: HashHandle<'s>, encoding: Local<'s>) -> JsResult<Local<'s>> {
     let out = Out::of(cx, encoding)?;
-    if handle.phase == SPENT {
+    if handle.kind.phase == SPENT {
         return Err(openssl(cx, "030000BC", "final error", "FINAL_ERROR"));
     }
     let parts = handle.parts(cx)?;
     let sum = handle.sum(cx, parts)?;
-    handle.set(cx, Field::Kind, kind(handle.alg, READ))?;
+    let phase = READ;
+    handle.set(
+        cx,
+        Field::Kind,
+        Kind {
+            phase,
+            ..handle.kind
+        }
+        .value(),
+    )?;
     let k = handle.data.object(cx, Item::Keep)?;
-    give(cx, k, sum, out)
+    give_sum(cx, k, sum, handle.kind.len, out)
 }
 
 /// `hash.digest(outputEncoding)`.
@@ -1128,6 +1158,7 @@ pub(super) fn one_shot<'s>(
     }
     if let Some(n) = length
         && n as usize != alg.size()
+        && !alg.is_xof()
     {
         let name = cx.to_rust_string(name)?;
         let text = format!("Output length {n} is invalid for {name}, which does not support XOF");
@@ -1135,9 +1166,12 @@ pub(super) fn one_shot<'s>(
     }
     let mut sum = Sum::new(alg);
     add_piece(cx, input, &mut sum)?;
-    let v = give(cx, k, sum, out)?;
+    let v = give_sum(cx, k, sum, Kind::new(alg, length).len, out)?;
     old_kind(cx, nt, v)
 }
+
+pub(super) const FUNCTIONS: [(&str, u32, ep9_vm::HostFn); 2] =
+    [("createHash", 2, create_hash), ("getHashes", 0, get_hashes)];
 
 #[cfg(test)]
 mod tests {
@@ -1146,44 +1180,26 @@ mod tests {
     /// `getHashes()` has each name once, in the order of `Array.prototype.sort`, and each is a function.
     #[test]
     fn the_names_are_sorted_and_known() {
-        let names = || NAMES.split(' ');
-        assert_eq!(names().count(), 30);
+        let names = || NAMES.split(' ').filter(|name| !name.is_empty());
+        assert_eq!(names().count(), 76);
         assert!(names().is_sorted_by(|a, b| a < b));
         for name in names() {
-            assert!(name.len() <= 32 && name.is_ascii());
+            assert!(name.len() <= 40 && name.is_ascii());
             let lower = name.to_ascii_lowercase();
-            assert!(alg_of_name(lower.as_bytes()).is_some(), "{name}");
-        }
-    }
-
-    /// Node's other functions have an error of their own; a name that is no function has not.
-    #[test]
-    fn names_of_other_functions() {
-        for name in [
-            "sha3-256",
-            "rsa-sha3-256",
-            "shake128",
-            "blake2b512",
-            "md5-sha1",
-            "sm3",
-        ] {
-            assert!(alg_of_name(name.as_bytes()).is_none() && is_other(name.as_bytes()));
+            assert!(Alg::of_name(lower.as_bytes()).is_some(), "{name}");
         }
         for name in [
             "",
-            "md4",
             "md",
             "rsa-",
+            "rsa-md4",
+            "rsa-blake2b512",
+            "rsa-keccak-256",
             "constructor",
-            "whirlpool",
-            "ssl3-sha256",
-            "ssl3-",
             "withrsaencryption",
-            "md5-",
             "rsa-md5withrsaencryption",
-            "\u{e9}",
         ] {
-            assert!(alg_of_name(name.as_bytes()).is_none() && !is_other(name.as_bytes()));
+            assert!(Alg::of_name(name.as_bytes()).is_none(), "{name}");
         }
     }
 
@@ -1199,19 +1215,14 @@ mod tests {
     }
 
     #[test]
-    fn a_new_handle_has_each_field() {
+    fn a_kind_is_one_number() {
         assert_eq!(FIELDS.len(), Field::Kind as usize + 1);
-        for alg in [
-            Alg::Md5,
-            Alg::Sha1,
-            Alg::Sha256,
-            Alg::Sha224,
-            Alg::Sha512,
-            Alg::Sha384,
-        ] {
+        for alg in (0..).map_while(Alg::of_id) {
             for phase in [OPEN, READ, SPENT] {
-                let both = kind(alg, phase).as_int32().and_then(alg_and_phase);
-                assert!(both == Some((alg, phase)));
+                for len in [0, 16, (1 << 24) - 1, 1 << 24, u32::MAX] {
+                    let kind = Kind { alg, phase, len };
+                    assert_eq!(Kind::of(kind.value()), Some(kind));
+                }
             }
         }
     }

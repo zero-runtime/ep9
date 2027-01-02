@@ -1,0 +1,51 @@
+sync rsa public private rsa { modulusLength: 1024, publicExponent: 65537n } true
+  encoded -----BEGIN PUBLIC KEY----- -----BEGIN ENCRYPTED PRIVATE KEY----- true
+sync rsa public private rsa { modulusLength: 1031, publicExponent: 3n } true
+  encoded -----BEGIN PUBLIC KEY----- -----BEGIN ENCRYPTED PRIVATE KEY----- true
+sync rsa-pss public private rsa-pss {
+  modulusLength: 1024,
+  publicExponent: 65537n,
+  hashAlgorithm: 'sha256',
+  mgf1HashAlgorithm: 'sha1',
+  saltLength: 16
+} true
+  encoded -----BEGIN PUBLIC KEY----- -----BEGIN ENCRYPTED PRIVATE KEY----- true
+sync ec public private ec { namedCurve: 'prime256v1' } true
+  encoded -----BEGIN PUBLIC KEY----- -----BEGIN ENCRYPTED PRIVATE KEY----- true
+sync ec public private ec { namedCurve: 'secp256k1' } true
+  encoded -----BEGIN PUBLIC KEY----- -----BEGIN ENCRYPTED PRIVATE KEY----- true
+sync ed25519 public private ed25519 {} true
+  encoded -----BEGIN PUBLIC KEY----- -----BEGIN ENCRYPTED PRIVATE KEY----- true
+sync x25519 public private x25519 {} true
+  encoded -----BEGIN PUBLIC KEY----- -----BEGIN ENCRYPTED PRIVATE KEY----- true
+sync dh public private dh {} true
+  encoded -----BEGIN PUBLIC KEY----- -----BEGIN ENCRYPTED PRIVATE KEY----- true
+sync dsa public private dsa { modulusLength: 1024, divisorLength: 160 } true
+  encoded -----BEGIN PUBLIC KEY----- -----BEGIN ENCRYPTED PRIVATE KEY----- true
+aes 16,24,32
+hmac 15
+aes length ! TypeError ERR_INVALID_ARG_VALUE
+hmac length ! RangeError ERR_OUT_OF_RANGE
+kind ! TypeError ERR_INVALID_ARG_VALUE
+key kind ! TypeError ERR_INVALID_ARG_VALUE
+no options ! TypeError ERR_INVALID_ARG_TYPE
+no length ! TypeError ERR_INVALID_ARG_TYPE
+no curve ! TypeError ERR_INVALID_ARG_TYPE
+curve ! TypeError ERR_CRYPTO_INVALID_CURVE
+encoding ! TypeError ERR_INVALID_ARG_VALUE
+group ! Error ERR_CRYPTO_UNKNOWN_DH_GROUP
+both ! TypeError ERR_INCOMPATIBLE_OPTION_PAIR
+no callback ! TypeError ERR_INVALID_ARG_TYPE
+callback rsa null public private
+callback rsa null public private
+callback rsa-pss null public private
+callback ec null public private
+callback ec null public private
+callback ed25519 null public private
+callback x25519 null public private
+callback dh null public private
+callback dsa null public private
+promise public private secret
+worker true
+back true true true
+exit 0

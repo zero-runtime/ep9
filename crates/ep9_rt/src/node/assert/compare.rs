@@ -38,6 +38,7 @@ use ep9_vm::{
     ToPrimitiveHint, WellKnownSymbol,
 };
 
+use crate::node::crypto::native;
 use crate::node::throw_code;
 
 /// Comparison mode (matches Node's `kLoose`, `kPartial`, `kStrict`, `kStrictWithoutPrototypes`).
@@ -1358,6 +1359,12 @@ fn object_comparison_start<'s>(
             let h1 = cx.get(val1, href_key)?;
             let h2 = cx.get(val2, href_key)?;
             if !cx.is_strictly_equal(h1, h2) {
+                return Ok(false);
+            }
+        } else if cx.may_have_private(val1)
+            && let Some(is_same) = native::same_keys(cx, val1.into(), val2.into())?
+        {
+            if !is_same {
                 return Ok(false);
             }
         } else if is_boxed_primitive(cx, val2)?

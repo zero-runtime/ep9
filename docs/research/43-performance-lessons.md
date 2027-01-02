@@ -209,6 +209,8 @@ The 12 rules with the largest effect:
 | N21 | **Compression: `zlib-rs` and `structured-zstd` in Rust are fast enough;** only brotli packing stays behind | 42 zlib rows: T0 2.81 / 3.29 of node, T1 2.49 / 2.83 of Sparkplug. Packing with brotli 0.85 to 1.00 | In work (node zlib), `ep9_zlib` (lane) | +2.8 MB of code. An open Deflate stream takes 323 KB, node 215 |
 | N22 | **Plan 107 to 121 bytes of machine code** for each line of library JS that goes to Rust | From start to end of the port the program grew from 35.7 to 38.9 MB (arm64). One outlined copy of cold calls gave 93 / 105 KB (arm64 / x64) back | #337, #352, #383 | The total also holds Node-API, codecs and argon2 |
 | N23 | **T1 does not repair a slow host function.** Repair the Rust body | T1 / T0 over 2,547 rows: median 1.00. Forced T1 takes the low x64 rows from 0.65 to 0.67 | #393 | 84 rows wait for the loop entry (J11), 2% of the gap |
+| N24 | **The first random byte of aws-lc costs 15 to 20 ms in each process:** it measures the jitter of the clock for its seed. `AWS_LC_SYS_NO_JITTER_ENTROPY` in `.cargo/config.toml` turns that off at the build, and seeds come from the operating system, as in OpenSSL | First use of a private key: 17 ms to none (M5) | `.cargo/config.toml`, `ep9_crypto` | A build that does not read that file gets the old cost back |
+| N25 | **SHA-512 on x86-64: the order of the additions in a round counts,** and a compiler does not keep it, so each round is one `asm!` | 1 MB on Zen 5: aws-lc 1,110 us (no body for AVX2), ours 902 to 958, node 815 | `ep9_platform/src/digest.rs` | On aarch64 aws-lc is the fastest: 796 us, node 810 |
 
 ## 6. How to measure
 

@@ -81,6 +81,7 @@ codes! {
     ConstructCallRequired TypeError "ERR_CONSTRUCT_CALL_REQUIRED" "Class constructor %s cannot be invoked without `new`";
     CryptoHashFinalized Error "ERR_CRYPTO_HASH_FINALIZED" "Digest already called";
     CryptoHashUpdateFailed Error "ERR_CRYPTO_HASH_UPDATE_FAILED" "Hash update failed";
+    CryptoSignKeyRequired Error "ERR_CRYPTO_SIGN_KEY_REQUIRED" "No key provided to sign";
     DirClosed Error "ERR_DIR_CLOSED" "Directory handle was closed";
     DirConcurrentOperation Error "ERR_DIR_CONCURRENT_OPERATION" "Cannot do synchronous work on directory handle with concurrent asynchronous operations";
     DnsSetServersFailed Error "ERR_DNS_SET_SERVERS_FAILED" "c-ares failed to set servers: \"%s\" [%s]";
@@ -284,12 +285,42 @@ mod tests {
     /// the code of the runtime sets them as a property.
     const PLAIN: &[&str] = &[
         "ERR_CONSTRUCT_CALL_INVALID",
+        "ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED",
+        "ERR_CRYPTO_ECDH_INVALID_FORMAT",
+        "ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY",
+        "ERR_CRYPTO_FIPS_UNAVAILABLE",
+        "ERR_CRYPTO_INCOMPATIBLE_KEY",
+        "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS",
+        "ERR_CRYPTO_INVALID_AUTH_TAG",
+        "ERR_CRYPTO_INVALID_COUNTER",
+        "ERR_CRYPTO_INVALID_CURVE",
+        "ERR_CRYPTO_INVALID_DIGEST",
+        "ERR_CRYPTO_INVALID_IV",
+        "ERR_CRYPTO_INVALID_JWK",
+        "ERR_CRYPTO_INVALID_KEYLEN",
+        "ERR_CRYPTO_INVALID_KEYPAIR",
+        "ERR_CRYPTO_INVALID_KEYTYPE",
+        "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE",
+        "ERR_CRYPTO_INVALID_MESSAGELEN",
+        "ERR_CRYPTO_INVALID_SCRYPT_PARAMS",
+        "ERR_CRYPTO_INVALID_STATE",
+        "ERR_CRYPTO_INVALID_TAG_LENGTH",
+        "ERR_CRYPTO_JWK_UNSUPPORTED_CURVE",
+        "ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE",
+        "ERR_CRYPTO_MAC_NOT_SUPPORTED",
+        "ERR_CRYPTO_OPERATION_FAILED",
         "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH",
+        "ERR_CRYPTO_UNKNOWN_CIPHER",
+        "ERR_CRYPTO_UNKNOWN_DH_GROUP",
+        "ERR_CRYPTO_UNSUPPORTED_OPERATION",
         "ERR_DLOPEN_DISABLED",
         "ERR_DLOPEN_FAILED",
         "ERR_INVALID_ADDRESS",
         "ERR_INVALID_OBJECT_DEFINE_PROPERTY",
         "ERR_INVALID_URL_PATTERN",
+        "ERR_MISSING_OPTION",
+        "ERR_MISSING_PASSPHRASE",
+        "ERR_OSSL_EVP_INVALID_DIGEST",
         "ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH",
         "ERR_STRING_TOO_LONG",
         "ERR_UNHANDLED_REJECTION",

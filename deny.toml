@@ -48,6 +48,11 @@ crate = "foldhash"
 allow = ["Zlib"]
 crate = "zlib-rs"
 
+# The cryptography of node:crypto (crates/ep9_crypto): aws-lc, a fork of BoringSSL.
+[[licenses.exceptions]]
+allow = ["ISC", "BSD-3-Clause"]
+crate = "aws-lc-sys"
+
 [[licenses.exceptions]]
 allow = ["BSD-3-Clause"]
 crate = "brotli"

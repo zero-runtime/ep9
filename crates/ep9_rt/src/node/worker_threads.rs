@@ -791,7 +791,7 @@ fn open<'s>(cx: &mut Cx<'s>, io: Data<'s>, m: &Message) -> JsResult<(Local<'s>, 
     let cargo = m.take_cargo();
     let ports = open_ports(cx, k, cargo.ends)?;
     let r = match clone::open_stores(cx, cargo.stores) {
-        Ok(moved) => clone::read(cx, k, &m.wire.bytes, &m.wire.sabs, moved, ports),
+        Ok(moved) => clone::read(cx, k, &m.wire, moved, ports),
         Err(t) => Err(t),
     };
     match (r, ports) {

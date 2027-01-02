@@ -1,0 +1,97 @@
+right padding 07070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707
+other kind 224176bc9f0b124670fca9f9ca225fb708547bba8afc440bf33f02d86aae46ee077800a0a2caf57da32eebca3d7e096b445bbbbbcba63f97acdd58
+first byte 950f1153d65f8b0f97734dc874a3934f2f5e2736ecd39f
+7 bytes of padding 798dd3fa796262867051e594805015dd6866913b449010757ae34011685aa920
+8 bytes of padding 0707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070007070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707
+no end of the padding 2570aae196c4c320bfbc34bf6e12bc90a19e52e034a9
+the end at the end ""
+input of zeros 3327799dd75989cb83d7c4135b0b18e5043cf52ed43115
+short input 623fe62d7491acccaf1c409eac0c45217c42144d846311e3079d4e12b600e71eab2e26249d48c32743f113da
+long input refused
+input above the modulus refused
+empty input refused
+pss key, padding 1 refused
+pss key, padding 1, open refused
+pss key, padding 1, raw signature refused
+pss key, padding 3 refused
+pss key, padding 3, open refused
+pss key, padding 3, raw signature refused
+pss key, padding 4 refused
+pss key, padding 4, open refused
+pss key, padding 4, raw signature refused
+pss key, digest of its hash true
+pss key, digest of another refused
+pss salt of sha1 -2,-1,20
+pss salt of sha256 -2,-1,32
+pss salt of sha512 -2,62
+rsa, hash null true
+rsa, hash undefined true
+rsa-pss, hash null true
+rsa-pss, hash undefined true
+ec, hash null true
+ec, hash undefined true
+ec md5 true
+ed25519 md5 refused
+ed25519 verify md5 refused
+ec ripemd160 true
+ed25519 ripemd160 refused
+ed25519 verify ripemd160 refused
+ec md5-sha1 true
+ed25519 md5-sha1 refused
+ed25519 verify md5-sha1 refused
+ec blake2b512 true
+ed25519 blake2b512 refused
+ed25519 verify blake2b512 refused
+ec sha512-224 true
+ed25519 sha512-224 refused
+ed25519 verify sha512-224 refused
+ec sm3 true
+ed25519 sm3 refused
+ed25519 verify sm3 refused
+ec shake128 refused
+ed25519 shake128 refused
+ed25519 verify shake128 refused
+rsa sm3 5c919809bbb82b0f60913dd3f508fcb9acc6ba934137f6a69097249b41352347
+ccm 5 [5] 58112053b0  b971370e313b9817ff125dc6e9abd7d3
+ccm 5 [4] refused refused refused
+ccm 5 [6] refused refused refused
+ccm 5 [2,3] refused refused refused refused
+ccm 5 [4,5] refused refused refused refused
+ccm 0 []  99fa41e747dfd93f679fb981374cd4ef
+ccm 0 [0]   99fa41e747dfd93f679fb981374cd4ef
+ccm 0 [1] refused refused refused
+ccm 1 [] refused refused
+ccm 1 [0] refused refused refused
+ccm undefined []  8a67b6626c20d9a279968361e0b5dcb5
+ccm undefined [4] 58112053  e603956e9692e9c0a5d009022bfb9259
+ccm undefined [2,2] 5811 refused refused refused
+ccm open 5 [4]  refused
+ccm open 5 [5,5]  refused refused
+ccm open 5 [] refused
+padding 16 16 |7b5ab4dcaf3105a6ad17af0ee2241f8e39e67a3a190dcb11d1e88eb9616e86e0|
+padding 32 0 7b5ab4dcaf3105a6ad17af0ee2241f8e|7e5fb1d9aa3400a3a812aa0be7211a8b|
+padding 33 15 7b5ab4dcaf3105a6ad17af0ee2241f8e7e5fb1d9aa3400a3a812aa0be7211a8b|6988cae069c2713e67c5ce27d7418be1|
+padding 20 12 7b5ab4dcaf3105a6ad17af0ee2241f8e|de979321fc2df5ec58e1b0982746a202|
+padding 16 1 |7b5ab4dcaf3105a6ad17af0ee2241f8e|refused
+aes-128-gcm nonce 0 refused
+aes-128-gcm nonce 1 f19902
+aes-128-gcm nonce 128 fd015d
+chacha20-poly1305 nonce 8 refused
+chacha20-poly1305 nonce 11 refused
+chacha20-poly1305 nonce 12 2dbaa0
+chacha20-poly1305 nonce 13 refused
+aes-128-ccm nonce 6 refused
+aes-128-ccm nonce 7 96941c
+aes-128-ccm nonce 13 c4df98
+aes-128-ccm nonce 14 refused
+xts 861e5ee11ae7e3dc2bb4dab015ab9c07cd
+data after a late setAAD 62eab9 refused aa05d0  e13541103d1dae34b74670c1515d5788
+empty names undefined undefined
+empty spkac [ '', '', '' ]
+setters true 20
+warnings 1
+webcrypto nonce 0 OperationError
+webcrypto nonce 1 OperationError
+webcrypto nonce 11 OperationError
+webcrypto nonce 12 70e7b7ab40d2c2e692c50bb245c1e0f756da95b68d82e883e5
+webcrypto nonce 13 4c86368a44024ca8908eede847ba4ab4269d5482d287aa4d04

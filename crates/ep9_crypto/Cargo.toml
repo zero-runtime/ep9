@@ -1,0 +1,21 @@
+[package]
+name = "ep9_crypto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The functions of node:crypto with no JS and no IO: hashes, ciphers, keys and their formats, signatures, certificates"
+
+# What is below `node:crypto` and `crypto.subtle` (crates/ep9_rt/src/node/crypto/). The one dependency from outside is
+# aws-lc-sys, the C library aws-lc (a fork of BoringSSL, which is what node's own code calls too) with the bindings that
+# come in its package: no bindgen, no cmake. It is the first C code in the program. `prebuilt-nasm`: on Windows x64 the
+# assembly comes as object files, so that a build needs no NASM. .github/scripts/rt-guards.mjs CRYPTOCRATE keeps this
+# manifest at these keys; the calls into C are in src/ffi/ only.
+[dependencies]
+aws-lc-sys = { version = "=0.48.0", features = ["prebuilt-nasm"] }
+ep9_bytecode = { path = "../ep9_bytecode" } # the block function of SHA-256
+ep9_platform = { path = "../ep9_platform" } # the block functions of SHA-1 and SHA-512
+
+[lints]
+workspace = true

@@ -33,6 +33,7 @@
 //! | `r` | Error | the 6 native kinds, message, stack, cause |
 //! | `\` 1 | DOMException | ep9's form: kind 1, an index; name, message, stack after the value |
 //! | `\` 2 | MessagePort of the transfer list | ep9's form: kind 2, its index in the list of ports |
+//! | `\` 3 | KeyObject, CryptoKey, X509Certificate | ep9's form: kind 3, its index in `Wire::keys` |
 //!
 //! A URL and a URLSearchParams are refused with node's text "Cannot clone object of unsupported
 //! type." (node marks both as not cloneable; `web::is_uncloneable`), and so is a MessageEvent, a
@@ -66,6 +67,7 @@ use ep9_vm::{
     SharedBlockRef, Throw,
 };
 
+use crate::node::crypto::native::SharedKey;
 use crate::node::worker_threads::Brands;
 use crate::node::{self, lazy_names, worker_threads};
 use crate::port::{Cargo, Store};
@@ -92,12 +94,17 @@ pub(crate) const HOST_DOMEXCEPTION: u32 = 1;
 /// The host object kind of a transferred MessagePort.
 pub(crate) const HOST_PORT: u32 = 2;
 
+/// The host object kind of a KeyObject, a CryptoKey or an X509Certificate.
+pub(crate) const HOST_KEY: u32 = 3;
+
 /// The bytes of one value, and the blocks of the SharedArrayBuffers it names (the `u` tag
 /// gives an index into `sabs`).
 #[derive(Default)]
 pub(crate) struct Wire {
     pub(crate) bytes: Vec<u8>,
     pub(crate) sabs: Vec<SharedBlockRef>,
+    /// The keys and certificates that the value names: both sides share each one.
+    pub(crate) keys: Vec<SharedKey>,
     /// The value names a DOMException.
     pub(crate) hosts: bool,
 }
@@ -410,7 +417,7 @@ fn clone_value<'s>(
     let parcel = serialize(cx, k, value, list, None)?;
     let ports = worker_threads::open_ports(cx, k, parcel.cargo.ends)?;
     let wire = parcel.wire;
-    let r = read(cx, k, &wire.bytes, &wire.sabs, parcel.moved, ports);
+    let r = read(cx, k, &wire, parcel.moved, ports);
     if r.is_err()
         && let Some(ports) = ports
     {

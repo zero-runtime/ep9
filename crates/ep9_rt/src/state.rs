@@ -95,6 +95,8 @@ pub(crate) struct Shared {
     pub(crate) trees: crate::node::Trees,
     /// The questions of `node:dns` whose answers did not come yet (`node/dns.rs`).
     pub(crate) dns: crate::node::dns::State,
+    /// The keys, ciphers and jobs of `node:crypto` (`node/crypto/native.rs`).
+    pub(crate) crypto: crate::node::crypto::native::State,
     /// The codecs of `node:zlib` by the ids that their handles have (`node/zlib/handle.rs`).
     pub(crate) zlib: crate::node::zlib::State,
     /// The parsers of `node:http` by their numbers (`node/http/parser.rs`).

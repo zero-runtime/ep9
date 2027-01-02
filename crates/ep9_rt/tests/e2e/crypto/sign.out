@@ -1,0 +1,42 @@
+rsa md5 afe0b6a41933af53
+rsa sha1 9e49a925145e1c10
+rsa sha224 4634afe592ca53ab
+rsa sha256 f385edd094ce93ef
+rsa sha384 57d04a2e0e26c291
+rsa sha512 5a736233746b1120
+rsa sha512-256 c0a41d209f8b04d2
+rsa sha3-256 44c455e95cf7f36d
+rsa RSA-SHA256 f385edd094ce93ef
+rsa parts true
+ed25519 5ff12cfcd50596d184015648b71c47b3871e5a3b78ab52db06cb29b9c009a7586d0139b22a9a0df15ab0dda1e1e54d6074eabe8ae165b4c31bd23e56e5a21b09
+verify rsa true false false true 256
+verify rsa pss true false false true 256
+verify rsa pss 10 true false false true 256
+verify pss key true false false true 
+verify p256 true false false true 
+verify p256 p1363 true false false true 64
+verify p384 true false false true 
+verify k256 true false false true 
+verify ed25519 true false false 
+verify dsa true false false true 
+verify dsa p1363 true false false true 64
+encrypt pkcs1 true
+encrypt oaep true
+encrypt oaep sha256 true
+encrypt private 025cfdcc10d7ffedtrue
+encrypt none e7544437927be87etrue
+encrypt long Errortrue
+hash ! TypeError ERR_CRYPTO_INVALID_DIGEST
+key ! TypeError ERR_INVALID_ARG_TYPE
+no key ! Error ERR_CRYPTO_SIGN_KEY_REQUIRED
+public ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE
+data ! TypeError ERR_INVALID_ARG_TYPE
+signature ! TypeError ERR_INVALID_ARG_TYPE
+salt ! TypeError ERR_INVALID_ARG_VALUE
+encoding ! TypeError ERR_INVALID_ARG_VALUE
+update late ! Error ERR_CRYPTO_INVALID_STATE
+sign stream true
+spkac this-is-a-challenge daa27faebf56a96c false "" true
+sign null f385edd094ce93ef
+verify null true
+ed25519 null 44e29ceac859bef8
