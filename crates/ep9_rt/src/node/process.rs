@@ -63,7 +63,8 @@ use super::errors::{self, validate};
 use super::{addon, dotenv, fs, get, shared, signals, stdio};
 use crate::{keep, state};
 
-pub(crate) use env::clone_form;
+pub(super) use console::own_stream;
+pub(crate) use env::{SharedEnv, Sharing, clone_form, share};
 pub(crate) use more::freeze_one;
 pub(crate) use worker::apply as apply_worker;
 
@@ -1649,7 +1650,10 @@ fn hook_fatal<'s>(
     let origin = args.get(1);
     let own = cx.get(proc, "_fatalException")?;
     if !own.is_callable() {
-        shared(cx)?.exit.exit_code.set(Some(EXIT_FATAL_PATCHED));
+        let rt = shared(cx)?;
+        rt.exit.exit_emitted.set(true);
+        rt.exit.no_handler.set(true);
+        rt.exit.exit_code.set(Some(EXIT_FATAL_PATCHED));
         return Ok(Local::boolean(false));
     }
     let (data, ours) = (cx.closure_data(own), cx.closure_data(args.callee()));

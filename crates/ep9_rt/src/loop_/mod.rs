@@ -43,6 +43,7 @@ mod handles;
 #[cfg(test)]
 mod handles_tests;
 mod immediates;
+mod probes;
 mod reactor;
 mod slots;
 #[cfg(test)]
@@ -51,7 +52,8 @@ mod timers;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use handles::{Closed, Handles, Order, Sweep};
@@ -59,6 +61,7 @@ pub(crate) use handles::{Signal, Source};
 
 pub(crate) use clock::{Clock, MonotonicClock, TestClock};
 use immediates::Immediates;
+use probes::Probes;
 pub use reactor::Waker;
 pub(crate) use reactor::{IoSources, ParkReactor, Reactor, Rt};
 pub(crate) use slots::SLOT;
@@ -117,6 +120,8 @@ pub(crate) enum Task {
     /// A handle got a [`Signal`] (a message port: its messages, a worker or a child process: its events,
     /// each with its drain).
     Wake(u32),
+    /// The end of a worker, or the error before it ([`Source::First`]): one of them for each mark.
+    First(u32),
     /// The child process with this handle has ended ([`Source::End`]).
     End(u32),
     /// A handle closed: its close callback.
@@ -272,39 +277,44 @@ struct Core {
 
 /// How long a loop has waited in POLL (libuv's `uv_metrics_idle_time`): any thread can read it, also in
 /// the middle of a wait.
-#[derive(Default)]
-pub(crate) struct Idle(Mutex<Waits>);
+pub(crate) struct Idle {
+    start: Instant,
+    /// The waits that have ended, in ns; while one runs, less the time of its start (from `start`, and 1 ns
+    /// more, so this is below 0 then).
+    waited: AtomicI64,
+}
 
-#[derive(Default)]
-struct Waits {
-    /// The waits that have ended.
-    done: Duration,
-    /// The start of the one that runs now.
-    since: Option<Instant>,
+impl Default for Idle {
+    fn default() -> Idle {
+        Idle {
+            start: Instant::now(),
+            waited: AtomicI64::new(0),
+        }
+    }
 }
 
 impl Idle {
-    fn lock(&self) -> MutexGuard<'_, Waits> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn now(&self) -> i64 {
+        i64::try_from(self.start.elapsed().as_nanos()).map_or(i64::MAX, |ns| ns.saturating_add(1))
     }
 
     fn begin(&self) {
-        let now = Instant::now();
-        self.lock().since = Some(now);
+        self.waited.fetch_sub(self.now(), Ordering::Relaxed);
     }
 
     fn end(&self) {
-        let mut w = self.lock();
-        if let Some(since) = w.since.take() {
-            w.done += since.elapsed();
-        }
+        self.waited.fetch_add(self.now(), Ordering::Relaxed);
     }
 
     /// The waits so far, in ms.
     pub(crate) fn ms(&self) -> f64 {
-        let w = self.lock();
-        let now = w.since.map_or(Duration::ZERO, |since| since.elapsed());
-        (w.done + now).as_secs_f64() * 1000.0
+        let waited = self.waited.load(Ordering::Relaxed);
+        let ns = if waited < 0 {
+            waited.saturating_add(self.now()).max(0)
+        } else {
+            waited
+        };
+        ns as f64 / 1e6
     }
 }
 
@@ -317,6 +327,8 @@ pub(crate) struct Loop {
     /// before the IO runtime they are registered with.
     net: RefCell<Net>,
     reactor: RefCell<Box<dyn Reactor>>,
+    /// What measures the loop, and the counts of `nodeTiming.uvMetricsInfo`.
+    probes: Probes,
     /// The time that POLL waited (`performance.eventLoopUtilization`; the parent of a worker reads it too).
     idle: Arc<Idle>,
     /// The task list of POLL, empty between 2 polls: kept, so a POLL allocates nothing in the
@@ -342,6 +354,7 @@ impl Loop {
                 in_poll: false,
             }),
             idle: Arc::default(),
+            probes: Probes::default(),
             clock,
             net: RefCell::new(Net::default()),
             reactor: RefCell::new(reactor),
@@ -516,9 +529,31 @@ impl Loop {
         self.core.borrow().started
     }
 
+    /// Calls `f` each `every` ms, or in each iteration with the time in ns that it took beside its wait. It keeps
+    /// nothing alive.
+    pub(crate) fn add_probe(&self, every: Option<u64>, f: Box<dyn Fn(u64)>) -> u32 {
+        let id = self.next_id();
+        self.probes.add(id, every, self.core.borrow().now, f);
+        id
+    }
+
+    pub(crate) fn remove_probe(&self, id: u32) {
+        self.probes.remove(id);
+    }
+
+    /// The iterations, the events of POLL, and those of them that did not wait.
+    pub(crate) fn counts(&self) -> [u64; 3] {
+        self.probes.counts()
+    }
+
     /// The idle time of this loop.
     pub(crate) fn idle(&self) -> Arc<Idle> {
         Arc::clone(&self.idle)
+    }
+
+    /// The waits of this loop so far, in ms.
+    pub(crate) fn idle_ms(&self) -> f64 {
+        self.idle.ms()
     }
 
     /// A new handle: its id and its signal (`handles.rs`). It has a reference. `None`: no id is left.
@@ -683,14 +718,21 @@ impl Loop {
     /// its callback and runs again `repeat` ms after that time (node's `listOnTimeout`).
     fn run_timers(&self, host: &mut dyn TurnHost) -> Option<Stop> {
         let now = self.core.borrow().now;
+        self.probes.tick(now);
         loop {
-            let (id, interval) = {
+            let Some((id, interval)) = ({
                 let mut c = self.core.borrow_mut();
-                let id = c.timers.pop_due(now)?;
-                if !c.timers.in_background(id) {
-                    c.idle_from = None;
+                c.timers.pop_due(now).map(|id| {
+                    if !c.timers.in_background(id) {
+                        c.idle_from = None;
+                    }
+                    (id, c.timers.repeats(id))
+                })
+            }) else {
+                if host.owes_drain() {
+                    return self.task(host, Task::Drain);
                 }
-                (id, c.timers.repeats(id))
+                return None;
             };
             let start = if interval { self.update_now() } else { now };
             if let Some(s) = self.task(host, Task::Timer(id)) {
@@ -748,6 +790,14 @@ impl Loop {
             let left = Duration::from_millis(at.saturating_sub(self.core.borrow().now));
             Some(timeout.map_or(left, |t| t.min(left)))
         });
+        let timeout = match self.probes.next_due() {
+            Some(due) => {
+                let left = Duration::from_millis(due.saturating_sub(self.core.borrow().now));
+                Some(timeout.map_or(left, |t| t.min(left)))
+            }
+            None => timeout,
+        };
+        let waits = self.probes.begin_poll(timeout);
         // The kept list: a turn never polls, so nobody else needs it until it is back. An end of
         // the run drops it.
         let mut out = self.polled.take();
@@ -787,6 +837,8 @@ impl Loop {
         if parked {
             self.idle.end();
         }
+        self.probes
+            .end_poll(waits, out.len() as u64 + u64::from(ready && out.is_empty()));
         let now = self.update_now();
         if saw_io {
             self.core.borrow_mut().io_seen = now;
@@ -916,7 +968,8 @@ impl Loop {
             let task = match source {
                 Source::End => Task::End(id),
                 Source::Signal => Task::Signal(id),
-                Source::First | Source::Async => Task::Wake(id),
+                Source::First => Task::First(id),
+                Source::Async => Task::Wake(id),
             };
             if let Some(s) = self.task(host, task) {
                 return Some(s);

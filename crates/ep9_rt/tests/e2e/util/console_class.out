@@ -1,0 +1,184 @@
+new  TypeError ERR_CONSOLE_WRITABLE_STREAM Console expects a writable stream instance for stdout
+new  TypeError ERR_CONSOLE_WRITABLE_STREAM Console expects a writable stream instance for stdout
+new  TypeError ERR_CONSOLE_WRITABLE_STREAM Console expects a writable stream instance for stdout
+new stdout TypeError ERR_CONSOLE_WRITABLE_STREAM Console expects a writable stream instance for stdout
+new stdout TypeError ERR_CONSOLE_WRITABLE_STREAM Console expects a writable stream instance for stdout
+new stdout,stderr TypeError ERR_CONSOLE_WRITABLE_STREAM Console expects a writable stream instance for stderr
+new stdout,inspectOptions TypeError ERR_INVALID_ARG_TYPE The "options.inspectOptions" property must be of type object. Received type number (1)
+new stdout,inspectOptions ok
+new stdout,inspectOptions TypeError ERR_INVALID_ARG_TYPE The "options.inspectOptions" property must be of type object. Received null
+new stdout,colorMode TypeError ERR_INVALID_ARG_VALUE The argument 'colorMode' must be one of: 'auto', true, false. Received 'x'
+new stdout,colorMode,inspectOptions TypeError ERR_INCOMPATIBLE_OPTION_PAIR Option "options.inspectOptions.color" cannot be used in combination with option "colorMode"
+new stdout,groupIndentation RangeError ERR_OUT_OF_RANGE The value of "groupIndentation" is out of range. It must be >= 0 && <= 1000. Received -1
+new stdout,groupIndentation RangeError ERR_OUT_OF_RANGE The value of "groupIndentation" is out of range. It must be >= 0 && <= 1000. Received 1001
+new stdout,groupIndentation TypeError ERR_INVALID_ARG_TYPE The "groupIndentation" argument must be of type number. Received type string ('x')
+new stdout,groupIndentation RangeError ERR_OUT_OF_RANGE The value of "groupIndentation" is out of range. It must be an integer. Received 1.5
+new stdout,ignoreErrors ok
+no new true
+inst [ true, false, 'Console', 1, true ]
+table bad TypeError ERR_INVALID_ARG_TYPE The "properties" argument must be an instance of Array. Received type string ('x')
+table bad2 TypeError ERR_INVALID_ARG_TYPE The "properties" argument must be an instance of Array. Received null
+sym TypeError undefined Cannot convert a Symbol value to a string
+ax 1 2 3.5 {"a":1} { b: { c: 1 } } { b: [Object] }  % rest { z: [Object] }
+
+%s
+1n Symbol(s)
+[ 1, [Array] ]
+G 1
+   x
+   y
+      deep
+      { a: { b: { c: 1 } } }
+out
+┌─────────┬───┬─────┬──────┐
+│ (index) │ a │ b   │ c    │
+├─────────┼───┼─────┼──────┤
+│ 0       │ 1 │ 'x' │      │
+│ 1       │ 2 │     │ true │
+└─────────┴───┴─────┴──────┘
+┌─────────┬───┬───┐
+│ (index) │ 0 │ 1 │
+├─────────┼───┼───┤
+│ 0       │ 1 │ 2 │
+│ 1       │ 3 │ 4 │
+└─────────┴───┴───┘
+┌─────────┬───┐
+│ (index) │ b │
+├─────────┼───┤
+│ 0       │ 2 │
+└─────────┴───┘
+┌───────────────────┬─────┬──────────┐
+│ (iteration index) │ Key │ Values   │
+├───────────────────┼─────┼──────────┤
+│ 0                 │ 'k' │ { v: 1 } │
+│ 1                 │ 'l' │ 2        │
+└───────────────────┴─────┴──────────┘
+┌───────────────────┬────────┐
+│ (iteration index) │ Values │
+├───────────────────┼────────┤
+│ 0                 │ 1      │
+│ 1                 │ 'two'  │
+└───────────────────┴────────┘
+5
+┌─────────┐
+│ (index) │
+├─────────┤
+└─────────┘
+┌─────────┬───┬────────┐
+│ (index) │ x │ Values │
+├─────────┼───┼────────┤
+│ r       │ 1 │        │
+│ s       │   │ 5      │
+└─────────┴───┴────────┘
+┌─────────┬────────┐
+│ (index) │ Values │
+├─────────┼────────┤
+│ 0       │ 1      │
+│ 1       │ 'é'    │
+└─────────┴────────┘
+┌───────────────────┬─────┬────────┐
+│ (iteration index) │ Key │ Values │
+├───────────────────┼─────┼────────┤
+│ 0                 │ 1   │ 2      │
+└───────────────────┴─────┴────────┘
+┌───────────────────┬────────┐
+│ (iteration index) │ Values │
+├───────────────────┼────────┤
+│ 0                 │ 3      │
+└───────────────────┴────────┘
+┌─────────┬──────────┐
+│ (index) │ a        │
+├─────────┼──────────┤
+│ 0       │ { b: 1 } │
+└─────────┴──────────┘
+┌─────────┐
+│ (index) │
+├─────────┤
+│ 0       │
+└─────────┘
+┌─────────┬───────────┐
+│ (index) │ Values    │
+├─────────┼───────────┤
+│ 0       │ undefined │
+│ 1       │ null      │
+│ 2       │           │
+└─────────┴───────────┘
+┌─────────┬────────┐
+│ (index) │ Values │
+├─────────┼────────┤
+│ 0       │ 0      │
+│ 1       │ 0      │
+└─────────┴────────┘
+null
+default: 1
+default: 2
+x: 1
+default: 3
+null: 1
+[object Object]: 1
+default: 1
+{ a: [Object] } 2
+default: Nms
+a: Nms 1 { b: 1 }
+a: Nms
+
+ERR boom
+{ a: [Object] }
+   w
+   z
+Assertion failed: yes 1
+Assertion failed
+Assertion failed { a: 1 }
+Assertion failed undefined
+Assertion failed
+Trace: T 1
+
+keys assert,clear,count,countReset,debug,dir,dirxml,error,group,groupCollapsed,groupEnd,info,log,table,time,timeEnd,timeLog,trace,warn
+proto assert,clear,constructor,count,countReset,debug,dir,dirxml,error,group,groupCollapsed,groupEnd,info,log,table,time,timeEnd,timeLog,trace,warn
+global keys log,info,debug,warn,error,dir,time,timeEnd,timeLog,trace,assert,clear,count,countReset,group,groupEnd,table,dirxml,groupCollapsed,Console,profile,profileEnd,timeStamp,context,createTask
+tag [object console][object console]
+props [
+  false,
+  true,
+  true,
+  true,
+  0,
+  true,
+  [
+    'Symbol(counts)',
+    'Symbol(kColorMode)',
+    'Symbol(kIsConsole)',
+    'Symbol(kGroupIndentWidth)',
+    'Symbol(kGroupIndentationString)',
+    'Symbol(Symbol.toStringTag)'
+  ]
+]
+sub [ true, true, [ 'hello\n', 'unbound\n' ] ]
+ig undefined
+noig undefined
+dumb undefined
+dumb2 Error undefined w3
+dumb3 TypeError undefined stream.removeListener is not a function
+map undefined
+[ '{ a: [Object] }\n' ] [ '{\n  a: { b: 1 }\n}\n' ]
+[
+  '{ a: \x1B[33m1\x1B[39m } x\n',
+  "\x1B[32m'z'\x1B[39m\n",
+  '{ a: 1 }\n'
+] [ '{ a: \x1B[33m1\x1B[39m }\n' ]
+[
+  '{ a: \x1B[33m1\x1B[39m } x\n',
+  "\x1B[32m'z'\x1B[39m\n",
+  '{ a: 1 }\n',
+  '\x1B[1;1H',
+  '\x1B[0J',
+  '{ a: \x1B[33m1\x1B[39m }\n',
+  '┌─────────┬───┐\n' +
+    '│ (index) │ a │\n' +
+    '├─────────┼───┤\n' +
+    '│ 0       │ \x1B[33m1\x1B[39m │\n' +
+    '└─────────┴───┘\n'
+]
+profile [ undefined, undefined, undefined ]
+19 true true log 0 log false false
+seen bad

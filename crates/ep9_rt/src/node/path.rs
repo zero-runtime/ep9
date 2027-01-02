@@ -40,10 +40,11 @@ mod slot {
     pub(super) const SLASH: usize = 7;
     pub(super) const BACKSLASH: usize = 8;
     pub(super) const DOT: usize = 9;
+    pub(super) const KEEP: usize = 10;
 }
 
 /// Builds the shared closure-data record of cached keys, template object, and small strings.
-fn make_data<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsArray>> {
+fn make_data<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s, JsArray>> {
     let k_root = cx.key("root");
     let k_dir = cx.key("dir");
     let k_base = cx.key("base");
@@ -75,6 +76,7 @@ fn make_data<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsArray>> {
         slash,
         backslash,
         dot,
+        k.into(),
     ]))
 }
 
@@ -94,6 +96,7 @@ fn flavor_table<const W: bool>(t: &mut HostTable) {
         .attrs(all)
         .short::<FormatShort<W>>(1);
     t.method("parse", 1, parse::<W>).attrs(all);
+    t.method("matchesGlob", 2, matches_glob::<W>).attrs(all);
 }
 
 /// The `path.posix` (`W` false) or `path.win32` (`W` true) object, with no `posix` and `win32`
@@ -113,8 +116,11 @@ fn flavor<'s, const W: bool>(
 
 /// Makes `path.posix` and `path.win32` (in this order). Both objects hold both as `posix` and
 /// `win32`. `node:path` is the second on Windows, else the first.
-pub(crate) fn make<'s>(cx: &mut Cx<'s>) -> JsResult<(Local<'s, JsObject>, Local<'s, JsObject>)> {
-    let data = make_data(cx)?;
+pub(crate) fn make<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+) -> JsResult<(Local<'s, JsObject>, Local<'s, JsObject>)> {
+    let data = make_data(cx, k)?;
     let posix = flavor::<false>(cx, data)?;
     let win = flavor::<true>(cx, data)?;
     for o in [posix, win] {
@@ -409,6 +415,23 @@ fn resolve<'s, const W: bool>(
         resolve_str(&parts, &cwd)
     };
     text(cx, &out)
+}
+
+/// `path.matchesGlob(path, pattern)`
+fn matches_glob<'s, const W: bool>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let path = string_arg(cx, args.get(0), "path")?;
+    let pattern = string_arg(cx, args.get(1), "pattern")?;
+    let data = cx.closure_data(args.callee()).as_array();
+    let k = data.and_then(|data| cx.dense_element(data, slot::KEEP as u64));
+    let Some(k) = k.and_then(|k| k.as_object()) else {
+        return Err(cx.throw_type_error("ep9_rt: node:path has no keep table"));
+    };
+    super::fs::matches_path(cx, k, &path, &pattern, W).map(Local::boolean)
 }
 
 fn normalize<'s, const W: bool>(
@@ -1458,9 +1481,9 @@ const out = [];
   });
   performance = p;
   out.push('perf3:' + setReads + ':' + getReads + ':' + getVal);
-  // Deleting K.mods['ep9:performance_object'] + reloading node:perf_hooks creates a second
+  // Deleting K.mods['ep9:perf_hooks'] + reloading node:perf_hooks creates a second
   // Performance object; bound/call across instances must throw ERR_INVALID_THIS.
-  delete K.mods['ep9:performance_object'];
+  delete K.mods['ep9:perf_hooks'];
   delete K.mods['node:perf_hooks'];
   const p2 = require('node:perf_hooks').performance;
   const boundCross = p.now.bind(p2);

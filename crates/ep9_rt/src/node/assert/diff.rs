@@ -62,14 +62,14 @@ impl Colors {
 
 /// Edit operations produced by Myers diff (in reverse order, matching Node's `backtrack`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Op {
+pub(in crate::node) enum Op {
     Delete,
     Nop,
     Insert,
 }
 
 /// One index-based edit step `(operation, actual_idx, expected_idx)`.
-pub(super) type Edit = (Op, u32, u32);
+pub(in crate::node) type Edit = (Op, u32, u32);
 
 const NOP_LINES_TO_COLLAPSE: usize = 5;
 
@@ -95,7 +95,7 @@ pub(super) fn myers_diff_lines(
     expected: &[&str],
     check_comma: bool,
 ) -> JsResult<Vec<Edit>> {
-    myers_diff_core(cx, actual.len(), expected.len(), &|i, j| {
+    myers_diff(cx, actual.len(), expected.len(), &|i, j| {
         actual
             .get(i)
             .zip(expected.get(j))
@@ -110,7 +110,7 @@ pub(super) fn myers_diff_units(
     actual: &[u16],
     expected: &[u16],
 ) -> JsResult<Vec<Edit>> {
-    myers_diff_core(cx, actual.len(), expected.len(), &|i, j| {
+    myers_diff(cx, actual.len(), expected.len(), &|i, j| {
         actual
             .get(i)
             .zip(expected.get(j))
@@ -140,7 +140,7 @@ fn try_zero_vec(cx: &mut Cx<'_>, len: usize) -> JsResult<Vec<i32>> {
 /// distances. Polls interrupts every 1,024 diagonal/snake steps.
 #[cold]
 #[inline(never)]
-fn myers_diff_core(
+pub(in crate::node) fn myers_diff(
     cx: &mut Cx<'_>,
     actual_len: usize,
     expected_len: usize,
@@ -775,7 +775,7 @@ mod tests {
                     .map(|_| (b'a' + (next() % alpha) as u8) as u16)
                     .collect::<Vec<u16>>();
                 let eq = |i: usize, j: usize| a.get(i) == b.get(j);
-                let flat = myers_diff_core(cx, a.len(), b.len(), &eq)?;
+                let flat = myers_diff(cx, a.len(), b.len(), &eq)?;
                 let lin = myers_diff_linear_core(cx, a.len(), b.len(), &eq)?;
                 let (fa, fe, f_edits) = apply_edits(&a, &b, &flat);
                 let (la, le, l_edits) = apply_edits(&a, &b, &lin);

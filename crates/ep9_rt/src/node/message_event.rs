@@ -293,10 +293,12 @@ fn data_from_record<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Data<'s>
         return Err(broken(cx));
     };
     let class = cx.get(obj, "MessageEvent")?;
-    let data = class
-        .as_function()
-        .filter(|f| cx.runs_host(*f, new_message_event_class))
-        .and_then(|f| Data::from(cx.closure_data(f)));
+    let data = match class.as_function() {
+        Some(f) if keep::runs_host_main(cx, f, new_message_event_class)? => {
+            Data::from(cx.closure_data(f))
+        }
+        _ => None,
+    };
     match data {
         Some(me) => Ok(me),
         None => Err(broken(cx)),

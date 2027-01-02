@@ -61,6 +61,7 @@ use crate::conv::Res;
 use crate::descriptor::Desc;
 use crate::error::{FrameRef, throw_error};
 use crate::frame::{FALSE, HOLE, TRUE, UNDEFINED, int32_of};
+use crate::guard;
 use crate::interp::Cx;
 use crate::key::{self, key_text};
 use crate::object::{
@@ -541,21 +542,24 @@ fn check_all(cx: &mut Cx, fp: *mut u64) -> Res<()> {
         return Ok(());
     }
     let g = cx.rt().global();
+    let inner = guard::storage(g);
     for &(k, function) in decls.iter().rev() {
         if !function {
             continue;
         }
         let name = fi.constant(k);
         let definable = match property::get_own_property(cx, g, name)? {
-            None => property::is_extensible(g),
+            None if !property::is_extensible(inner) => {
+                return Err(cannot_declare(cx, name, false));
+            }
+            None => true,
             Some(d) => {
                 d.configurable == Some(true)
                     || !d.is_accessor() && d.writable == Some(true) && d.enumerable == Some(true)
             }
         };
         if !definable {
-            let exists = property::has_own_property(cx, g, name);
-            return Err(cannot_declare(cx, name, exists));
+            return Err(cannot_declare(cx, name, true));
         }
     }
     // The function names: step 11 skips a var name that is one of them. The set holds unit
@@ -578,7 +582,8 @@ fn check_all(cx: &mut Cx, fp: *mut u64) -> Res<()> {
         if string_id(k).is_some_and(|id| functions.contains(&id)) {
             continue;
         }
-        if !property::has_own_property(cx, g, name) && !property::is_extensible(g) {
+        // (a var of a guarded global object is on the object behind it)
+        if !property::has_own_property(cx, inner, name) && !property::is_extensible(inner) {
             return Err(cannot_declare(cx, name, false));
         }
     }
@@ -602,7 +607,8 @@ pub(crate) fn declare_eval_var(cx: &mut Cx, fp: *mut u64, name: u64) -> Res<u64>
             }
         }
         VarEnv::Global => {
-            let g = cx.rt().global();
+            // (a var of a guarded global object is on the object behind it)
+            let g = guard::storage(cx.rt().global());
             let has = property::has_own_property(cx, g, name);
             if !has {
                 if !property::is_extensible(g) {
@@ -679,7 +685,7 @@ fn annex_b_env(cx: &mut Cx, fp: *mut u64, name: u64) -> Res<Option<VarEnv>> {
     if own_get(rt.root(Root::Lexical), name).is_some() {
         return Ok(None);
     }
-    let g = rt.global();
+    let g = guard::storage(rt.global());
     let definable = property::has_own_property(cx, g, name) || property::is_extensible(g);
     Ok(definable.then_some(VarEnv::Global))
 }
@@ -720,7 +726,7 @@ pub(crate) fn declare_eval_annex_b_function(cx: &mut Cx, fp: *mut u64, name: u64
             }
         }
         Some(VarEnv::Global) => {
-            let g = cx.rt().global();
+            let g = guard::storage(cx.rt().global());
             if !property::has_own_property(cx, g, name) && property::is_extensible(g) {
                 let desc = Desc::data(UNDEFINED, attr::DEFAULT);
                 if !property::define_own_property(cx, g, name, desc)? {
@@ -819,7 +825,7 @@ pub(crate) fn declare_eval_function(
             // (§9.1.1.4.18) with D = true.
             let desc = match property::get_own_property(cx, g, name)? {
                 None => {
-                    if !property::is_extensible(g) {
+                    if !property::is_extensible(guard::storage(g)) {
                         return Err(cannot_declare(cx, name, false));
                     }
                     Desc::data(function, attr::DEFAULT)

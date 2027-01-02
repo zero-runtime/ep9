@@ -2203,6 +2203,21 @@ pub(crate) enum ReferrerRealm {
     Current,
 }
 
+/// The referrer of a script that the host gave a name of its own, in the realm of the global object `global`
+/// (`abi::Cx::run_script_of`). Not a GC point.
+pub(crate) fn script_referrer(rt: &Runtime, name: &str, global: u64) -> std::rc::Rc<EvalReferrer> {
+    let realm = match crate::realm::of_global(rt, global) {
+        Some(realm) if realm != rt.root(Root::Realm) => {
+            ReferrerRealm::Other(ReferrerSlot::new(rt, realm))
+        }
+        _ => ReferrerRealm::Own,
+    };
+    std::rc::Rc::new(EvalReferrer::Of {
+        name: name.to_string(),
+        realm,
+    })
+}
+
 /// GetActiveScriptOrModule (§9.4.1) as the host sees it: (the referrer name for `resolve`,
 /// the realm whose module map holds the modules it loads; undefined for none: the caller
 /// takes the current realm, as HostLoadImportedModule takes the current Realm Record for a
@@ -2219,7 +2234,8 @@ fn active_script_or_module(fp: *mut u64, context: u64) -> Option<(String, u64)> 
     let mut f = FrameRef(fp);
     while !f.is_null() {
         if let Some(u) = f.info().loaded_unit() {
-            if u.unit.header.code_kind != CodeKind::Eval {
+            let given = u.script_or_module.as_deref();
+            if u.unit.header.code_kind != CodeKind::Eval && given.is_none() {
                 // SAFETY: `f` is a live frame; its header slot holds the callee (a Value).
                 let callee = unsafe { *f.0.offset(crate::frame::slot::CALLEE) };
                 if !kind::is_object(callee) || kind::cell_kind(callee) != kind::FUNCTION.get() {
@@ -2230,7 +2246,7 @@ fn active_script_or_module(fp: *mut u64, context: u64) -> Option<(String, u64)> 
                 }
                 return Some((u.file.clone(), object::function_realm(callee)));
             }
-            if let Some(EvalReferrer::Of { name, realm }) = u.script_or_module.as_deref() {
+            if let Some(EvalReferrer::Of { name, realm }) = given {
                 let realm = match realm {
                     ReferrerRealm::Own => {
                         // SAFETY: as above.

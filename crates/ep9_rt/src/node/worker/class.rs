@@ -26,7 +26,7 @@
 )]
 
 use ep9_vm::{
-    Args, Cx, HostTable, IntrinsicId, JsObject, JsResult, Local, ObjectClass, Throw,
+    Args, Cx, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local, ObjectClass, Throw,
     WellKnownSymbol,
 };
 
@@ -35,8 +35,10 @@ use super::super::errors::{self, Code, Text, Word, validate};
 use super::super::event_target::data::{Data, Item};
 use super::super::event_target::{fail, js};
 use super::super::worker_threads as ports;
-use super::super::{diagnostics_channel, get, perf_hooks};
-use super::{News, Pair, StartConfig, StartKind};
+use super::super::{diagnostics_channel, get, perf_hooks, shared, v8};
+use super::stdio::{self, Ps};
+use super::threads::{self, Question};
+use super::{Event, Failed, News, Pair, StartConfig, StartKind, exec_argv};
 use crate::clone;
 use crate::flow::{self, Flow, FlowState, Got, Next};
 
@@ -53,7 +55,6 @@ enum Wk {
     EmptyObj,
     EnvData,
     Live,
-    LiveCount,
     // symbols matching node's lib/internal/worker.js
     Handle,
     PublicPort,
@@ -61,6 +62,10 @@ enum Wk {
     OnExit,
     OnMessage,
     IsOnline,
+    /// The key of the record of the streams of a worker ([`Ps`]).
+    ParentSideStdio,
+    /// The number of the last question.
+    LastQuestion,
     // functions and templates (created lazily on first use)
     EluFn,
     LikeLimits,
@@ -91,15 +96,15 @@ fn worker_table(t: &mut HostTable) {
     t.getter("threadId", get_thread_id);
     t.getter("threadName", get_thread_name);
     t.getter("stdin", get_stdin);
-    t.getter("stdout", get_stdout);
-    t.getter("stderr", get_stderr);
+    t.getter("stdout", get_output::<1>);
+    t.getter("stderr", get_output::<2>);
     t.getter("resourceLimits", get_resource_limits);
     t.method("getHeapSnapshot", 1, get_heap_snapshot);
     t.method("getHeapStatistics", 0, get_heap_statistics);
     t.method("cpuUsage", 1, cpu_usage);
     t.method("startCpuProfile", 0, start_cpu_profile);
     t.method("startHeapProfile", 0, start_heap_profile);
-    t.method(item(Wk::OnExit), 3, on_exit).named("[kOnExit]");
+    t.method(item(Wk::OnExit), 4, on_exit).named("[kOnExit]");
     t.method(item(Wk::OnMessage), 2, on_message)
         .named("[kOnMessage]");
     t.method(item(Wk::Dispose), 0, dispose).named("[kDispose]");
@@ -126,7 +131,6 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let share_text = cx.new_string("nodejs.worker_threads.SHARE_ENV")?;
     let share_env = cx.symbol_for(share_text)?;
     wk.put(cx, Wk::ShareEnv, share_env)?;
-    wk.put(cx, Wk::LiveCount, Local::int32(0))?;
 
     put_symbol(cx, wk, Wk::Handle, "kHandle")?;
     put_symbol(cx, wk, Wk::PublicPort, "kPublicPort")?;
@@ -134,6 +138,8 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     put_symbol(cx, wk, Wk::OnExit, "kOnExit")?;
     put_symbol(cx, wk, Wk::OnMessage, "kOnMessage")?;
     put_symbol(cx, wk, Wk::IsOnline, "kIsOnline")?;
+    put_symbol(cx, wk, Wk::ParentSideStdio, "kParentSideStdio")?;
+    wk.put(cx, Wk::LastQuestion, Local::int32(0))?;
 
     let parent = emitter.as_function();
     let worker_class = cx.new_host_class(worker_table, wk.value(), parent)?;
@@ -208,6 +214,38 @@ fn elu_table(t: &mut HostTable) {
         .constructs();
 }
 
+/// What node's handle of a worker has beside the members of `Worker`: `async_hooks` shows it.
+fn handle_table(t: &mut HostTable) {
+    t.file(FILE);
+    t.method("ref", 0, handle_ref::<true>);
+    t.method("unref", 0, handle_ref::<false>);
+    t.method("hasRef", 0, handle_has_ref);
+}
+
+fn handle_ref<'s, const ON: bool>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let id = handle_id(cx, this)?;
+    super::set_worker_ref(cx, id, ON)?;
+    Ok(Local::undefined())
+}
+
+/// undefined once the worker has ended.
+fn handle_has_ref<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let id = handle_id(cx, this)?;
+    let rt = shared(cx)?;
+    let refed = id.and_then(|id| super::has_ref(&rt, id));
+    Ok(refed.map_or(Local::undefined(), Local::boolean))
+}
+
 fn ensure_worker_templates<'s>(cx: &mut Cx<'s>, wk: Data<'s>) -> JsResult<()> {
     if !wk.item(cx, Wk::EluFn).is_undefined() {
         return Ok(());
@@ -220,7 +258,9 @@ fn ensure_worker_templates<'s>(cx: &mut Cx<'s>, wk: Data<'s>) -> JsResult<()> {
         (cx.key("threadName"), Local::undefined()),
         (cx.key("limits"), Local::undefined()),
     ];
-    let like_handle = cx.new_template(obj_proto, &handle_fields);
+    let handle_proto = cx.new_object_with_proto(obj_proto);
+    cx.define_host_members(handle_proto, handle_table, wk.value())?;
+    let like_handle = cx.new_template(handle_proto, &handle_fields);
     wk.put(cx, Wk::LikeHandle, like_handle)?;
 
     let start_fields = [
@@ -271,11 +311,6 @@ pub(crate) fn data_of<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<D
 /// Exposes `(Worker, SHARE_ENV)` to `node:worker_threads`.
 pub(crate) fn exports_of<'s>(cx: &mut Cx<'s>, wk: Data<'s>) -> (Local<'s>, Local<'s>) {
     (wk.item(cx, Wk::WorkerClass), wk.item(cx, Wk::ShareEnv))
-}
-
-/// True while at least one child worker of this runtime has not exited.
-pub(crate) fn has_workers<'s>(cx: &Cx<'s>, wk: Data<'s>) -> bool {
-    wk.item(cx, Wk::LiveCount).as_int32().unwrap_or(0) > 0
 }
 
 /// Copies a worker's inherited `environmentData` Map into this thread's `environmentData`.
@@ -398,8 +433,20 @@ pub(super) fn deliver_event<'s>(
     let Some(worker) = cx.collection_get(live, ObjectClass::Map, key)? else {
         return Ok(());
     };
+    if let Event::Text { fd, chunks } = &news.0
+        && let Some(ps) = streams_of(cx, wk, worker)?
+        && stdio::arrived_directly(cx, ps, *fd, chunks)?
+    {
+        return Ok(());
+    }
     let (name, data) = super::told(cx, k, news)?;
     dispatch(cx, wk, worker, name, data)
+}
+
+/// The record of the streams of `worker`; `None` if the program has put something else there.
+fn streams_of<'s>(cx: &mut Cx<'s>, wk: Data<'s>, worker: Local<'s>) -> JsResult<Option<Data<'s>>> {
+    let key = wk.key(cx, Wk::ParentSideStdio)?;
+    Ok(Data::from(js::get_key(cx, worker, key)?))
 }
 
 /// Delivers the exit of the worker with loop handle `id`, with any unseen events first.
@@ -409,7 +456,7 @@ pub(super) fn deliver_exit<'s>(
     id: u32,
     code: i32,
     news: &[News],
-    failed: Option<&str>,
+    failed: Option<&Failed>,
 ) -> JsResult<()> {
     let wk = data_of(cx, k)?;
     let live = wk.object(cx, Wk::Live)?;
@@ -417,10 +464,7 @@ pub(super) fn deliver_exit<'s>(
     let Some(worker) = cx.collection_get(live, ObjectClass::Map, key)? else {
         return Ok(());
     };
-    if cx.collection_delete(live, ObjectClass::Map, key)? {
-        let count = wk.item(cx, Wk::LiveCount).as_int32().unwrap_or(1);
-        wk.put(cx, Wk::LiveCount, Local::int32(count - 1))?;
-    }
+    cx.collection_delete(live, ObjectClass::Map, key)?;
     let list = cx.new_array();
     let mut at = 0u64;
     for one in news {
@@ -429,9 +473,14 @@ pub(super) fn deliver_exit<'s>(
         cx.create_data_property_index_or_throw(list, at + 1, data)?;
         at += 2;
     }
-    let custom_err = match failed {
-        Some(text) => cx.new_string(text)?.into(),
-        None => Local::undefined(),
+    let (custom_err, reason) = match failed {
+        Some(Failed::Init(text)) => ("ERR_WORKER_INIT_FAILED", text.as_str()),
+        Some(Failed::Memory) => ("ERR_WORKER_OUT_OF_MEMORY", "JS heap out of memory"),
+        None => ("", ""),
+    };
+    let (custom_err, reason) = match custom_err {
+        "" => (Local::undefined(), Local::undefined()),
+        code => (cx.new_string(code)?.into(), cx.new_string(reason)?.into()),
     };
     let on_exit_key = wk.key(cx, Wk::OnExit)?;
     let f = js::get_key(cx, worker, on_exit_key)?;
@@ -439,7 +488,7 @@ pub(super) fn deliver_exit<'s>(
         cx,
         f,
         worker,
-        &[Local::int32(code), list.into(), custom_err],
+        &[Local::int32(code), list.into(), custom_err, reason],
     )?;
     Ok(())
 }
@@ -594,22 +643,6 @@ fn parse_resource_limits<'s>(cx: &mut Cx<'s>, obj: Local<'s>) -> JsResult<[f64; 
 }
 
 #[cold]
-fn option_not_implemented(cx: &mut Cx<'_>, name: &str) -> Throw {
-    let mut text = Text::new();
-    text.push("The option ");
-    text.push(name);
-    text.push(" of `new Worker()` is not implemented");
-    errors::throw(cx, Code::MethodNotImplemented, text)
-}
-
-#[cold]
-#[inline(never)]
-fn method_not_implemented(cx: &mut Cx<'_>, name: &str) -> Throw {
-    let args = [name];
-    errors::throw_with(cx, Code::MethodNotImplemented, &args)
-}
-
-#[cold]
 fn worker_path_error(cx: &mut Cx<'_>, filename: &str) -> Throw {
     let mut text = Text::new();
     text.push(
@@ -718,11 +751,13 @@ fn new_worker_class<'s>(
     let process = get(cx, k, "node:process")?;
     let share_env = wk.item(cx, Wk::ShareEnv);
     let mut is_share_env = false;
+    let mut has_env = false;
     let env_is_obj = {
         let v = cx.get_v(options, "env")?;
         v.is_null() || (v.is_object() && !v.is_callable())
     };
     let env: Vec<Pair> = if env_is_obj && !cx.get_v(options, "env")?.is_null() {
+        has_env = true;
         let env_val = cx.get_v(options, "env")?;
         pairs_of(cx, env_val)?
     } else if cx.get_v(options, "env")?.is_undefined_or_null() {
@@ -732,7 +767,8 @@ fn new_worker_class<'s>(
         let env_val = cx.get_v(options, "env")?;
         if env_val.is_same_bits(&share_env) {
             is_share_env = true;
-            Default::default()
+            let proc_env = js::get(cx, process, "env")?;
+            pairs_of(cx, proc_env)?
         } else {
             let bad = cx.get_v(options, "env")?;
             return Err(errors::invalid_arg_type(
@@ -767,10 +803,6 @@ fn new_worker_class<'s>(
         "WorkerThread".to_owned()
     };
 
-    if is_share_env {
-        return Err(option_not_implemented(cx, "env: SHARE_ENV"));
-    }
-
     let given = cx.get_v(options, "execArgv")?;
     let has_exec_argv = cx.to_boolean(given);
     let exec_argv_src = match has_exec_argv {
@@ -778,25 +810,34 @@ fn new_worker_class<'s>(
         false => js::get(cx, process, "execArgv")?,
     };
     let exec_argv = texts_of(cx, exec_argv_src)?;
+    let parent_openssl_ca = shared(cx)?.node.on("--use-openssl-ca");
+    let env_system_ca = env
+        .iter()
+        .any(|(name, value)| name == "NODE_USE_SYSTEM_CA" && value == "1");
+    let node_options = env
+        .iter()
+        .find(|(name, _)| name == "NODE_OPTIONS")
+        .map(|(_, text)| text.as_str());
+    let exec_argv = match exec_argv::validate(
+        &exec_argv,
+        node_options,
+        has_exec_argv,
+        has_env,
+        env_system_ca,
+        parent_openssl_ca,
+    ) {
+        Ok(taken) => taken,
+        Err((what, bad)) => {
+            refuse(cx, what, bad)?;
+            let empty: Vec<String> = Vec::new();
+            empty
+        }
+    };
     let limits_opt = cx.get_v(options, "resourceLimits")?;
     let mut limits = parse_resource_limits(cx, limits_opt)?;
 
     let track = cx.get_v(options, "trackUnmanagedFds")?;
-    if !track.is_undefined_or_null() && !cx.to_boolean(track) {
-        return Err(option_not_implemented(cx, "trackUnmanagedFds: false"));
-    }
-    let stdin_v = cx.get_v(options, "stdin")?;
-    if cx.to_boolean(stdin_v) {
-        return Err(option_not_implemented(cx, "stdin"));
-    }
-    let stdout_v = cx.get_v(options, "stdout")?;
-    if cx.to_boolean(stdout_v) {
-        return Err(option_not_implemented(cx, "stdout"));
-    }
-    let stderr_v = cx.get_v(options, "stderr")?;
-    if cx.to_boolean(stderr_v) {
-        return Err(option_not_implemented(cx, "stderr"));
-    }
+    let track_fds = track.is_undefined_or_null() || cx.to_boolean(track);
 
     // Open the worker handle before the MessageChannel so POLL serves 'online' before a message.
     ensure_worker_templates(cx, wk)?;
@@ -807,6 +848,15 @@ fn new_worker_class<'s>(
 
     let handle_obj = make_handle_obj(cx, wk, handle_id, thread_id, &name, limits)?;
     scope::hold(cx, Held::Handle(handle_id), "WORKER", handle_obj)?;
+    let mut own = [false; 3];
+    for (name, own) in ["stdin", "stdout", "stderr"].into_iter().zip(&mut own) {
+        let v = cx.get_v(options, name)?;
+        *own = cx.to_boolean(v);
+    }
+    let has_stdin = own.first().copied().unwrap_or(false);
+    let streams = stdio::open_parent(cx, k, handle_id, own)?;
+    let streams_key = wk.key(cx, Wk::ParentSideStdio)?;
+    cx.put(this, streams_key, streams.value())?;
     let handle_key = wk.key(cx, Wk::Handle)?;
     cx.put(this, handle_key, handle_obj)?;
 
@@ -863,8 +913,6 @@ fn new_worker_class<'s>(
             Local::number(f64::from(handle_id)),
             this,
         )?;
-        let count = wk.item(cx, Wk::LiveCount).as_int32().unwrap_or(0);
-        wk.put(cx, Wk::LiveCount, Local::int32(count + 1))?;
 
         let transfer_list = cx.new_array();
         cx.create_data_property_index_or_throw(transfer_list, 0, port_to_worker)?;
@@ -909,8 +957,12 @@ fn new_worker_class<'s>(
             argv,
             exec_argv,
             has_exec_argv,
+            has_env,
             env,
+            share_env: is_share_env,
+            track_fds,
             limits,
+            has_stdin,
         };
         if let Some(failed) = super::start_worker(
             cx,
@@ -932,10 +984,7 @@ fn new_worker_class<'s>(
         let err = cx.catch_exception(t)?;
         scope::let_go(cx, Held::Handle(handle_id));
         let live = ensure_live(cx, wk)?;
-        if cx.collection_delete(live, ObjectClass::Map, Local::number(f64::from(handle_id)))? {
-            let count = wk.item(cx, Wk::LiveCount).as_int32().unwrap_or(1);
-            wk.put(cx, Wk::LiveCount, Local::int32(count - 1))?;
-        }
+        cx.collection_delete(live, ObjectClass::Map, Local::number(f64::from(handle_id)))?;
         let handle_key = wk.key(cx, Wk::Handle)?;
         let port_key = wk.key(cx, Wk::PublicPort)?;
         cx.put(this, handle_key, Local::null())?;
@@ -1026,7 +1075,7 @@ fn emit_process_worker<'s>(
     call_method(cx, process, "emit", &[key, worker])
 }
 
-/// `[kOnExit](code, events, customErr)` (worker.js:249-259).
+/// `[kOnExit](code, events, customErr, customErrReason)` (worker.js:249-259).
 fn on_exit<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
@@ -1063,8 +1112,13 @@ fn on_exit<'s>(
 
     let custom_err = args.get(2);
     if !custom_err.is_undefined() {
-        let reason = cx.to_rust_string(custom_err)?;
-        let t = errors::throw_with(cx, Code::WorkerInitFailed, &[&reason]);
+        let name = cx.to_rust_string(custom_err)?;
+        let code = match name.as_str() {
+            "ERR_WORKER_OUT_OF_MEMORY" => Code::WorkerOutOfMemory,
+            _ => Code::WorkerInitFailed,
+        };
+        let reason = cx.to_rust_string(args.get(3))?;
+        let t = errors::throw_with(cx, code, &[&reason]);
         let err_obj = cx.catch_exception(t)?;
         let err_key = cx.key("error").value();
         call_method(cx, this, "emit", &[err_key, err_obj])?;
@@ -1103,6 +1157,26 @@ fn on_message<'s>(
             let key = cx.key("error").value();
             call_method(cx, this, "emit", &[key, err])
         }
+        "stdio" => {
+            let k = wk.object(cx, Wk::K)?;
+            if let (Some(ps), Some(list)) = (streams_of(cx, wk, this)?, args.get(1).as_array()) {
+                stdio::arrived(cx, k, ps, list)?;
+            }
+            Ok(Local::undefined())
+        }
+        "more" => {
+            let k = wk.object(cx, Wk::K)?;
+            if let Some(ps) = streams_of(cx, wk, this)? {
+                stdio::stdin_more(cx, k, ps)?;
+            }
+            Ok(Local::undefined())
+        }
+        "answer" => {
+            if let (Some(ps), Some(parts)) = (streams_of(cx, wk, this)?, args.get(1).as_array()) {
+                answered(cx, ps, parts)?;
+            }
+            Ok(Local::undefined())
+        }
         _ => {
             let t = errors::throw_with(cx, Code::WorkerUnserializableError, &[]);
             let err = cx.catch_exception(t)?;
@@ -1124,6 +1198,10 @@ fn dispose<'s>(
     let port_key = wk.key(cx, Wk::PublicPort)?;
     cx.put(this, handle_key, Local::null())?;
     cx.put(this, port_key, Local::null())?;
+    if let Some(ps) = streams_of(cx, wk, this)? {
+        stdio::close_parent(cx, ps)?;
+        reject_questions(cx, ps)?;
+    }
     Ok(Local::undefined())
 }
 
@@ -1325,30 +1403,29 @@ fn get_thread_name<'s>(
 }
 
 fn get_stdin<'s>(
-    _cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Ok(Local::null())
+    let wk = Data::of(cx, &args)?;
+    let ps = streams_of(cx, wk, this)?;
+    Ok(ps.map_or(Local::undefined(), |ps| ps.item(cx, Ps::Stdin)))
 }
 
-fn get_stdout<'s>(
+/// The getters of `stdout` (1) and `stderr` (2).
+fn get_output<'s, const FD: usize>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Err(method_not_implemented(cx, "worker.stdout"))
-}
-
-fn get_stderr<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Err(method_not_implemented(cx, "worker.stderr"))
+    let wk = Data::of(cx, &args)?;
+    let k = wk.object(cx, Wk::K)?;
+    match streams_of(cx, wk, this)? {
+        Some(ps) => stdio::output(cx, k, ps, FD),
+        None => Ok(Local::undefined()),
+    }
 }
 
 fn get_resource_limits<'s>(
@@ -1372,49 +1449,246 @@ fn get_resource_limits<'s>(
     Ok(make_limits_obj(cx, wk, &vals)?.into())
 }
 
-fn get_heap_snapshot<'s>(
+// ---- questions to the worker ------------------------------------------------------------------------------
+
+/// The handle of a worker that runs.
+fn running<'s>(cx: &mut Cx<'s>, wk: Data<'s>, this: Local<'s>) -> JsResult<Option<u32>> {
+    let key = wk.key(cx, Wk::Handle)?;
+    let handle = js::get_key(cx, this, key)?;
+    match handle.is_undefined_or_null() {
+        true => Ok(None),
+        false => handle_id(cx, handle),
+    }
+}
+
+/// A promise that is rejected with ERR_WORKER_NOT_RUNNING.
+fn not_running<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+    let p = flow::promise_of(cx, |cx| {
+        Err(errors::throw_with(cx, Code::WorkerNotRunning, &[]))
+    })?;
+    Ok(p.into())
+}
+
+/// Asks the worker; the promise gets what `read` makes of the answer and `extra`.
+fn ask<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
+    this: Local<'s>,
+    args: &Args<'s>,
+    question: Question,
+    extra: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Err(method_not_implemented(cx, "worker.getHeapSnapshot()"))
+    let wk = Data::of(cx, args)?;
+    let (Some(id), Some(ps)) = (running(cx, wk, this)?, streams_of(cx, wk, this)?) else {
+        return not_running(cx);
+    };
+    let number = wk.item(cx, Wk::LastQuestion).as_int32().unwrap_or(0) + 1;
+    wk.put(cx, Wk::LastQuestion, Local::int32(number))?;
+    if !threads::ask(&*shared(cx)?, id, number as u32, question) {
+        return not_running(cx);
+    }
+    let proto = cx.intrinsic(IntrinsicId::PromisePrototype);
+    let promise = cx.new_promise(proto);
+    let waits = match ps.item(cx, Ps::Questions).as_object() {
+        Some(waits) => waits,
+        None => {
+            let waits = cx.new_collection(Local::null(), ObjectClass::Map);
+            ps.put(cx, Ps::Questions, waits)?;
+            waits
+        }
+    };
+    let kind = Local::boolean(question == Question::Cpu);
+    let parts = cx.new_record(&[promise.into(), kind, extra]);
+    cx.collection_set(waits, ObjectClass::Map, Local::int32(number), parts)?;
+    Ok(promise.into())
+}
+
+/// Rejects all pending `getHeapStatistics()` / `cpuUsage()` promises on worker exit/dispose.
+fn reject_questions<'s>(cx: &mut Cx<'s>, ps: Data<'s>) -> JsResult<()> {
+    let Some(waits) = ps.item(cx, Ps::Questions).as_object() else {
+        return Ok(());
+    };
+    ps.put(cx, Ps::Questions, Local::undefined())?;
+    let mut cursor = cx.collection_cursor(waits, ObjectClass::Map)?;
+    while let Some((_, asked)) = cx.collection_next(&mut cursor) {
+        if let Some(asked) = asked.as_array()
+            && let Some(promise) = cx.dense_element(asked, 0).and_then(|v| v.as_object())
+        {
+            let t = errors::throw_with(cx, Code::WorkerNotRunning, &[]);
+            let e = cx.catch_exception(t)?;
+            cx.reject_promise(promise, e);
+        }
+    }
+    cx.collection_clear(waits, ObjectClass::Map)?;
+    Ok(())
+}
+
+/// `[number, numbers]`, the answer to a question.
+fn answered<'s>(cx: &mut Cx<'s>, ps: Data<'s>, parts: Local<'s, JsArray>) -> JsResult<()> {
+    let at = |cx: &Cx<'s>, of: Local<'s, JsArray>, i| {
+        cx.dense_element(of, i).unwrap_or(Local::undefined())
+    };
+    let (number, list) = (at(cx, parts, 0), at(cx, parts, 1));
+    let Some(waits) = ps.item(cx, Ps::Questions).as_object() else {
+        return Ok(());
+    };
+    let Some(asked) = cx
+        .collection_get(waits, ObjectClass::Map, number)?
+        .and_then(|v| v.as_array())
+    else {
+        return Ok(());
+    };
+    cx.collection_delete(waits, ObjectClass::Map, number)?;
+    let mut numbers: Vec<f64> = Vec::new();
+    if let Some(list) = list.as_array() {
+        while let Some(v) = cx.dense_element(list, numbers.len() as u64) {
+            numbers.push(v.as_number().unwrap_or(0.0));
+        }
+    }
+    let Some(promise) = at(cx, asked, 0).as_object() else {
+        return Ok(());
+    };
+    let (is_cpu, extra) = (at(cx, asked, 1), at(cx, asked, 2));
+    let value = match (js::truthy(cx, is_cpu), numbers.as_slice()) {
+        (true, [user, system]) => cpu_times(cx, [*user, *system], extra),
+        (true, [errno, ..]) => {
+            let errno = *errno as i32;
+            Err(errors::throw_uv_exception(
+                cx,
+                errno,
+                "uv_getrusage_thread",
+                None,
+                None,
+            ))
+        }
+        _ => v8::heap_object(cx, &numbers),
+    };
+    match value {
+        Ok(v) => cx.resolve_pending(promise, v),
+        Err(t) => {
+            let e = cx.catch_exception(t)?;
+            cx.reject_promise(promise, e);
+            Ok(())
+        }
+    }
+}
+
+/// `{ user, system }`, less the numbers of `before`.
+fn cpu_times<'s>(cx: &mut Cx<'s>, now: [f64; 2], before: Local<'s>) -> JsResult<Local<'s>> {
+    let o = cx.new_object();
+    for (name, n) in ["user", "system"].into_iter().zip(now) {
+        let old = match js::truthy(cx, before) {
+            true => {
+                let v = js::get(cx, before, name)?;
+                cx.to_number(v)?
+            }
+            false => 0.0,
+        };
+        cx.create_data_property_or_throw(o, name, Local::number(n - old))?;
+    }
+    Ok(o.into())
 }
 
 fn get_heap_statistics<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Err(method_not_implemented(cx, "worker.getHeapStatistics()"))
+    ask(cx, this, &args, Question::Heap, Local::undefined())
 }
 
+/// `cpuUsage(prev)`.
 fn cpu_usage<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Err(method_not_implemented(cx, "worker.cpuUsage()"))
+    let prev = args.get(0);
+    if js::truthy(cx, prev) {
+        validate::object(cx, prev, "prev".into(), 0)?;
+        for (name, full) in [("user", "prev.user"), ("system", "prev.system")] {
+            let v = js::get(cx, prev, name)?;
+            validate::number(cx, v, full.into(), Some(0.0), Some(MAX_SAFE))?;
+        }
+    }
+    ask(cx, this, &args, Question::Cpu, prev)
 }
 
+/// `Number.MAX_SAFE_INTEGER`.
+const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
+
+/// `getHeapSnapshot(options)`: a stream of the snapshot that `v8.getHeapSnapshot` gives.
+fn get_heap_snapshot<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let wk = Data::of(cx, &args)?;
+    let k = wk.object(cx, Wk::K)?;
+    v8::snapshot_options(cx, args.get(0))?;
+    if running(cx, wk, this)?.is_none() {
+        return not_running(cx);
+    }
+    Ok(flow::promise_of(cx, |cx| v8::snapshot_stream(cx, k))?.into())
+}
+
+/// `startCpuProfile()`: a handle with `stop()`.
 fn start_cpu_profile<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Err(method_not_implemented(cx, "worker.startCpuProfile()"))
+    let wk = Data::of(cx, &args)?;
+    if running(cx, wk, this)?.is_none() {
+        return not_running(cx);
+    }
+    let k = wk.object(cx, Wk::K)?;
+    Ok(flow::promise_of(cx, |cx| v8::worker_profile(cx, k, false))?.into())
 }
 
+/// `startHeapProfile()`: one at a time for a worker.
 fn start_heap_profile<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Err(method_not_implemented(cx, "worker.startHeapProfile()"))
+    let wk = Data::of(cx, &args)?;
+    let Some(ps) = streams_of(cx, wk, this)? else {
+        return not_running(cx);
+    };
+    if running(cx, wk, this)?.is_none() {
+        return not_running(cx);
+    }
+    let k = wk.object(cx, Wk::K)?;
+    let old = ps.item(cx, Ps::HeapProfile);
+    let p = flow::promise_of(cx, |cx| {
+        if v8::profile_runs(cx, k, old)? {
+            return Err(errors::throw_with(cx, Code::HeapProfileStarted, &[]));
+        }
+        let handle = v8::worker_profile(cx, k, true)?;
+        ps.put(cx, Ps::HeapProfile, handle)?;
+        Ok(handle)
+    })?;
+    Ok(p.into())
+}
+
+/// Throws ERR_WORKER_INVALID_EXEC_ARGV for the options `bad`.
+fn refuse(cx: &mut Cx<'_>, what: &str, bad: Vec<String>) -> JsResult<()> {
+    match bad.is_empty() {
+        true => Ok(()),
+        false => {
+            let bad = bad.join(", ");
+            Err(errors::throw_with(
+                cx,
+                Code::WorkerInvalidExecArgv,
+                &[what, &bad],
+            ))
+        }
+    }
 }
 
 /// `worker.performance.eventLoopUtilization(util1, util2)` (worker.js:404-410).
@@ -1435,23 +1709,13 @@ fn event_loop_utilization<'s>(
     } else {
         Local::null()
     };
-    let r = if !online || !cx.to_boolean(handle) {
-        let zero = Local::int32(0);
-        if let Some(like) = wk.like(cx, Wk::LikeZeroElu)
-            && let Some(o) = cx.new_object_from(like, &[zero, zero, zero])
-        {
-            o.into()
-        } else {
-            let o = cx.new_object();
-            cx.create_data_property_or_throw(o, "idle", zero)?;
-            cx.create_data_property_or_throw(o, "active", zero)?;
-            cx.create_data_property_or_throw(o, "utilization", zero)?;
-            o.into()
-        }
+    let values = if !online || !cx.to_boolean(handle) {
+        [Local::int32(0); 3]
     } else {
         let id = handle_id(cx, handle)?;
         let (start, idle) = super::worker_idle(cx, id)?;
         perf_hooks::utilization(cx, start, idle, args.get(0), args.get(1))?
     };
-    Ok(js::made(this, nt, r))
+    let r = wk.new_like(cx, Wk::LikeZeroElu, &perf_hooks::UTILIZATION, &values)?;
+    Ok(js::made(this, nt, r.into()))
 }

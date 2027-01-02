@@ -1,0 +1,209 @@
+"*" ["a.js","b.ts","c","e","empty","lx","n m","node_modules","u","x"]
+"**" [".","a.js","b.ts","c","c/1.txt","c/10.txt","c/2.txt","e","e/!i.js","e/$.js","e/(h).js","e/-.js","e/].js","e/^.js","e/f+g.js","empty","lx","n m","n m/[q].js","n m/{w}.js","node_modules","node_modules/p","node_modules/p/index.js","node_modules/p/lib","node_modules/p/lib/a.js","u","u/é.js","u/日本.js","x","x/a.js","x/loop","x/y","x/y/a.js","x/y/z","x/y/z/a b.txt","x/y/z/deep.js"]
+"**/*.js" ["a.js","e/!i.js","e/$.js","e/(h).js","e/-.js","e/].js","e/^.js","e/f+g.js","n m/[q].js","n m/{w}.js","node_modules/p/index.js","node_modules/p/lib/a.js","u/é.js","u/日本.js","x/a.js","x/y/a.js","x/y/z/deep.js"]
+"*.js" ["a.js"]
+"*.{js,ts}" ["a.js","b.ts"]
+"{a,b}.*" ["a.js","b.ts"]
+"**/a.js" ["a.js","node_modules/p/lib/a.js","x/a.js","x/y/a.js"]
+"x/**" ["x","x/a.js","x/loop","x/y","x/y/a.js","x/y/z","x/y/z/a b.txt","x/y/z/deep.js"]
+"x/**/a.js" ["x/a.js","x/y/a.js"]
+"x/*/a.js" ["x/y/a.js"]
+"./*.js" ["a.js"]
+"../*" ["../r"]
+"**/" [".","c","e","empty","n m","node_modules","node_modules/p","node_modules/p/lib","u","x","x/y","x/y/z"]
+"*/" ["c","e","empty","n m","node_modules","u","x"]
+"x/" ["x"]
+"x" ["x"]
+"nope" []
+"nope/**" []
+"[ab].*" ["a.js","b.ts"]
+"[!a].*" ["b.ts"]
+"[^a].*" ["b.ts"]
+"[a-b].?s" ["a.js","b.ts"]
+"?.js" ["a.js"]
+".*" [".hid"]
+"**/.*" [".hid","x/.h"]
+"**/.*/**" ["x/.h","x/.h/a.js"]
+".hid" [".hid"]
+"" []
+"." []
+".." []
+"./" []
+"**/**" [".","a.js","b.ts","c","c/1.txt","c/10.txt","c/2.txt","e","e/!i.js","e/$.js","e/(h).js","e/-.js","e/].js","e/^.js","e/f+g.js","empty","lx","n m","n m/[q].js","n m/{w}.js","node_modules","node_modules/p","node_modules/p/index.js","node_modules/p/lib","node_modules/p/lib/a.js","u","u/é.js","u/日本.js","x","x/a.js","x/loop","x/y","x/y/a.js","x/y/z","x/y/z/a b.txt","x/y/z/deep.js"]
+"**/**/a.js" ["a.js","node_modules/p/lib/a.js","x/a.js","x/y/a.js"]
+"**/x/**/a.js" ["x/a.js","x/y/a.js"]
+"x/../a.js" ["a.js"]
+"x/./a.js" ["x/a.js"]
+"./x/..//a.js" ["a.js"]
+"x//a.js" ["x/a.js"]
+"{x,c}/**/*.{js,txt}" ["c/1.txt","c/10.txt","c/2.txt","x/a.js","x/y/a.js","x/y/z/a b.txt","x/y/z/deep.js"]
+"c/{1..3}.txt" ["c/1.txt","c/2.txt"]
+"c/{1..10..3}.txt" ["c/1.txt","c/10.txt"]
+"c/[0-9]*.txt" ["c/1.txt","c/10.txt","c/2.txt"]
+"c/[[:digit:]].txt" ["c/1.txt","c/2.txt"]
+"+(a|b).*" ["a.js","b.ts"]
+"@(a|b).*" ["a.js","b.ts"]
+"!(a).*" ["b.ts"]
+"*(a).js" ["a.js"]
+"?(a).js" ["a.js"]
+"n m/[[]q].js" ["n m/[q].js"]
+"u/*" ["u/é.js","u/日本.js"]
+"u/[é].js" ["u/é.js"]
+"u/??.js" ["u/日本.js"]
+"e/*" ["e/!i.js","e/$.js","e/(h).js","e/-.js","e/].js","e/^.js","e/f+g.js"]
+"e/!i.js" ["e/!i.js"]
+"!a.js" []
+"#a" []
+"**/z" ["x/y/z"]
+"**/z/*" ["x/y/z/a b.txt","x/y/z/deep.js"]
+"empty/*" []
+"empty/**" ["empty"]
+"*/*/" ["node_modules/p","x/y"]
+"a.js/" []
+"a.js/*" []
+"**/{deep,a}.js" ["a.js","node_modules/p/lib/a.js","x/a.js","x/y/a.js","x/y/z/deep.js"]
+"{,x/}a.js" ["a.js","x/a.js"]
+"x/{y,y/z}/*" ["x/y/a.js","x/y/z","x/y/z/a b.txt","x/y/z/deep.js"]
+"**/*{a,b}*" ["a.js","b.ts","node_modules/p/lib","node_modules/p/lib/a.js","x/a.js","x/y/a.js","x/y/z/a b.txt"]
+"x/**/.." [".","x","x/y"]
+"x/../*" ["a.js","b.ts","c","e","empty","lx","n m","node_modules","u","x"]
+"**/*/a.js" ["node_modules/p/lib/a.js","x/a.js","x/y/a.js"]
+"{a.js" []
+"a.js}" []
+"[a.js" []
+"[]a].js" ["a.js"]
+"[" []
+"(" []
+"**.js" ["a.js"]
+"x**/a.js" ["x/a.js"]
+"***/a.js" ["x/a.js"]
+"lx/*" ["lx/a.js","lx/loop","lx/y"]
+"lx/**" ["lx","lx/a.js","lx/loop","lx/y","lx/y/a.js","lx/y/z","lx/y/z/a b.txt","lx/y/z/deep.js"]
+"**/loop/**" []
+"**/loop" ["x/loop"]
+"<R>/*.js" ["<R>/a.js"]
+"<R>/x/**/a.js" ["<R>/x/a.js","<R>/x/y/a.js"]
+D "*" ["a.js|<R>|falsefalse","b.ts|<R>|falsefalse","c|<R>|truefalse","empty|<R>|truefalse","e|<R>|truefalse","lx|<R>|falsetrue","n m|<R>|truefalse","node_modules|<R>|truefalse","u|<R>|truefalse","x|<R>|truefalse"]
+D "{a,b}.*" ["a.js|<R>|falsefalse","b.ts|<R>|falsefalse"]
+D "./*.js" ["a.js|<R>|falsefalse"]
+D "x" ["x|<R>|truefalse"]
+D "[^a].*" ["b.ts|<R>|falsefalse"]
+D "**/.*/**" [".h|<R>/x|truefalse","a.js|<R>/x/.h|falsefalse"]
+D "./" []
+D "x/./a.js" ["a.js|<R>/x|falsefalse"]
+D "c/{1..10..3}.txt" ["1.txt|<R>/c|falsefalse","10.txt|<R>/c|falsefalse"]
+D "!(a).*" ["b.ts|<R>|falsefalse"]
+D "u/[é].js" ["é.js|<R>/u|falsefalse"]
+D "#a" []
+D "*/*/" ["p|<R>/node_modules|truefalse","y|<R>/x|truefalse"]
+D "x/{y,y/z}/*" ["a b.txt|<R>/x/y/z|falsefalse","a.js|<R>/x/y|falsefalse","deep.js|<R>/x/y/z|falsefalse","z|<R>/x/y|truefalse"]
+D "{a.js" []
+D "(" []
+D "lx/*" ["a.js|<R>/lx|falsefalse","loop|<R>/lx|falsetrue","y|<R>/lx|truefalse"]
+D "lx/**" ["a b.txt|<R>/lx/y/z|falsefalse","a.js|<R>/lx/y|falsefalse","a.js|<R>/lx|falsefalse","deep.js|<R>/lx/y/z|falsefalse","loop|<R>/lx|falsetrue","lx|<R>|falsetrue","y|<R>/lx|truefalse","z|<R>/lx/y|truefalse"]
+D "**/loop/**" []
+D "**/loop" ["loop|<R>/x|falsetrue"]
+D "<R>/*.js" ["a.js|<R>|falsefalse"]
+D "<R>/x/**/a.js" ["a.js|<R>/x/y|falsefalse","a.js|<R>/x|falsefalse"]
+[[],[],["e/!i.js"],["x/a.js","x/loop","x/y"]]
+args [] TypeError ERR_INVALID_ARG_TYPE The "patterns" argument must be of type string. Received undefined
+args [ null ] TypeError ERR_INVALID_ARG_TYPE The "patterns" argument must be an instance of Array. Received null
+args [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "patterns" argument must be of type string. Received type number (1)
+args [ [ '*.js', 1 ] ] TypeError ERR_INVALID_ARG_TYPE The "patterns[1]" argument must be of type string. Received type number (1)
+args [ [] ] []
+args [ [ 'a.js', '*.ts' ] ] [ 'a.js', 'b.ts' ]
+args [ '*.js', null ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+args [ '*.js', 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+args [ '*.js', { cwd: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "paths[0]" argument must be of type string. Received type number (1)
+args url [ 'a.js' ]
+args [ '*.js', { cwd: '<R>/nope' } ] []
+args [ '*.js', { cwd: '<R>', exclude: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.exclude" property must be of type function or string[]. Received type number (1)
+args [ '*', { cwd: '<R>', exclude: [ '*.js' ] } ] [ 'b.ts', 'c', 'e', 'empty', 'lx', 'n m', 'node_modules', 'u', 'x' ]
+args [ '**/*.js', { cwd: '<R>', exclude: [ 'x/**', 'node_modules' ] } ] [
+  'a.js',       'e/!i.js',
+  'e/$.js',     'e/(h).js',
+  'e/-.js',     'e/].js',
+  'e/^.js',     'e/f+g.js',
+  'n m/[q].js', 'n m/{w}.js',
+  'u/é.js',     'u/日本.js'
+]
+args [ '**', { cwd: '<R>', exclude: [ '**' ] } ] [ '.' ]
+args [ '*.js', { cwd: '<R>', exclude: [ 1 ] } ] TypeError ERR_INVALID_ARG_TYPE The "options.exclude[0]" property must be of type string. Received type number (1)
+args [ '*.js', { cwd: '<R>', exclude: 'a.js' } ] TypeError ERR_INVALID_ARG_TYPE The "options.exclude" property must be of type function or string[]. Received type string ('a.js')
+args [ '*.js', { cwd: '<R>', withFileTypes: 1 } ] [ 'a.js|<R>|falsefalse' ]
+args [ '**/*.js', { cwd: '<R>', exclude: [Function: exclude] } ] []
+args [ 'x/**/a.js', { cwd: '<R>', exclude: [ '**/y' ] } ] [ 'x/a.js' ]
+args [ 'x/**/a.js', { cwd: '<R>', exclude: [ 'x/y/' ] } ] [ 'x/a.js' ]
+args [ '**/a.js', { cwd: '<R>', exclude: [ './x' ] } ] [ 'a.js', 'node_modules/p/lib/a.js' ]
+args [ '**/a.js', { cwd: '<R>', exclude: [ '<R>/x' ] } ] [ 'a.js', 'node_modules/p/lib/a.js' ]
+args [ '**/a.js', { cwd: '<R>', exclude: [ '!x' ] } ] [ 'a.js', 'node_modules/p/lib/a.js', 'x/a.js', 'x/y/a.js' ]
+!i.js,$.js,(h).js,-.js,1.txt,10.txt,2.txt,[q].js,].js,^.js,a.js,a.js,b.ts,c,c,e,e,empty,empty,f+g.js,loop,lx,n m,n m,node_modules,u,u,x,x,y,{w}.js,é.js,日本.js
+functiona b.txt,functiona.js,functiona.js,functiondeep.js,functionloop,functionx,functiony,functiony,functionz,functionz
+throws Error undefined ex
+glob [] TypeError ERR_INVALID_ARG_TYPE The "cb" argument must be of type function. Received undefined
+glob [ 'x' ] TypeError ERR_INVALID_ARG_TYPE The "cb" argument must be of type function. Received undefined
+glob [ 'x', {} ] TypeError ERR_INVALID_ARG_TYPE The "cb" argument must be of type function. Received undefined
+glob [ 'x', 1 ] TypeError ERR_INVALID_ARG_TYPE The "cb" argument must be of type function. Received undefined
+glob [ 1, [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "patterns" argument must be of type string. Received type number (1)
+glob [ 'x', null, [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+glob [ 'x', { exclude: 5 }, [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "options.exclude" property must be of type function or string[]. Received type number (5)
+sync end
+cb null [ 'a.js' ]
+[object AsyncGenerator] function function
+[
+  'a.js',
+  'e/!i.js',
+  'e/$.js',
+  'e/(h).js',
+  'e/-.js',
+  'e/].js',
+  'e/^.js',
+  'e/f+g.js',
+  'n m/[q].js',
+  'n m/{w}.js',
+  'node_modules/p/index.js',
+  'node_modules/p/lib/a.js',
+  'u/é.js',
+  'u/日本.js',
+  'x/a.js',
+  'x/y/a.js',
+  'x/y/z/deep.js'
+]
+{ value: 7, done: true } { value: undefined, done: true }
+ERR_INVALID_ARG_TYPE The "patterns" argument must be of type string. Received type number (1)
+late
+1 35
+a a true,true,true
+a/b a/* true,true,true
+a/b/c a/** true,true,true
+a a/** false,false,false
+.a * false,false,false
+a/.b a/* false,false,false
+a/.b ** false,false,false
+a [a-c] true,true,true
+d [!a-c] true,true,true
+ab a? true,true,true
+a.js *.{js,ts} true,true,true
+  true,true,true
+a  false,false,false
+A a false,false,false
+a/ a true,true,true
+./a a false,false,false
+a//b a/b true,true,true
+a/../b b true,true,true
+ab +(a|b) true,true,true
+é ? true,true,true
+x/y/z **/z true,true,true
+x/y/z x/**/z true,true,true
+x/z x/**/z true,true,true
+a {a,b} true,true,true
+{a} {a} true,true,true
+a] a] true,true,true
+a !b false,false,false
+!a !a true,true,true
+mg TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received undefined
+mg TypeError ERR_INVALID_ARG_TYPE The "pattern" argument must be of type string. Received undefined
+mg TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received type number (1)
+mg TypeError ERR_INVALID_ARG_TYPE The "pattern" argument must be of type string. Received type number (1)
+long TypeError undefined pattern is too long
+braces false

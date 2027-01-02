@@ -683,13 +683,14 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           results of v24.22.1. No recorded source commit (the file comment
           names the parts that differ). The decoders are ep9's own Rust
           (web/codec.rs).
-          crates/ep9_rt/src/node/vm/mod.rs, script.rs and function.rs (node:vm
-          of ep9_rt, map M4 W8, in Rust): lib/vm.js, getHostDefinedOptionId of
-          lib/internal/vm.js, and the arguments of the class ContextifyScript
-          of src/node_contextify.cc. Read from the sources in the node v24.22.1
-          binary; no recorded source commit. The sandbox sync (context.rs), the
-          arrow lines (arrow.rs) and the compileFunction wrapper are ep9's own
-          code.
+          crates/ep9_rt/src/node/vm/mod.rs, script.rs, function.rs and context.rs
+          (node:vm of ep9_rt, map M4 W8, in Rust): lib/vm.js,
+          getHostDefinedOptionId of lib/internal/vm.js, and of
+          src/node_contextify.cc the arguments of the class ContextifyScript and
+          the steps of the property interceptors of a context. Read from the
+          sources in the node v24.22.1 binary; no recorded source commit. The
+          arrow lines (arrow.rs), the cached data (cached.rs) and the
+          compileFunction wrapper are ep9's own code.
           crates/ep9_rt/src/clone/domexception.rs (the global DOMException of
           ep9_rt, map M4 W6 piece P1 CLONE, in Rust), from
           lib/internal/per_context/domexception.js (the class, its getters, the code
@@ -766,6 +767,26 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           lib/internal/repl/history.js, in Rust); util/width.rs
           (getStringWidth) and util/system.rs (getCallSites, the names of the
           system errors);
+          stream/operators.rs, stream/compose.rs, stream/duplexify.rs and
+          lib/stream_operators.ts (the operators of Readable.prototype,
+          stream.compose, stream.duplexPair, Duplex.from, from
+          lib/internal/streams/operators.js, compose.js, duplexpair.js and
+          duplexify.js);
+          util/mime.rs, util/parse_args.rs, util/rate.rs and util/more.rs (from
+          lib/internal/mime.js, lib/internal/util/parse_args/,
+          lib/internal/util/debounce.js, throttle.js and diff.js,
+          lib/internal/abort_controller.js and lib/util.js, in Rust);
+          console_class.rs (the class Console, from
+          lib/internal/console/constructor.js, in Rust);
+          fs/glob/walk.rs and lib/fs_glob.ts (fs.glob in its three forms, from
+          lib/internal/fs/glob.js);
+          perf_hooks.rs and perf_hooks/ (node:perf_hooks, from lib/perf_hooks.js,
+          lib/internal/perf/, lib/internal/histogram.js, src/histogram.h and
+          src/histogram.cc, in Rust; hdr.rs and special.rs: the entries
+          HdrHistogram and fdlibm below);
+          v8.rs and v8/ (node:v8, from lib/v8.js, lib/internal/heap_utils.js,
+          lib/internal/promise_hooks.js, lib/internal/v8/startup_snapshot.js and
+          src/node_serdes.cc, in Rust);
           abort.rs (AbortController and AbortSignal, in Rust);
           worker_threads.rs and worker_threads/io.rs (in Rust: node:worker_threads,
           from node's lib/internal/worker/io.js, lib/worker_threads.js and
@@ -780,7 +801,15 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           hasColors, in Rust); os.rs (node:os, in Rust); and
           lib/node_config.json (process.config);
           worker/class.rs (in Rust: the class Worker, from node's
-          lib/internal/worker.js).
+          lib/internal/worker.js); worker/stdio.rs, worker/threads.rs and
+          worker/exec_argv.rs (in Rust: the streams of a worker,
+          postMessageToThread and the check of execArgv, from
+          lib/internal/worker/io.js, lib/internal/worker/messaging.js,
+          src/node_worker.cc and the tables of src/node_options.cc);
+          worker_threads/locks.rs and worker_threads/moved.rs (in Rust: the web
+          locks and moveMessagePortToContext, from lib/internal/locks.js,
+          src/node_locks.cc, src/node_messaging.cc and
+          lib/internal/per_context/messageport.js).
           The modules that the plugins of Rolldown load, read the same way:
           crates/ep9_rt/src/node/querystring.rs (node:querystring in Rust);
           crates/ep9_rt/src/node/url_legacy.rs (url.parse, url.format,
@@ -1106,9 +1135,9 @@ minimatch (Blue Oak Model License 1.0.0), brace-expansion and balanced-match (MI
 Project:  minimatch 10.2.6, the isaacs/minimatch repository on GitHub, with the
           packages brace-expansion and balanced-match inside its bundle (node's
           deps/minimatch/index.js, v24.22.1)
-Ported:   crates/ep9_rt/src/node/fs/glob.rs (in Rust): the patterns of the option
-          ignore of fs.watch, with the options that node gives. No recorded
-          source commit: ep9 read node's file.
+Ported:   crates/ep9_rt/src/node/fs/glob.rs (in Rust): the patterns of fs.glob, of
+          path.matchesGlob and of the option ignore of fs.watch, with the options
+          that node gives. No recorded source commit: ep9 read node's file.
 Copyright: minimatch: "Each contributor licenses you to do everything with this
           software that would otherwise infringe that contributor's copyright in
           it." brace-expansion and balanced-match: "Copyright Julian Gruber",
@@ -1706,14 +1735,72 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ----------------------------------------------------------------------
 
+HdrHistogram (BSD-2-Clause)
+---------------------------
+
+Project:  HdrHistogram_c, the HdrHistogram/HdrHistogram_c repository on GitHub
+          (node's deps/histogram, v24.22.1)
+Ported:   crates/ep9_rt/src/node/perf_hooks/hdr.rs (in Rust): the places of the
+          counts of a histogram, its percentiles, mean and deviation. No recorded
+          source commit.
+Copyright: the code was written by Gil Tene, Michael Barker and Matt Warren, and
+          released to the public domain (CC0 1.0). For who wants the "BSD"
+          license in its place, it is also given under the BSD 2-Clause License,
+          which ep9 takes:
+
+----------------------------------------------------------------------
+Copyright (c) 2012, 2013, 2014 Gil Tene
+Copyright (c) 2014 Michael Barker
+Copyright (c) 2014 Matt Warren
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+THE POSSIBILITY OF SUCH DAMAGE.
+----------------------------------------------------------------------
+
+fdlibm (Sun notice)
+-------------------
+
+Project:  fdlibm by Sun Microsystems, as FreeBSD's lib/msun has it
+Ported:   crates/ep9_rt/src/node/perf_hooks/special.rs (in Rust): erfc
+          (s_erf.c) and lgamma (e_lgamma_r.c), for the tests that compare two
+          histograms. exp, log and log1p are those of crates/ep9_math (the entry
+          CORE-MATH above).
+
+----------------------------------------------------------------------
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+----------------------------------------------------------------------
+
 Planned entries (added by the PR that ports the code; not in the tree yet)
 ==========================================================================
 
 - V8 (BSD-3-Clause): fixed-dtoa, bignum-dtoa,
   DoubleToRadixCString, src/bigint: lines in the V8 entry above. (RX1, the
   irregexp port, is in the V8 entry since M7-P4.)
-- fdlibm (Sun notice "provided that this notice is preserved"), if any
-  fdlibm-derived file is ported.
 - pxfm 0.1.30 (BSD-3-Clause OR Apache-2.0; ep9 takes the BSD-3-Clause side):
   seed of the correctly rounded functions in crates/ep9_math (H36), where a
   later port uses it (every correctly rounded function so far is a direct

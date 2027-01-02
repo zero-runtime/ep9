@@ -31,6 +31,7 @@ use ep9_vm::{
     Local, ObjectClass, WellKnownSymbol,
 };
 
+use super::errors::validate;
 use super::event_target::data::Data;
 use super::event_target::target::{self, slot};
 use super::event_target::{Ev, INSPECT, LazyGlobal, data_of, event, fail, item, js, lazy_names};
@@ -170,6 +171,98 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     cx.create_data_property_or_throw(record, "AbortController", controller)?;
     cx.create_data_property_or_throw(record, "AbortSignal", class)?;
     Ok(record.into())
+}
+
+/// `aborted(signal, resource)` of `node:util`: a promise that the abort resolves, as long as `resource` lives.
+pub(super) fn when_aborted<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    signal: Local<'s>,
+    resource: Local<'s>,
+) -> JsResult<Local<'s>> {
+    super::get(cx, k, RECORD)?;
+    let d = data_of(cx, k)?;
+    if !is_signal(cx, d, signal)? {
+        return Err(fail::webidl(cx, "signal is not of type AbortSignal."));
+    }
+    let any = validate::ALLOW_ARRAY | validate::ALLOW_FUNCTION;
+    validate::object(cx, resource, "resource".into(), any)?;
+    let proto = cx.intrinsic(IntrinsicId::PromisePrototype);
+    let promise = cx.new_promise(proto);
+    let is_over = js::get(cx, signal, "aborted")?;
+    if js::truthy(cx, is_over) {
+        cx.resolve_pending(promise, Local::undefined())?;
+        return Ok(promise.into());
+    }
+    let f = cx.new_builtin_closure(resolve_first, "", 1, promise);
+    let abort = d.item(cx, Ev::KeyAbort);
+    let options = target::Options::weak_once(resource);
+    target::add(cx, d, signal, (abort, f.into()), &options)?;
+    Ok(promise.into())
+}
+
+/// An abort of `signal` aborts `controller` too, as long as `owner` lives.
+pub(super) fn forward<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    signal: Local<'s>,
+    controller: Local<'s>,
+    owner: Local<'s>,
+) -> JsResult<()> {
+    let d = data_of(cx, k)?;
+    let data = cx.new_record(&[controller]);
+    let f = cx.new_builtin_closure(abort_it, "", 0, data);
+    let abort = d.item(cx, Ev::KeyAbort);
+    target::add(
+        cx,
+        d,
+        signal,
+        (abort, f.into()),
+        &target::Options::weak_once(owner),
+    )?;
+    Ok(())
+}
+
+/// The closure data has the controller.
+fn abort_it<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let record = cx.closure_data(args.callee()).as_array();
+    let Some(controller) = record.and_then(|r| cx.record_item(r, 0)) else {
+        return Ok(Local::undefined());
+    };
+    let f = js::get(cx, controller, "abort")?;
+    fail::call(cx, f, controller, &[], "ac.abort")
+}
+
+/// The closure data is the promise; the argument is its value.
+fn resolve_first<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if let Some(promise) = cx.closure_data(args.callee()).as_object() {
+        cx.resolve_pending(promise, args.get(0))?;
+    }
+    Ok(Local::undefined())
+}
+
+/// `transferableAbortSignal(signal)`: the check, and the mark.
+pub(super) fn make_transferable<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    signal: Local<'s>,
+) -> JsResult<()> {
+    super::get(cx, k, RECORD)?;
+    let d = data_of(cx, k)?;
+    if signal.is_undefined_or_null() || !is_signal(cx, d, signal)? {
+        return Err(fail::arg_type(cx, "signal", "AbortSignal", signal));
+    }
+    Ok(())
 }
 
 /// `n.unref(timeout)`: the timer does not keep the event loop alive (the option `ref: false` of

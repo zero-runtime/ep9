@@ -61,7 +61,9 @@ use crate::net::sock::Pass;
 use crate::net::udp::UdpPass;
 use crate::node::async_hooks;
 use crate::node::async_hooks::scope::{self, Held};
-use crate::node::{addon, dgram, last_calls, line, net, process, timers, worker, worker_threads};
+use crate::node::{
+    addon, dgram, last_calls, line, net, perf_hooks, process, timers, worker, worker_threads,
+};
 use crate::runtime::line::STDIN_NAME;
 use crate::serve;
 use crate::state::ExitState;
@@ -481,6 +483,19 @@ impl<'a> VmHost<'a> {
     /// a request has ended.
     fn end_turn(&mut self) {
         self.iso.end_turn();
+        if self.shared.perf.take_gc_probe_recheck() && self.shared.perf.has_active_probes() {
+            let _ = self.iso.with_cx(|cx| {
+                cx.clear_dead_stack();
+                cx.collect_garbage();
+                perf_hooks::sweep_probes(cx, &self.shared);
+                Ok(())
+            });
+        } else if self.shared.perf.has_active_probes() {
+            let _ = self.iso.with_cx(|cx| {
+                perf_hooks::sweep_probes(cx, &self.shared);
+                Ok(())
+            });
+        }
         addon::after_turn(self.iso, &self.shared.addons);
         if serve::take_over(&self.shared) {
             self.iso.request_ended();
@@ -704,12 +719,35 @@ impl<'a> VmHost<'a> {
         Turn::Continue
     }
 
-    /// The events of the worker with the handle `id`: a turn for each.
-    fn worker_events(&mut self, id: u32) -> Turn {
-        match worker::take(&self.shared, id) {
-            Some(work) => self.turn(|cx, k| worker::deliver(cx, k, id, &work)),
-            None => Turn::Continue,
+    /// The events of the worker with the handle `id`, a turn for each: what it wrote and told, and for `end` one error
+    /// or its end behind them.
+    fn worker_events(&mut self, id: u32, end: bool) -> Turn {
+        // (a worker that writes on and on does not hold the loop)
+        let most = worker::waiting(&self.shared, id);
+        for _ in 0..most {
+            let Some(work) = worker::take(&self.shared, id, end) else {
+                return Turn::Continue;
+            };
+            let last = work.is_end();
+            match self.turn(|cx, k| worker::deliver(cx, k, id, &work)) {
+                Turn::Continue if last => break,
+                Turn::Continue => {}
+                stop => return stop,
+            }
         }
+        worker::later(&self.shared, id);
+        Turn::Continue
+    }
+
+    /// What other threads have sent to this runtime, a turn for each.
+    fn thread_events(&mut self) -> Turn {
+        for d in worker::threads::take(&self.shared) {
+            match self.turn(|cx, k| worker::threads::received(cx, k, d)) {
+                Turn::Continue => {}
+                stop => return stop,
+            }
+        }
+        Turn::Continue
     }
 
     /// The last turn of a run: `f` (the `exit` event), guarded, with no drain after it. In a worker the
@@ -981,7 +1019,7 @@ impl TurnHost for VmHost<'_> {
                 }
                 self.turn(|cx, _| serve::forget(cx))
             }
-            Task::Timer(id) => self.turn(|cx, k| timers::run_timer(cx, k, id)),
+            Task::Timer(id) => self.immediate_turn(|cx, k| timers::run_timer(cx, k, id)),
             Task::Immediate(id) if id & SLOT == 0 => {
                 if self.shared.hooks.counts.takes(id) {
                     let shared = Rc::clone(&self.shared);
@@ -1012,7 +1050,9 @@ impl TurnHost for VmHost<'_> {
                 }
             }
             // (a worker, a port, a child and its streams have handles; no number is used twice)
-            Task::Wake(id) if self.shared.workers.has(id) => self.worker_events(id),
+            Task::Wake(id) if self.shared.workers.has(id) => self.worker_events(id, false),
+            Task::First(id) => self.worker_events(id, true),
+            Task::Wake(id) if worker::threads::is_control(&self.shared, id) => self.thread_events(),
             Task::Close(id) if self.shared.workers.has(id) => {
                 worker::closed(&self.shared, id);
                 Turn::Continue
@@ -1088,12 +1128,19 @@ impl TurnHost for VmHost<'_> {
             return false;
         }
         self.iso.trim_idle();
+        if self.shared.perf.has_active_probes() {
+            let _ = self.iso.with_cx(|cx| {
+                perf_hooks::sweep_probes(cx, &self.shared);
+                Ok(())
+            });
+        }
         true
     }
 
     fn polled(&mut self) -> Turn {
         match self.shared.inspect.get() {
             Some(inspector) if inspector.has_items() => self.serve_debugger(),
+            _ if self.shared.perf.hears_gc() => self.turn(perf_hooks::take_gcs),
             _ => Turn::Continue,
         }
     }

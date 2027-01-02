@@ -438,6 +438,13 @@ impl Memory {
         self.small
     }
 
+    /// The bytes of all small pages in use, the shape pages too: [`Memory::small_pages`] without its walk.
+    pub(crate) fn small_bytes(&self) -> usize {
+        let pages = self.small + self.shape_next - self.shape_free.len();
+        debug_assert_eq!(pages, self.small_pages().count());
+        pages * PAGE_SIZE
+    }
+
     /// Upper bound on cached small-page bytes that freeing ordinary small pages can reach under the
     /// current `cache_cap.max_pages` and `keep_peak` (`Memory::free_small_page`).
     pub(crate) fn max_cacheable_bytes(&self) -> usize {

@@ -363,7 +363,7 @@ fn the_flows_run_the_same_with_no_fast_path() {
 fn a_borrow_across_a_call_into_js_panics() {
     host!(hold(cx, _this, a) {
         let shared = crate::state::current().expect("a runtime");
-        let _held = shared.refused.borrow();
+        let _held = shared.late_main.borrow();
         if a.get(1).is_undefined() {
             return cx.call(a.get(0), Local::undefined(), &[]);
         }
@@ -398,7 +398,7 @@ fn a_borrow_across_a_call_into_js_panics() {
     for found in found.join().unwrap() {
         let text = found.downcast_ref::<String>().expect("a text");
         assert!(text.contains("H40 rule 12"), "{text}");
-        assert!(text.contains("refused"), "{text}");
+        assert!(text.contains("late_main"), "{text}");
     }
 }
 

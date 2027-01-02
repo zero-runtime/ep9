@@ -549,69 +549,13 @@ impl Flow for LoadReporter {
     }
 }
 
-/// What node's `duplexify` says of an object that is no stream.
-const NO_REPORTER: [&str; 9] = [
-    "Blob",
-    "ReadableStream",
-    "WritableStream",
-    "Stream",
-    "Iterable",
-    "AsyncIterable",
-    "Function",
-    "{ readable, writable } pair",
-    "Promise",
-];
-
-/// node's `isNodeStream`.
-fn is_stream<'s>(cx: &mut Cx<'s>, v: V<'s>) -> JsResult<bool> {
-    if !v.is_object() {
-        return Ok(false);
-    }
-    let on = calls::read(cx, v, "on")?.is_callable();
-    Ok(on
-        && (calls::read(cx, v, "write")?.is_callable()
-            || calls::read(cx, v, "pipe")?.is_callable()))
-}
-
-/// `compose(source, reporter).pipe(destination)`. A function gets a stream of its own to read from.
+/// `compose(source, reporter).pipe(destination)`.
 pub(super) fn pipe_reporter<'s>(
     cx: &mut Cx<'s>,
     source: V<'s>,
     [reporter, destination]: [V<'s>; 2],
 ) -> JsResult<()> {
-    let stream = super::module(cx, "node:stream")?;
-    if !reporter.is_callable() {
-        if !is_stream(cx, reporter)? {
-            return Err(tree::arg_type(cx, "body", &NO_REPORTER, reporter));
-        }
-        let out = invoke(cx, source, "pipe", &[reporter])?;
-        invoke(cx, out, "pipe", &[destination])?;
-        return Ok(());
-    }
-    let class = calls::read(cx, stream, "PassThrough")?;
-    let options = object(cx, &[("objectMode", Local::boolean(true))])?;
-    let own = calls::construct(cx, class, &[options.into()])?;
-    invoke(cx, source, "pipe", &[own])?;
-    let texts = calls::call(cx, reporter, none(), &[own])?;
-    if cx.is_promise(texts) {
-        // (an async function: it writes by itself)
-        return Ok(());
-    }
-    let mut is_list = false;
-    if !texts.is_undefined_or_null() {
-        for name in ["asyncIterator", "iterator"] {
-            let symbol = crate::node::inspect::sym_well_known(cx, name)?;
-            is_list |= cx.get_v(texts, symbol)?.is_callable();
-        }
-    }
-    if !is_list {
-        let want = "Iterable, AsyncIterable or AsyncFunction";
-        return Err(crate::node::errors::invalid_return_value(
-            cx, want, "body", texts,
-        ));
-    }
-    let class = calls::read(cx, stream, "Readable")?;
-    let out = invoke(cx, class, "from", &[texts])?;
+    let out = super::call_of(cx, "node:stream", "compose", &[source, reporter])?;
     invoke(cx, out, "pipe", &[destination])?;
     Ok(())
 }

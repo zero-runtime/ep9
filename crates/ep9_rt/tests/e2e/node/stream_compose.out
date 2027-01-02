@@ -1,0 +1,43 @@
+compose [ 'BHEJ!' ]
+compose one true
+compose  TypeError ERR_MISSING_ARGS The "streams" argument must be specified undefined
+compose Number TypeError ERR_INVALID_ARG_TYPE The "body" argument must be of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, AsyncIterable, or Promise or { readable, writable } pair. Received type number (1) undefined
+compose  TypeError ERR_INVALID_ARG_TYPE The "body" argument must be of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, AsyncIterable, or Promise or { readable, writable } pair. Received null undefined
+compose Function TypeError ERR_INVALID_RETURN_VALUE Expected Iterable, AsyncIterable or AsyncFunction to be returned from the "body" function but got type number (1). undefined
+compose Function TypeError ERR_INVALID_RETURN_VALUE Expected Iterable, AsyncIterable or AsyncFunction to be returned from the "body" function but got undefined. undefined
+compose AsyncFunction [ 'Duplexify', false, true, 'w' ]
+compose Readable,Readable TypeError ERR_INVALID_ARG_VALUE The argument 'streams[1]' must be writable. Received Readable {
+  _events: {
+    close: undefined,
+    error: undefined,
+    data: undefined,
+    end: undefined,
+    readable: undef... undefined
+compose Writable,Readable TypeError ERR_INVALID_ARG_VALUE The argument 'streams[0]' must be readable. Received Writable {
+  _events: {
+    close: undefined,
+    error: undefined,
+    prefinish: undefined,
+    finish: undefined,
+    drain: ... undefined
+compose Readable,Number TypeError ERR_INVALID_ARG_TYPE The "body" argument must be of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, AsyncIterable, or Promise or { readable, writable } pair. Received type number (5) undefined
+ev AbortError ABORT_ERR The operation was aborted
+ev TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)
+compose Function,PassThrough [
+  'Duplex',
+  true,
+  true,
+  'TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)'
+]
+compose Object TypeError ERR_INVALID_ARG_TYPE The "body" argument must be of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, AsyncIterable, or Promise or { readable, writable } pair. Received an instance of Object undefined
+compose String [ 'Duplexify', true, false, [ 'abc' ] ]
+compose Array [ 'Duplexify', true, false, [ 1, 2 ] ]
+compose Promise [ 'Duplexify', true, false, [ 3 ] ]
+data a
+compose error Error undefined mid
+compose close
+er Error undefined gone
+cl
+true
+[ 'aa', 'bb' ]
+compose signal AbortError ABORT_ERR The operation was aborted AbortError 20 This operation was aborted

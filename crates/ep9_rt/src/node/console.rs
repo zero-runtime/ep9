@@ -4,8 +4,8 @@
 //! `util.formatWithOptions` call it too) on `inspect.rs`. On a terminal, or with FORCE_COLOR, the
 //! values have colors (`colored`). A write goes to the file at once if no program can see a
 //! difference, else through `process.stdout` or `process.stderr` (`stdio.rs`).
-//! `table`, `time`, `count`, `group` and `trace` are in `console_state.rs`. Not here yet: the
-//! `Console` class.
+//! `table`, `time`, `count`, `group` and `trace` are in `console_state.rs`, the class `Console` in
+//! `console_class.rs`.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -20,7 +20,7 @@ use ep9_vm::{
 };
 
 use super::inspect::{self, Options, bigint_text, has_builtin_to_string, number_text};
-use super::{console_state, diagnostics_channel, object_of, shared};
+use super::{console_class, console_state, diagnostics_channel, shared};
 
 /// Cached `K.mods["ep9:inspect"]` record and pre-interned `"defaults"`, `"colors"`, and
 /// `"numericSeparator"` keys so hot `util.format` calls avoid `K.mods` lookups and key interning
@@ -68,7 +68,7 @@ const FAST_JSON_FIELDS: usize = 16;
 
 /// The methods that [`log`] runs. Their channels have the names of the first five: `console.log` ..
 const LOGS: usize = 6;
-const CHANNELS: [&str; LOGS - 1] = [
+pub(super) const CHANNELS: [&str; LOGS - 1] = [
     "console.log",
     "console.info",
     "console.debug",
@@ -82,9 +82,34 @@ const AT: i32 = 2;
 pub(super) const STDOUT: i32 = 1;
 pub(super) const STDERR: i32 = 2;
 
-pub(crate) fn make<'s>(cx: &mut Cx<'s>, _k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
-    let c = cx.new_object();
-    let table: [(&str, i32); LOGS] = [
+/// node's order of the members.
+const ORDER: [&str; 19] = [
+    "log",
+    "info",
+    "debug",
+    "warn",
+    "error",
+    "dir",
+    "time",
+    "timeEnd",
+    "timeLog",
+    "trace",
+    "assert",
+    "clear",
+    "count",
+    "countReset",
+    "group",
+    "groupEnd",
+    "table",
+    "dirxml",
+    "groupCollapsed",
+];
+
+pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
+    // (an empty object is between it and Object.prototype: the console standard)
+    let proto = cx.new_object();
+    let c = cx.new_object_with_proto(proto);
+    let logs: [(&str, i32); LOGS] = [
         ("log", STDOUT),
         ("info", STDOUT),
         ("debug", STDOUT),
@@ -92,21 +117,20 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, _k: Local<'s, JsObject>) -> JsResult<Loc
         ("warn", STDERR),
         ("dirxml", STDOUT),
     ];
-    for (i, (name, fd)) in (0..).zip(table) {
-        let f = cx.new_builtin_closure(log, name, 0, Local::int32(fd | i << AT));
-        cx.create_data_property_or_throw(c, name, f)?;
-    }
     let more: [(&str, u32, HostFn); 2] = [("dir", 0, dir), ("assert", 0, assert)];
-    let extra = object_of(cx, &more, Local::undefined())?;
-    for (name, _, _) in more {
-        let f = cx.get(extra, name)?;
+    for name in ORDER {
+        let f = if let Some((i, (_, fd))) = (0..).zip(logs).find(|(_, (n, _))| *n == name) {
+            cx.new_builtin_closure(log, name, 0, Local::int32(fd | i << AT))
+        } else {
+            let mut rest = more.iter().chain(&console_state::METHODS);
+            let Some((_, len, f)) = rest.find(|(n, ..)| *n == name) else {
+                continue;
+            };
+            cx.new_builtin_closure(*f, name, *len, Local::undefined())
+        };
         cx.create_data_property_or_throw(c, name, f)?;
     }
-    let state = object_of(cx, &console_state::METHODS, Local::undefined())?;
-    for (name, _, _) in console_state::METHODS {
-        let f = cx.get(state, name)?;
-        cx.create_data_property_or_throw(c, name, f)?;
-    }
+    console_class::add(cx, k, c)?;
     let tag = inspect::sym_well_known(cx, "toStringTag")?;
     let name = cx.new_string("console")?;
     cx.define_property_or_throw(
@@ -126,6 +150,9 @@ pub(super) fn write_line(cx: &mut Cx<'_>, fd: i32, mut text: String) -> JsResult
         text = format!("{spaces}{}", text.replace('\n', &format!("\n{spaces}")));
     }
     text.push('\n');
+    if rt.console.own.get() != 0 && console_class::write_own(cx, &rt, fd, &text)? {
+        return Ok(());
+    }
     // (to the file at once, or through the stream that the program has in `process`)
     super::stdio::print(cx, &rt, fd, &text)
 }

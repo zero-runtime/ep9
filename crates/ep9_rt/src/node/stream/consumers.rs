@@ -1,24 +1,36 @@
-//! Port of Node.js v24.22.1 `lib/stream/consumers.js` (`text()`, MIT: `THIRD-PARTY-LICENSE`),
-//! implemented as an F2 [`crate::flow::Flow`] state machine over `Cx::get_async_iterator`,
+//! Port of Node.js v24.22.1 `lib/stream/consumers.js` (MIT: `THIRD-PARTY-LICENSE`),
+//! implemented as F2 [`crate::flow::Flow`] state machines over `Cx::get_async_iterator`,
 //! `Cx::await_host`, and `Cx::async_iterator_close`.
+//!
+//! node collects the chunks in a `Blob`. ep9 has none yet: [`Collect`] makes the same bytes, and `blob()` throws.
 
 use ep9_vm::{
-    Args, Cx, HostTable, JsObject, JsResult, JsString, Local, PropAttrs, ToPrimitiveHint,
+    Args, Cx, HostTable, IntrinsicId, JsArray, JsObject, JsResult, JsString, Local, PropAttrs,
+    ToPrimitiveHint,
 };
 
 use super::data::{StreamData, StreamItem, call_method, make_literal};
 use crate::flow::{self, Flow, FlowState, Got, Next};
-use crate::keep;
+use crate::node::buffer;
+use crate::node::errors::{self, Code};
+use crate::{keep, web};
 
 const FILE_CONSUMERS: &str = "node:stream/consumers";
 
 #[cold]
 fn consumers_table(t: &mut HostTable) {
     t.file(FILE_CONSUMERS);
-    t.method("text", 1, consumers_text).attrs(PropAttrs::ALL);
+    let all = PropAttrs::ALL;
+    t.method("arrayBuffer", 1, collect::<ARRAY_BUFFER>)
+        .attrs(all);
+    t.method("blob", 1, blob).attrs(all);
+    t.method("buffer", 1, collect::<BUFFER>).attrs(all);
+    t.method("bytes", 1, collect::<BYTES>).attrs(all);
+    t.method("text", 1, consumers_text).attrs(all);
+    t.method("json", 1, json).attrs(all);
 }
 
-/// Builds the `node:stream/consumers` exports object (`{ text }`).
+/// Builds the `node:stream/consumers` exports object.
 #[cold]
 pub(super) fn make_consumers<'s>(
     cx: &mut Cx<'s>,
@@ -188,5 +200,141 @@ fn consumers_text<'s>(
         (args.callee(), this),
         &[d.value(), args.get(0), u, u, u, u, u],
     )?;
+    Ok(p.into())
+}
+
+// ---- the bytes -------------------------------------------------------------------------------------------
+
+const ARRAY_BUFFER: u8 = 0;
+const BUFFER: u8 = 1;
+const BYTES: u8 = 2;
+
+/// `arrayBuffer(stream)`, `buffer(stream)` and `bytes(stream)`.
+fn collect<'s, const KIND: u8>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let d = StreamData::of(cx, &args)?;
+    let none = Local::undefined();
+    let kind = Local::int32(i32::from(KIND));
+    let items = [d.value(), args.get(0), none, none, none, kind];
+    Ok(flow::start::<Collect>(cx, (args.callee(), this), &items)?.into())
+}
+
+/// Items: 0 the data, 1 the stream, 2 the chunks, 3 and 4 the loop, 5 the kind.
+struct Collect;
+
+impl Flow for Collect {
+    fn step<'s>(cx: &mut Cx<'s>, s: FlowState<'s>, at: u32, got: Got<'s>) -> JsResult<Next<'s>> {
+        if at == 0 {
+            let chunks = cx.new_array();
+            s.set(cx, 2, chunks);
+            let stream = s.get(cx, 1);
+            s.iterate(cx, 3, stream)?;
+            return s.next(cx, 3, 1);
+        }
+        let Some(chunks) = s.get(cx, 2).as_array() else {
+            return Ok(flow::done(Local::undefined()));
+        };
+        if let Some(chunk) = flow::step_value(cx, got)? {
+            let n = cx.array_length(chunks).unwrap_or(0);
+            cx.create_data_property_index_or_throw(chunks, n, chunk)?;
+            return s.next(cx, 3, 1);
+        }
+        let d = StreamData::from_local(cx, s.get(cx, 0))?;
+        let kind = s.get(cx, 5).as_int32().unwrap_or(0);
+        let made = join(cx, d, chunks, u8::try_from(kind).unwrap_or(0))?;
+        Ok(flow::done(made))
+    }
+}
+
+/// The bytes of all chunks: those of a buffer or a view, and the UTF-8 of each other value.
+fn join<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    chunks: Local<'s, JsArray>,
+    kind: u8,
+) -> JsResult<Local<'s>> {
+    let mut all: Vec<u8> = Vec::new();
+    for i in 0..cx.array_length(chunks).unwrap_or(0) {
+        let chunk = cx.get_index(chunks, i)?;
+        if let Some((from, at, len)) = web::buffer_source(cx, chunk)? {
+            let mut part: Vec<u8> = Vec::new();
+            cx.read_buffer_bytes(from, at, len, &mut part)?;
+            all.extend_from_slice(&part);
+            continue;
+        }
+        let text = cx.to_string(chunk)?;
+        let flat = cx.flatten(text)?;
+        let mut part: Vec<u8> = Vec::new();
+        let (bytes, _) = web::utf8_of(cx.string_units(flat), &mut part);
+        all.extend_from_slice(bytes);
+    }
+    if kind == BUFFER {
+        let k = d.object(cx, StreamItem::Keep)?;
+        return buffer::new_buffer(cx, k, &all);
+    }
+    let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
+    let len = all.len() as u64;
+    let made = cx.allocate_array_buffer(proto, len, None)?;
+    cx.write_buffer_bytes(made, 0, &all)?;
+    if kind == ARRAY_BUFFER {
+        return Ok(made.into());
+    }
+    let proto = cx.intrinsic(IntrinsicId::Uint8ArrayPrototype);
+    Ok(cx.new_typed_array(proto, UINT8, made, 0, Some(len))?.into())
+}
+
+/// The element type of `Cx::new_typed_array`.
+const UINT8: u8 = 1;
+
+// ---- json, blob ------------------------------------------------------------------------------------------
+
+/// `json(stream)`.
+fn json<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let d = StreamData::of(cx, &args)?;
+    let items = [d.value(), args.get(0)];
+    Ok(flow::start::<Json>(cx, (args.callee(), this), &items)?.into())
+}
+
+/// Items: 0 the data, 1 the stream.
+struct Json;
+
+impl Flow for Json {
+    fn step<'s>(cx: &mut Cx<'s>, s: FlowState<'s>, at: u32, got: Got<'s>) -> JsResult<Next<'s>> {
+        let (data, stream, u) = (s.get(cx, 0), s.get(cx, 1), Local::undefined());
+        if at == 0 {
+            let origin = (stream, u);
+            let items = [data, stream, u, u, u, u, u];
+            return Ok(flow::wait(
+                flow::start::<ConsumersText>(cx, origin, &items)?,
+                1,
+            ));
+        }
+        let text = got.value(cx)?;
+        let d = StreamData::from_local(cx, data)?;
+        let k = d.object(cx, StreamItem::Keep)?;
+        let parse = keep::json_parse(cx, k)?;
+        Ok(flow::done(cx.call(parse, u, &[text])?))
+    }
+}
+
+fn blob<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let p = flow::promise_of(cx, |cx| {
+        let what = ["stream/consumers.blob()"];
+        Err(errors::throw_with(cx, Code::MethodNotImplemented, &what))
+    })?;
     Ok(p.into())
 }

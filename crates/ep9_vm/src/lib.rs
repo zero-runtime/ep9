@@ -90,6 +90,7 @@ mod function_info;
 mod fuse;
 mod generator;
 mod global;
+mod guard;
 mod handle_stack;
 mod host;
 mod ic;
@@ -157,8 +158,8 @@ mod tests;
 
 pub use abi::{
     Args, ArgsBuilder, ArrayIterKind, CollectionCursor, Cx, DenseFind, DenseShift, Downcast,
-    FlatStr, HostFn, IntoKey, IteratorRecord, JsArray, JsFunction, JsKey, JsObject, JsString,
-    JsSymbol, JsValue, Local, MatchRecord, ObjectClass, PrimitiveType, PromiseCapability,
+    FlatStr, HostFn, IntoKey, IteratorPart, IteratorRecord, JsArray, JsFunction, JsKey, JsObject,
+    JsString, JsSymbol, JsValue, Local, MatchRecord, ObjectClass, PrimitiveType, PromiseCapability,
     PromiseCombination, PromiseCombinator, PromiseEvent, PromiseHook, PromiseListState,
     PromiseRejectionOperation, PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest,
     ScratchList, SharedBlockRef, StackFrame, StackHooks, ThrownAt, ToPrimitiveHint,
@@ -324,7 +325,9 @@ pub fn regexp_code_made(iso: &Isolate) -> Option<u32> {
 // The table form of a class or a module of host functions (HH-10, `abi/host_class.rs`).
 pub use abi::{HostDataForm, HostForm, HostKey, HostMember, HostTable, HostTableFn};
 // The steps of a host flow (HH-18, `abi/host_flow.rs`).
+pub use abi::HeapSizes;
 pub use abi::HostStep;
+pub use guard::{GlobalHooks, Guarded};
 // The fields of an object behind one look at its shape (HH-10, `abi/host_props.rs`).
 pub use abi::{Fields, Puts, ReadSite};
 // Native code of a unit that a function gets with its feedback vector: `unit_hot.rs`,

@@ -1,0 +1,7 @@
+[null,["10.0.0.1"]]
+[{"address":"10.0.0.1","ttl":7}]
+ENOTFOUND
+[null,["10.0.0.1"]]
+queryA dns true true {"host":"a.example","ttl":false,"result":["10.0.0.1"]}
+queryA dns true true {"host":"b.example","ttl":true,"result":[{"address":"10.0.0.1","ttl":7}]}
+queryA dns true true {"host":"c.example","ttl":false,"result":["10.0.0.1"]}

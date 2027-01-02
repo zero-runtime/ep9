@@ -10,29 +10,21 @@
 //! keeps each unit it runs until the isolate drops (`Runtime::units` only grows; route RT-UNIT-FREE, ep9_vm): each
 //! run of one `vm.Script` adds a unit.
 //!
-//! The import() policy (node 24.22.1): while a script runs, a nested 3-hook module host
-//! (`Cx::with_module_text_host`, H40 rule 10) rejects the import() calls whose referrer is the script's file with
-//! node's text and code (no option: ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING; a function: node 24 without
-//! `--experimental-vm-modules`, ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG). Any other referrer (the main program's
-//! code that the script calls), and every import() of `USE_MAIN_CONTEXT_DEFAULT_LOADER`, goes to the ep9_rt loader,
-//! as in the turn's host. An import() that runs after the script returns (a function of the script called later, a
-//! job, a timer), and one in the function of compileFunction, is in the turn's host: the ep9_rt loader (a gap: the
-//! VM keeps no host data per script, so the policy cannot follow the code; route RT-VM-IMPORT, ep9_vm). The check
-//! is by the referrer's file name only: with a vm file name that is also the name of a module of the program
-//! (`filename: __filename` in a CommonJS module), the import() calls of that module are refused too while the
-//! script runs.
-
-use std::rc::Rc;
+//! The import() policy (node 24.22.1): a script with no `importModuleDynamically`, or with a function there, runs with
+//! a referrer of its own ([`referrer`]; `Cx::run_script_of`), and the loader rejects each `import()` that comes with it
+//! ([`refused_import`]), at any time: ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING, or for a function, as node 24 without
+//! `--experimental-vm-modules`, ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG. Code of `USE_MAIN_CONTEXT_DEFAULT_LOADER`
+//! has its file name as the referrer, and its `import()` goes to the ep9_rt loader.
 
 use ep9_bytecode::{FunctionCtorKind, VerifiedUnit};
 use ep9_frontend::{CodegenError, CompileError, CompileOptions, Strictness};
 use ep9_vm::{Cx, ErrorKind, JsObject, JsResult, JsString, Local, Throw};
 
 use super::arrow::{self, Mark, SourcePlace};
-use super::{Data, VmItem};
+use super::{Data, VmItem, cached};
 use crate::load::{self, Compile};
 use crate::module::units::{self, UnitKey, UnitKind};
-use crate::module::{Hooks, ResolveError, named_token};
+use crate::module::{ResolveError, named_token};
 use crate::node::errors::validate;
 use crate::node::shared;
 
@@ -63,7 +55,7 @@ pub(crate) struct Compiled {
     pub(super) import: Import,
 }
 
-/// What import() does in a script's code while the script runs (see the module doc).
+/// What import() does in the code of a script (see the module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Import {
     /// `constants.USE_MAIN_CONTEXT_DEFAULT_LOADER`: the ep9_rt loader.
@@ -209,34 +201,30 @@ fn compile_in<'s>(
     Err(NoUnit { thrown, mark })
 }
 
-/// Runs `f` in a nested 3-hook module host: the hooks of the turn (the ep9_rt loader), but an
-/// import() whose referrer is `file` is rejected unless `policy` is [`Import::Main`].
-fn with_import<'s, R>(
-    cx: &mut Cx<'s>,
-    policy: Import,
-    file: &str,
-    f: impl FnOnce(&mut Cx<'s>) -> JsResult<R>,
-) -> JsResult<R> {
-    let hooks = Hooks::new(Rc::clone(&shared(cx)?.loader));
-    let refuse = match policy {
-        Import::Main => None,
-        Import::Flag => Some(IMPORT_FLAG),
-        Import::Missing => Some(IMPORT_MISSING),
+/// What stands in front of the file name in the referrer of a script whose `import()` is refused: no file name has a
+/// NUL.
+const REFERRERS: [(Import, &str); 2] = [
+    (Import::Missing, "\0vm-import-missing\0"),
+    (Import::Flag, "\0vm-import-flag\0"),
+];
+
+/// The referrer of the `import()` calls of a script, if it is not its file.
+fn referrer(policy: Import, file: &str) -> Option<String> {
+    let mark = REFERRERS.iter().find(|(p, _)| *p == policy);
+    mark.map(|(_, mark)| format!("{mark}{file}"))
+}
+
+/// The error for an `import()` with this referrer, if it comes from a script of `node:vm` that may not import.
+pub(crate) fn refused_import(referrer: &str) -> Option<ResolveError> {
+    if !referrer.starts_with('\0') {
+        return None;
+    }
+    let (policy, _) = REFERRERS.iter().find(|(_, m)| referrer.starts_with(m))?;
+    let (code, text) = match policy {
+        Import::Flag => IMPORT_FLAG,
+        _ => IMPORT_MISSING,
     };
-    let mut resolve = |r: &str, s: &str| match refuse {
-        Some((code, text)) if r == file => {
-            Err(hooks.fail(ResolveError::new(code, text.to_string())))
-        }
-        _ => hooks.resolve(r, s),
-    };
-    let mut load = |n: &str| hooks.load(n);
-    let mut text = |n: &str, t: &str| hooks.text(n, t);
-    // The hooks of the program do not run for an import that is refused (`custom::import_hook`).
-    let rt = shared(cx)?;
-    let before = rt.refused.replace(refuse.map(|_| file.to_string()));
-    let r = cx.with_module_text_host(&mut resolve, &mut load, &mut text, f);
-    rt.refused.replace(before);
-    r
+    Some(ResolveError::new(code, text.to_string()))
 }
 
 /// Runs `unit` as the script `file` in the realm of `global`. `head`: the characters of a wrapper at the start of
@@ -246,9 +234,19 @@ fn run_as<'s>(
     unit: VerifiedUnit,
     file: &str,
     global: Option<Local<'s, JsObject>>,
-    head: u32,
+    (head, import): (u32, Import),
 ) -> JsResult<Local<'s>> {
-    in_realm(cx, global, |cx| cx.run_script_in_wrapper(unit, file, head))
+    let referrer = referrer(import, file);
+    let main = cx.global();
+    let referrer = match (&referrer, global) {
+        (Some(name), _) => Some((name.as_str(), global.unwrap_or(main))),
+        // (the modules of the main loader are those of the main realm)
+        (None, Some(_)) => Some((file, main)),
+        (None, None) => None,
+    };
+    in_realm(cx, global, |cx| {
+        cx.run_script_of(unit, file, head, referrer)
+    })
 }
 
 /// The completion value of a script, run in the realm of `global` (`None`: the main realm) with its import() policy.
@@ -261,9 +259,7 @@ pub(super) fn run_unit<'s>(
     cx.check_native_stack()?;
     let file = script.place.file();
     let unit = script.unit.clone();
-    with_import(cx, script.import, file, |cx| {
-        run_as(cx, unit, file, global, 0)
-    })
+    run_as(cx, unit, file, global, (0, script.import))
 }
 
 /// The error of a failed compile, with the arrow lines of a SyntaxError.
@@ -315,9 +311,13 @@ pub(super) struct Wrapper<'a> {
     /// The parameters and the body.
     pub(super) params: &'a str,
     pub(super) body: &'a str,
+    pub(super) import: Import,
+    /// `produceCachedData`.
+    pub(super) produce: bool,
 }
 
-/// Compiles a wrapper script and runs it at once. Between the two, the body check: its SyntaxError is one of the
+/// Compiles a wrapper script (`ready`: its unit from cached data) and runs it at once: the function, and its cached
+/// data if the program wants it. Between the two, the body check: its SyntaxError is one of the
 /// realm of `global` and has no arrow. The unit cache keeps a wrapper only after its body passed the check
 /// ([`UnitKind::Function`]), so a hit runs at once. The check is a function of the key: one wrapper text comes from
 /// one pair of parameters and body, as `function.rs` builds it (`(function (` and the `with` levels, the parameters
@@ -328,8 +328,8 @@ pub(super) fn function<'s>(
     wrapper: &Wrapper<'_>,
     code: Local<'s, JsString>,
     place: &SourcePlace,
-    global: Option<Local<'s, JsObject>>,
-) -> JsResult<Local<'s>> {
+    (global, ready): (Option<Local<'s, JsObject>>, Option<VerifiedUnit>),
+) -> JsResult<(Local<'s>, Option<Vec<u8>>)> {
     let file = place.file();
     let key = UnitKey {
         kind: UnitKind::Function,
@@ -339,7 +339,8 @@ pub(super) fn function<'s>(
         text: wrapper.source,
     };
     let rt = shared(cx)?;
-    let unit = match units::cached(&rt.loader, &key) {
+    // (cached data is of a wrapper that passed the body check: the data has the hash of its whole text)
+    let unit = match ready.or_else(|| units::cached(&rt.loader, &key)) {
         Some(unit) => unit,
         None => {
             let unit = match compile_in(cx, wrapper.source, file, global) {
@@ -357,7 +358,9 @@ pub(super) fn function<'s>(
         }
     };
     cx.check_native_stack()?;
-    run_as(cx, unit, file, global, wrapper.head)
+    let bytes = wrapper.produce.then(|| cached::bytes(&unit));
+    let f = run_as(cx, unit, file, global, (wrapper.head, wrapper.import))?;
+    Ok((f, bytes))
 }
 
 /// compileFunction's body check: the message of the SyntaxError for the body `body` with the

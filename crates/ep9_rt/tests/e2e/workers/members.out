@@ -1,0 +1,31 @@
+1 nm null true true 50 3
+constructor,cpuUsage,getHeapSnapshot,getHeapStatistics,postMessage,ref,resourceLimits,startCpuProfile,startHeapProfile,stderr,stdin,stdout,terminate,threadId,threadName,unref
+cpuUsage undefined ok system,user
+cpuUsage null ok system,user
+cpuUsage 1 TypeError ERR_INVALID_ARG_TYPE The "prev" argument must be of type object. Received type number (1)
+cpuUsage {} TypeError ERR_INVALID_ARG_TYPE The "prev.user" property must be of type number. Received undefined
+cpuUsage {"user":1} TypeError ERR_INVALID_ARG_TYPE The "prev.system" property must be of type number. Received undefined
+cpuUsage {"user":-1,"system":1} RangeError ERR_OUT_OF_RANGE The value of "prev.user" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+cpuUsage {"user":"x","system":1} TypeError ERR_INVALID_ARG_TYPE The "prev.user" property must be of type number. Received type string ('x')
+cpuUsage {"user":1,"system":null} RangeError ERR_OUT_OF_RANGE The value of "prev.system" is out of range. It must be >= 0 && <= 9007199254740991. Received NaN
+cpuUsage {"user":0,"system":0} ok system,user
+heapstats ok does_zap_garbage,external_memory,heap_size_limit,malloced_memory,number_of_detached_contexts,number_of_native_contexts,peak_malloced_memory,total_available_size,total_global_handles_size,total_heap_size,total_heap_size_executable,total_physical_size,used_global_handles_size,used_heap_size
+snap TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+snap TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+snap TypeError ERR_INVALID_ARG_TYPE The "options.exposeInternals" property must be of type boolean. Received type string ('x')
+cpuprof ok 
+elu ok active,idle,utilization
+object [ 'eventLoopUtilization' ]
+DataCloneError 25 Object that needs transfer was found in message but not listed in transferList
+TypeError ERR_INVALID_ARG_TYPE Optional transferList argument must be an iterable
+TypeError ERR_INVALID_ARG_TYPE Optional options.transfer argument must be an iterable
+DataCloneError 25 Transfer list contains duplicate MessagePort
+TypeError ERR_MISSING_ARGS Not enough arguments to MessagePort.postMessage
+exit 1
+undefined
+-1 null {} null undefined
+dead cpuUsage Error ERR_WORKER_NOT_RUNNING Worker instance not running
+dead getHeapStatistics Error ERR_WORKER_NOT_RUNNING Worker instance not running
+dead getHeapSnapshot Error ERR_WORKER_NOT_RUNNING Worker instance not running
+dead startCpuProfile Error ERR_WORKER_NOT_RUNNING Worker instance not running
+undefined undefined undefined { idle: 0, active: 0, utilization: 0 }

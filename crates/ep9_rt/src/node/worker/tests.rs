@@ -33,9 +33,9 @@ fn a_link_goes_to_another_thread() {
     });
     assert!(link.wait(Instant::now() + Duration::from_secs(20)));
     t.join().expect("the other thread");
-    let events = std::mem::take(&mut super::lock(&link.state).events);
+    let mut events = std::mem::take(&mut super::lock(&link.state).events);
     assert!(matches!(
-        events.as_slice(),
+        events.make_contiguous(),
         [Event::Online, Event::Exit { code: 300, .. }]
     ));
 }
@@ -50,9 +50,9 @@ fn a_panic_on_the_thread_reaches_the_parent() {
     });
     assert!(link.wait(Instant::now() + Duration::from_secs(20)));
     assert!(t.join().is_err());
-    let events = std::mem::take(&mut super::lock(&link.state).events);
+    let mut events = std::mem::take(&mut super::lock(&link.state).events);
     assert!(matches!(
-        events.as_slice(),
+        events.make_contiguous(),
         [Event::Exit {
             code: 1,
             failed: Some(_)
@@ -186,79 +186,6 @@ fn the_end_of_a_runtime_frees_the_links() {
     );
     assert_eq!(status, 5);
     assert!(links.iter().all(|l| l.upgrade().is_none()));
-}
-
-/// Each option and method that is not built says so; nothing is ignored in silence.
-#[test]
-fn what_is_not_built_has_an_error_with_its_name() {
-    let (status, out, _) = run(
-        "const { SHARE_ENV } = require('worker_threads');\n\
-         const show = (f) => { try { f(); console.log('no error'); } catch (e) { console.log(e.code, e.message); } };\n\
-         for (const o of [{ stdin: true }, { stdout: true }, { stderr: true }, { env: SHARE_ENV }, { trackUnmanagedFds: false }])\n\
-           show(() => new Worker('1', { eval: true, ...o }));\n\
-         const w = new Worker('1', { eval: true });\n\
-         show(() => w.stdout);\n\
-         show(() => w.stderr);\n\
-         Promise.all(['getHeapSnapshot', 'getHeapStatistics', 'cpuUsage', 'startCpuProfile', 'startHeapProfile'].map(\n\
-           async (name) => { try { await w[name](); return 'no error'; } catch (e) { return `${e.code} ${e.message}`; } },\n\
-         )).then((all) => console.log(all.join('\\n')));\n",
-        children,
-    );
-    let names = [
-        "The option stdin of `new Worker()`",
-        "The option stdout of `new Worker()`",
-        "The option stderr of `new Worker()`",
-        "The option env: SHARE_ENV of `new Worker()`",
-        "The option trackUnmanagedFds: false of `new Worker()`",
-        "The worker.stdout method",
-        "The worker.stderr method",
-        "The worker.getHeapSnapshot() method",
-        "The worker.getHeapStatistics() method",
-        "The worker.cpuUsage() method",
-        "The worker.startCpuProfile() method",
-        "The worker.startHeapProfile() method",
-    ];
-    let line = |n: &&str| format!("ERR_METHOD_NOT_IMPLEMENTED {n} is not implemented\n");
-    let want = names.iter().map(line).collect::<String>();
-    assert_eq!((status, out), (0, want));
-}
-
-/// Unbuilt exports of `node:worker_threads` (`locks.request`, `locks.query`,
-/// `moveMessagePortToContext` on valid open port + vm context, `postMessageToThread` with another
-/// live worker) report `ERR_METHOD_NOT_IMPLEMENTED` naming themselves.
-#[test]
-fn worker_threads_unbuilt_exports_name_themselves() {
-    let (status, out, _) = run(
-        "const wt = require('worker_threads'), vm = require('vm');\n\
-         try { new wt.locks.constructor(); console.log('no error'); }\n\
-         catch (e) { console.log(e.code, e.message); }\n\
-         const ch = new MessageChannel(), ctx = vm.createContext({});\n\
-         try { wt.moveMessagePortToContext(ch.port1, ctx); console.log('no error'); }\n\
-         catch (e) { console.log(e.code, e.message); }\n\
-         ch.port1.close(); ch.port2.close();\n\
-         const w = new Worker('setInterval(() => {}, 1000)', { eval: true });\n\
-         (async () => {\n\
-           for (const p of [wt.locks.request('a', () => {}), wt.locks.query(), wt.postMessageToThread(w.threadId, 1)]) {\n\
-             try { await p; console.log('no error'); }\n\
-             catch (e) { console.log(e.code, e.message); }\n\
-           }\n\
-           await w.terminate();\n\
-         })();\n",
-        children,
-    );
-    let names = [
-        "The moveMessagePortToContext() method",
-        "The locks.request() method",
-        "The locks.query() method",
-        "The postMessageToThread() method",
-    ];
-    let mut want = String::from("ERR_ILLEGAL_CONSTRUCTOR Illegal constructor\n");
-    for n in names {
-        want.push_str(&format!(
-            "ERR_METHOD_NOT_IMPLEMENTED {n} is not implemented\n"
-        ));
-    }
-    assert_eq!((status, out), (0, want));
 }
 
 /// A file number of the parent is good for a write in a worker, as in node, and never names a file that the worker

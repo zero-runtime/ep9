@@ -52,6 +52,15 @@ mod iter_slot {
     pub const COUNT: usize = 3;
 }
 
+/// The part of an entry that an iterator of a Map or Set gives ([`Cx::collection_iterator_rest`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IteratorPart {
+    Key,
+    Item,
+    /// The Array of both.
+    Entry,
+}
+
 /// A walk over the entries of a Map or Set ([`Cx::collection_cursor`]): it sees the entries
 /// added during the walk and skips the deleted ones, also across a rehash or a `clear`.
 /// Stack-only (H20 R2): keep it in a Rust local, never in Rust heap memory.
@@ -507,6 +516,32 @@ impl<'s> Cx<'s> {
             object::slot_set(self.rt(), it, iter_slot::TABLE, UNDEFINED);
         }
         Ok(a)
+    }
+
+    /// A walk over what the Map or Set Iterator `it` has left, which does not move `it`, and the part of an entry
+    /// that `it` gives (what a debugger shows of an iterator). `None` for another value. Not a GC point.
+    pub fn collection_iterator_rest(
+        &self,
+        it: Local<'s, JsObject>,
+    ) -> Option<(IteratorPart, Option<CollectionCursor<'s>>)> {
+        let it = it.bits();
+        let class = object::slot_class(it)?;
+        let of = |c: ObjectClass| class == c.id();
+        if !of(ObjectClass::MapIterator) && !of(ObjectClass::SetIterator) {
+            return None;
+        }
+        let part = match int32_of(object::slot_get(it, iter_slot::KIND)) {
+            iter_kind::KEYS => IteratorPart::Key,
+            // (a Set has no value words)
+            iter_kind::VALUES if of(ObjectClass::SetIterator) => IteratorPart::Key,
+            iter_kind::VALUES => IteratorPart::Item,
+            _ => IteratorPart::Entry,
+        };
+        let cursor = place_of_iterator(it).map(|(table, index)| CollectionCursor {
+            table: Self::local(table),
+            index,
+        });
+        Some((part, cursor))
     }
 
     /// How many entries the Map or Set Iterator `it` has left. Not a GC point.

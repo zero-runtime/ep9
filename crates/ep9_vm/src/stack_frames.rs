@@ -553,6 +553,7 @@ fn number_of(word: u64) -> u64 {
 fn is_top(f: u64, receiver: u64) -> bool {
     matches!(receiver, UNDEFINED | NULL | HOLE)
         || receiver == object::record_get(object::function_realm(f), realmf::GLOBAL_OBJECT)
+        || crate::guard::is_guarded(receiver)
 }
 
 /// The name of the function `f`: its own data property `name` if that is a string, else the name that it
@@ -1626,7 +1627,7 @@ impl Frame {
         if !is_sloppy_call {
             return self.method_name();
         }
-        let global = rt.global();
+        let global = crate::guard::storage(rt.global());
         let name = self.function_name();
         let mut found = None;
         for i in 0..props::own_count(global) {

@@ -1,0 +1,86 @@
+ser undefined [ 'ff0f5f', undefined ]
+ser null [ 'ff0f30', null ]
+ser 1 [ 'ff0f4902', 1 ]
+ser -0 [ 'ff0f4e0000000000000080', -0 ]
+ser 1.5 [ 'ff0f4e000000000000f83f', 1.5 ]
+ser NaN [ 'ff0f4e000000000000f87f', NaN ]
+ser 1099511627776 [ 'ff0f4e0000000000007042', 1099511627776 ]
+ser 10n [ 'ff0f5a100a00000000000000', 10n ]
+ser -1180591620717411303424n [ 'ff0f5a2100000000000000004000000000000000', -1180591620717411303424n ]
+ser 'abc' [ 'ff0f2203616263', 'abc' ]
+ser 'é' [ 'ff0f2201e9', 'é' ]
+ser '漢' [ 'ff0f6302226f', '漢' ]
+ser true [ 'ff0f54', true ]
+ser 1970-01-01T00:00:00.005Z [ 'ff0f440000000000001440', 1970-01-01T00:00:00.005Z ]
+ser /a/gi [ 'ff0f5222016103', /a/gi ]
+ser [ 1, 2 ] [ 'ff0f410249024904240002', [ 1, 2 ] ]
+ser [ 1, <1 empty item>, 3 ] [ 'ff0f61034900490249044906400203', [ 1, <1 empty item>, 3 ] ]
+ser { '5': 2, a: 1 } [ 'ff0f6f490a490422016149027b02', { '5': 2, a: 1 } ]
+ser Map(1) { 1 => { b: 2 } } [ 'ff0f3b49026f22016249047b013a02', Map(1) { 1 => { b: 2 } } ]
+ser Set(1) { 'x' } [ 'ff0f272201782c01', Set(1) { 'x' } ]
+ser <Buffer 68 69> [ 'ff0f5c0a026869', <Buffer 68 69> ]
+ser Uint8Array(2) [ 1, 2 ] [ 'ff0f5c01020102', Uint8Array(2) [ 1, 2 ] ]
+ser Float64Array(1) [ 1.5 ] [ 'ff0f5c0808000000000000f83f', Float64Array(1) [ 1.5 ] ]
+ser ArrayBuffer { [Uint8Contents]: <00 00 00>, [byteLength]: 3 } [ 'ff0f4203000000', ArrayBuffer { [Uint8Contents]: <00 00 00>, [byteLength]: 3 } ]
+ser DataView { [byteLength]: 2, [byteOffset]: 1, [buffer]: ArrayBuffer { [Uint8Contents]: <00 00 00 00>, [byteLength]: 4 } } [ 'ff0f5c09020000', DataView { [byteLength]: 2, [byteOffset]: 5, [buffer]: ArrayBuffer { [Uint8Contents]: <ff 0f 5c 09 02 00 00>, [byteLength]: 7 } } ]
+ser [Number: 1] [ 'ff0f6e000000000000f03f', [Number: 1] ]
+ser [String: 's'] [ 'ff0f73220173', [String: 's'] ]
+ser [Boolean: true] [ 'ff0f79', [Boolean: true] ]
+ser [BigInt: 5n] [ 'ff0f7a100500000000000000', [BigInt: 5n] ]
+ser Float32Array(2) [ 0, 0 ] [ 'ff0f5c07080000000000000000', Float32Array(2) [ 0, 0 ] ]
+ser [ <5 empty items> ] [ 'ff0f6105400005', [ <5 empty items> ] ]
+ser [ 1, x: 2 ] [ 'ff0f410149022201784904240101', [ 1, x: 2 ] ]
+ser { a: [Getter] } [ 'ff0f6f220161490e7b01', { a: 7 } ]
+ser bad [Function (anonymous)] Error undefined () => 1 could not be cloned.
+ser bad Symbol(x) Error undefined Symbol(x) could not be cloned.
+ser bad { f: [Function: f] } Error undefined f() {} could not be cloned.
+ser bad WeakMap { <items unknown> } Error undefined #<WeakMap> could not be cloned.
+ser bad Promise { 1 } Error undefined #<Promise> could not be cloned.
+ser bad {} Error undefined #<Object> could not be cloned.
+cyc true
+ser none <Buffer ff 0f 5f>
+des <Buffer > Error undefined Unable to deserialize cloned data due to invalid or unsupported version.
+des <Buffer ff 0f> Error undefined Unable to deserialize cloned data.
+des <Buffer ff 0f 6f> Error undefined Unable to deserialize cloned data.
+des <Buffer 00> Error undefined Unable to deserialize cloned data due to invalid or unsupported version.
+des <Buffer ff 0f 22> Error undefined Unable to deserialize cloned data.
+des <Buffer ff 0f 22 05> Error undefined Unable to deserialize cloned data.
+des <Buffer ff ff f0> Error undefined Unable to deserialize cloned data due to invalid or unsupported version.
+des 'x' TypeError ERR_INVALID_ARG_TYPE buffer must be a TypedArray or a DataView
+des null TypeError ERR_INVALID_ARG_TYPE buffer must be a TypedArray or a DataView
+des {} TypeError ERR_INVALID_ARG_TYPE buffer must be a TypedArray or a DataView
+des Uint8Array(3) [ 255, 15, 84 ] true
+des <Buffer ff 0f 41 ff ff ff 0f> Error undefined Unable to deserialize cloned data.
+Ser [ 'ff0f058280808010000000000000f83f61626f22016149027b01', true, 15, 5, [ 1, 2 ], 1.5, 'ab', { a: 1 }, true ]
+Ser call TypeError ERR_CONSTRUCT_CALL_REQUIRED Class constructor Serializer cannot be invoked without 'new'
+Des call TypeError ERR_CONSTRUCT_CALL_REQUIRED Class constructor Deserializer cannot be invoked without 'new'
+Des bad TypeError ERR_INVALID_ARG_TYPE buffer must be a TypedArray or a DataView
+Des bad2 TypeError ERR_INVALID_ARG_TYPE buffer must be a TypedArray or a DataView
+hdr bad Error undefined Unable to deserialize cloned data due to invalid or unsupported version.
+raw bad Error undefined ReadRawBytes() failed
+u32 bad Error undefined ReadUint32() failed
+dbl bad Error undefined ReadDouble() failed
+wr raw bad TypeError ERR_INVALID_ARG_TYPE source must be a TypedArray or a DataView
+rel twice [ <Buffer 49 02>, <Buffer > ]
+host [ { b: Uint8Array(1) [ 113 ] }, 'RangeError', 'mine () => 1 could not be cloned.' ]
+host none undefined
+Def host [Function: readValue]
+transfer { ab: ArrayBuffer { [Uint8Contents]: <00 00 00 00 00 00 00 00 00>, [byteLength]: 9 } }
+sab Error undefined #<SharedArrayBuffer> could not be cloned.
+treat Error undefined [object Uint8Array] could not be cloned.
+treat bad TypeError undefined Illegal invocation
+flags [] TypeError ERR_INVALID_ARG_TYPE The "flags" argument must be of type string. Received undefined
+flags [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "flags" argument must be of type string. Received type number (1)
+flags [ '--x-unknown' ] undefined
+flags [ '--stack-size=900' ] undefined
+flags [ '' ] undefined
+near [] TypeError ERR_INVALID_ARG_TYPE The "limit" argument must be of type number. Received undefined
+near [ 0 ] RangeError ERR_OUT_OF_RANGE The value of "limit" is out of range. It must be >= 1 && <= 4294967295. Received 0
+near [ 1 ] undefined
+near [ 'x' ] TypeError ERR_INVALID_ARG_TYPE The "limit" argument must be of type number. Received type string ('x')
+near [ 1.5 ] RangeError ERR_OUT_OF_RANGE The value of "limit" is out of range. It must be an integer. Received 1.5
+cov [ undefined, undefined ]
+snap 'addDeserializeCallback,addSerializeCallback,setDeserializeMainFunction,isBuildingSnapshot0'
+snap add Error ERR_NOT_BUILDING_SNAPSHOT Operation cannot be invoked when not building startup snapshot
+snap des Error ERR_NOT_BUILDING_SNAPSHOT Operation cannot be invoked when not building startup snapshot
+snap main Error ERR_NOT_BUILDING_SNAPSHOT Operation cannot be invoked when not building startup snapshot

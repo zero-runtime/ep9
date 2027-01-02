@@ -14,7 +14,7 @@
 //! | `node:process` (and the global `process`) | Rust (`process.rs`, `process/`, `line.rs`: what the command line changes, `signals.rs`, `sys.rs`: a port of parts of node's, MIT) on `node:events` | first use |
 //! | `node:buffer` (and the global `Buffer`) | Rust (`buffer/`, a port of node's, MIT) | first use |
 //! | `node:assert`, `node:assert/strict` | Rust (`assert/`, a port of node's, MIT) on `errors/`, `inspect.rs`, and `crate::flow` | first use |
-//! | `node:stream`, `node:stream/consumers` | Rust (`stream.rs`, `stream/`: ports of node's, MIT) + lazy strict-TS `lib/stream_iter.ts` (R2) | first use |
+//! | `node:stream`, `node:stream/consumers` | Rust (`stream.rs`, `stream/`: ports of node's, MIT) + lazy strict-TS `lib/stream_iter.ts`, `lib/stream_operators.ts` (R2) | first use; `lib/stream_operators.ts` at the first operator of a Readable that gives a stream |
 //! | `node:readline`, `node:readline/promises` | Rust (`readline.rs`, `readline/`: a port of node's, MIT) | first use |
 //! | `node:crypto`, the globals `crypto`, `Crypto`, `CryptoKey`, `SubtleCrypto` | Rust (`crypto.rs`, `crypto/`, a port of node's, MIT) on the crate `ep9_crypto` (aws-lc) | first use |
 //! | `node:child_process` | Rust (`child.rs`, `child/`: `ep9_platform::child`, threads that wait, a handle of the loop; a port of node's, MIT) | first use |
@@ -23,9 +23,9 @@
 //! | `node:async_hooks` | Rust (`async_hooks.rs` and its parts, a port of node's, MIT) | first use |
 //! | `node:diagnostics_channel` | Rust (`diagnostics_channel.rs`, a port of node's, MIT) | first use |
 //! | `node:constants`, `node:punycode` | Rust (`constants.rs`, `punycode.rs`: ports of node's, MIT) | first use |
-//! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
+//! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`, `perf_hooks/`, `v8.rs`, `v8/`: ports of node's, MIT), cached as `K.mods["ep9:perf_hooks" \| "ep9:v8"]` | first use |
 //! | (the globals `AbortController`, `AbortSignal`) | Rust host classes (`abort.rs`: a port of node's, MIT), cached as `K.mods["ep9:abort_controller"]` | first use |
-//! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | Rust (`worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs`, `errors/serdes.rs`, `process/worker.rs`: ports of node's, MIT) on `crate::port`, cached as `K.mods["ep9:worker_io" \| "ep9:worker" \| "node:worker_threads"]` | first use |
+//! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | Rust (`worker_threads.rs`, `worker_threads/`, `worker.rs`, `worker/`, `errors/serdes.rs`, `process/worker.rs`: ports of node's, MIT) on `crate::port`, cached as `K.mods["ep9:worker_io" \| "ep9:worker" \| "ep9:worker_stdio" \| "ep9:worker_threads" \| "node:worker_threads"]` | first use |
 //! | `node:events` | Rust (`events/`: a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | Rust host classes (`event_target.rs`, `event_target/`, a port of node's, MIT; `message_event.rs`, a port of undici's, MIT), cached as `K.mods["ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
@@ -33,13 +33,13 @@
 //! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | Rust (`tty.rs`, `stdio.rs`, `util/colors.rs`: ports of parts of node's, MIT), cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
 //! | (the errors of node with a code, its argument checks, `AbortError`, the errors of system calls) | Rust (`errors/`, `uv.rs`: ports of node's, MIT); internal records `K.mods["ep9:errors" \| "ep9:uv"]` | the first error of each code; the first use of a record |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`, `util/`: `HostTable`; `inspect.rs`: `util.inspect`, cached as `K.mods["ep9:inspect"]`; `assert/compare.rs`: `isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
-//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: ports of parts of node's, MIT) + lazy strict-TS `lib/fs_lines.ts`, `lib/fs_watch.ts` (R2); `fs.watch` on `crate::watch` | first use; `lib/fs_lines.ts` at first `readLines` iteration, `lib/fs_watch.ts` at the first `promises.watch` |
+//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: ports of parts of node's, MIT) + lazy strict-TS `lib/fs_lines.ts`, `lib/fs_watch.ts`, `lib/fs_glob.ts` (R2); `fs.watch` on `crate::watch` | first use; `lib/fs_lines.ts` at first `readLines` iteration, `lib/fs_watch.ts` at the first `promises.watch`, `lib/fs_glob.ts` at the first `promises.glob` |
 //! | `node:module` | Rust (`module/`, `../module/`: ports of node's, MIT; `source_map.rs`: the class `SourceMap`, a port of V8's) | first use |
 //! | (`error.stack`, `Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`) | Rust (`stack.rs`, on the frames of the VM), one per realm | the bootstrap; the class `CallSite` at its first object |
 //! | (`util.parseEnv`, `process.loadEnvFile`) | Rust (`dotenv.rs`: a port of node's parser, MIT) | with their modules |
-//! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
+//! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`; `console_class.rs`: the class `Console`, a port of node's, MIT) | first use; the class at its first read |
 //! | `node:timers` | the timer globals (`globals.rs`): Rust (`timers.rs`: the functions, the classes `Timeout` and `Immediate`; a port of node's, MIT) | the bootstrap: the 6 functions exist then; the classes at the first timer (`timers.promises`: an object at its first read, its functions at the first read of one) |
-//! | `node:vm` | Rust (`vm/`: the API and node's checks, a port of node's, MIT: `THIRD-PARTY-LICENSE`; realms, the sandbox sync, compile, run) | first use |
+//! | `node:vm` | Rust (`vm/`: the API and node's checks, a port of node's, MIT: `THIRD-PARTY-LICENSE`; realms, their global objects on `Cx::guard_global`, compile, run) | first use |
 //! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust, including `clone/domexception.rs`, a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
 //! | `node:url` | the WHATWG part (research 38 phase U4b): functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`; the bootstrap makes the globals `URL` and `URLSearchParams`), and `web/url/node_url.rs`; the older half (`url.parse`, `url.format`, `url.resolve`, `Url`, `fileURLToPathBuffer`): Rust (`url_legacy.rs`, a port of node's, MIT) | first use |
 //! | `node:querystring` | Rust (`querystring.rs`, a port of node's, MIT) | first use |
@@ -73,6 +73,7 @@ pub(crate) mod buffer;
 pub(crate) mod child;
 mod cluster;
 mod console;
+mod console_class;
 pub(crate) mod console_state;
 mod constants;
 pub(crate) mod crypto;
@@ -83,7 +84,7 @@ pub(crate) mod dotenv;
 pub(crate) mod errors;
 pub(crate) mod event_target;
 mod events;
-mod fs;
+pub(crate) mod fs;
 pub(crate) mod http;
 pub(crate) mod inspect;
 mod lazy_global;
@@ -95,7 +96,7 @@ mod net_names;
 mod os;
 pub(crate) mod path;
 mod path_win32;
-mod perf_hooks;
+pub(crate) mod perf_hooks;
 mod pool;
 pub(crate) mod process;
 mod punycode;
@@ -116,6 +117,7 @@ mod tty;
 mod url_legacy;
 mod util;
 mod uv;
+pub(crate) mod v8;
 pub(crate) mod vm;
 pub(crate) mod worker;
 pub(crate) mod worker_threads;
@@ -141,8 +143,6 @@ pub(crate) use lazy_global::settle;
 pub(crate) use module::run_patched_main;
 /// `path.posix.resolve` and `path.win32.resolve` for `web/url/node_url.rs`.
 pub(crate) use path::resolve_one as path_resolve;
-/// `performance.eventLoopUtilization` of `web/performance.rs`.
-pub(crate) use perf_hooks::event_loop_utilization;
 pub use test_runner::TestOptions;
 /// The older half of `node:url`, for the object that `web/url.rs` makes.
 pub(crate) use url_legacy::older_url;
@@ -170,6 +170,7 @@ const PATH: &[&str] = &[
     "extname",
     "format",
     "parse",
+    "matchesGlob",
     "sep",
     "delimiter",
     "posix",
@@ -229,11 +230,13 @@ const STREAM: &[&str] = &[
     "Duplex",
     "Transform",
     "PassThrough",
+    "duplexPair",
     "addAbortSignal",
     "finished",
     "pipeline",
     "promises",
     "destroy",
+    "compose",
     "setDefaultHighWaterMark",
     "getDefaultHighWaterMark",
     "Stream",
@@ -527,7 +530,33 @@ const TIMERS: &[&str] = &[
     "promises",
 ];
 
-const CONSOLE: &[&str] = &["log", "info", "debug", "error", "warn", "dir", "assert"];
+const CONSOLE: &[&str] = &[
+    "Console",
+    "assert",
+    "clear",
+    "context",
+    "count",
+    "countReset",
+    "createTask",
+    "debug",
+    "dir",
+    "dirxml",
+    "error",
+    "group",
+    "groupCollapsed",
+    "groupEnd",
+    "info",
+    "log",
+    "profile",
+    "profileEnd",
+    "table",
+    "time",
+    "timeEnd",
+    "timeLog",
+    "timeStamp",
+    "trace",
+    "warn",
+];
 
 const VM: &[&str] = &[
     "Script",
@@ -538,13 +567,31 @@ const VM: &[&str] = &[
     "runInThisContext",
     "isContext",
     "compileFunction",
+    "measureMemory",
     "constants",
 ];
 
 /// The named exports of `node:util` (and `node:sys`): the keys that `util.rs` defines.
 const UTIL: &[&str] = &[
+    "_errnoException",
+    "_exceptionWithHostPort",
     "_extend",
+    "aborted",
     "callbackify",
+    "convertProcessSignalToExitCode",
+    "debounce",
+    "diff",
+    "getCallSites",
+    "getSystemErrorMap",
+    "getSystemErrorMessage",
+    "getSystemErrorName",
+    "MIMEParams",
+    "MIMEType",
+    "parseArgs",
+    "setTraceSigInt",
+    "throttle",
+    "transferableAbortController",
+    "transferableAbortSignal",
     "debug",
     "debuglog",
     "deprecate",
@@ -631,7 +678,11 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:buffer" => BUFFER,
         "node:assert" | "node:assert/strict" => ASSERT,
         "node:stream" => STREAM,
-        "node:stream/consumers" => &["text"],
+        "node:_stream_readable" => &["ReadableState", "from", "fromWeb", "toWeb", "wrap"],
+        "node:_stream_writable" => &["WritableState", "fromWeb", "toWeb"],
+        "node:_stream_duplex" => &["fromWeb", "toWeb", "from"],
+        "node:_stream_transform" | "node:_stream_passthrough" => &[],
+        "node:stream/consumers" => &["arrayBuffer", "blob", "buffer", "bytes", "text", "json"],
         "node:readline" => readline::NAMES,
         "node:readline/promises" => readline::PROMISES_NAMES,
         "node:crypto" => CRYPTO,
@@ -642,8 +693,8 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:constants" => &constants::NAMES,
         "node:diagnostics_channel" => diagnostics_channel::EXPORTS,
         "node:punycode" => punycode::EXPORTS,
-        "node:perf_hooks" => &["performance"],
-        "node:v8" => &["startupSnapshot"],
+        "node:perf_hooks" => &perf_hooks::NAMES,
+        "node:v8" => v8::NAMES,
         "node:path" | "node:path/posix" | "node:path/win32" => PATH,
         "node:events" => EVENTS,
         "node:os" => OS,
@@ -738,6 +789,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
     let v: Local<'s> = match name {
         "node:events" => events::make(cx, k)?,
         // Not module ids: the internal records of the EventTarget globals.
+        perf_hooks::RECORD => perf_hooks::make_record(cx, k)?,
         event_target::ERRORS | event_target::EVENT_TARGET | event_target::MESSAGE_EVENT => {
             event_target::make(cx, k, name)?
         }
@@ -755,13 +807,14 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:diagnostics_channel" => diagnostics_channel::make(cx)?,
         "node:punycode" => punycode::make(cx, k)?,
         "node:perf_hooks" => perf_hooks::make(cx, k)?,
-        "node:v8" => perf_hooks::make_v8(cx)?,
+        "node:v8" => v8::make(cx, k)?,
+        v8::RECORD => v8::make_record(cx, k)?,
         // Not a module id: the classes AbortController and AbortSignal.
         abort::RECORD => abort::make(cx, k)?,
         "node:path" | "node:path/posix" | "node:path/win32" => {
             // The 3 ids are made together, so each keeps its own object (as in node) whatever
             // user code writes to the properties `posix` and `win32`.
-            let (posix, win) = path::make(cx)?;
+            let (posix, win) = path::make(cx, k)?;
             let main = if cfg!(windows) { win } else { posix };
             keep::mods_set(cx, k, "node:path", main.into())?;
             keep::mods_set(cx, k, "node:path/posix", posix.into())?;
@@ -801,6 +854,21 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:timers/promises" => timers_promises::timers_promises(cx, k)?,
         // Not a module id: the object `timers.promises` before its code is needed.
         timers_promises::TIMERS_PROMISES => timers_promises::make_promises(cx, k)?,
+        "node:_stream_readable"
+        | "node:_stream_writable"
+        | "node:_stream_duplex"
+        | "node:_stream_transform"
+        | "node:_stream_passthrough" => {
+            let class = match name {
+                "node:_stream_readable" => "Readable",
+                "node:_stream_writable" => "Writable",
+                "node:_stream_duplex" => "Duplex",
+                "node:_stream_transform" => "Transform",
+                _ => "PassThrough",
+            };
+            let stream = get(cx, k, "node:stream")?;
+            cx.get_v(stream, class)?
+        }
         "node:stream/promises" => {
             let stream = get(cx, k, "node:stream")?;
             cx.get_v(stream, "promises")?
@@ -812,6 +880,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         worker_threads::RECORD => worker_threads::make_io(cx, k)?,
         // Not module ids: the class Worker, and the form of an uncaught error of a worker.
         worker::RECORD => worker::make(cx, k)?,
+        worker::stdio::RECORD => worker::stdio::make(cx, k)?,
         worker::ERRORS => errors::make_serdes(cx, k)?.into(),
         // Not a module id: the record of the fetch classes (R40 W2-1), made at the first read
         // of one of their lazy globals.

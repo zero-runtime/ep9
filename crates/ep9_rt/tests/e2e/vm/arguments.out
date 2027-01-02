@@ -1,0 +1,633 @@
+Script opts 1 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+createContext 1 TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1)
+cc opts 1 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+isContext 1 TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1)
+runInContext 1 TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1)
+runInContext opts 1 ok number
+runInNewContext 1 TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1)
+compileFunction 1 TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (1)
+cf params 1 TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type number (1)
+cf opts 1 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+measure 1 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+Script opts "x" ok object
+createContext "x" TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('x')
+cc opts "x" TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+isContext "x" TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('x')
+runInContext "x" TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('x')
+runInContext opts "x" ok number
+runInNewContext "x" TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('x')
+compileFunction "x" ok function
+cf params "x" TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type string ('x')
+cf opts "x" TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+measure "x" TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+Script opts null TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+createContext null TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null
+cc opts null TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+isContext null TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null
+runInContext null TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null
+runInContext opts null ok number
+runInNewContext null TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null
+compileFunction null TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received null
+cf params null TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received null
+cf opts null TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+measure null TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+Script opts true TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true)
+createContext true TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type boolean (true)
+cc opts true TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true)
+isContext true TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type boolean (true)
+runInContext true TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type boolean (true)
+runInContext opts true ok number
+runInNewContext true TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type boolean (true)
+compileFunction true TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type boolean (true)
+cf params true TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type boolean (true)
+cf opts true TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true)
+measure true TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true)
+Script opts fn TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+createContext fn TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function 
+cc opts fn TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+isContext fn TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function 
+runInContext fn TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function 
+runInContext opts fn ok number
+runInNewContext fn TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function 
+compileFunction fn TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received function 
+cf params fn TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received function 
+cf opts fn TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+measure fn TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+Script opts {} ok object
+createContext {} ok object
+cc opts {} ok object
+isContext {} ok boolean
+runInContext {} ok number
+runInContext opts {} ok number
+runInNewContext {} ok number
+compileFunction {} TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received an instance of Object
+cf params {} TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received an instance of Object
+cf opts {} ok function
+measure {} ok object
+Script filename 1 TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (1)
+runN filename 1 TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (1)
+cc filename 1 ok object
+cf filename 1 TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (1)
+sr filename 1 ok number
+Script filename "x" ok object
+runN filename "x" ok number
+cc filename "x" ok object
+cf filename "x" ok function
+sr filename "x" ok number
+Script filename null TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received null
+runN filename null TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received null
+cc filename null ok object
+cf filename null TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received null
+sr filename null ok number
+Script filename true TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type boolean (true)
+runN filename true TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type boolean (true)
+cc filename true ok object
+cf filename true TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type boolean (true)
+sr filename true ok number
+Script filename fn TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received function 
+runN filename fn TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received function 
+cc filename fn ok object
+cf filename fn TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received function 
+sr filename fn ok number
+Script filename {} TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received an instance of Object
+runN filename {} TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received an instance of Object
+cc filename {} ok object
+cf filename {} TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received an instance of Object
+sr filename {} ok number
+Script lineOffset 1 ok object
+runN lineOffset 1 ok number
+cc lineOffset 1 ok object
+cf lineOffset 1 ok function
+sr lineOffset 1 ok number
+Script lineOffset "x" TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type string ('x')
+runN lineOffset "x" TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type string ('x')
+cc lineOffset "x" ok object
+cf lineOffset "x" TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type string ('x')
+sr lineOffset "x" ok number
+Script lineOffset null TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received null
+runN lineOffset null TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received null
+cc lineOffset null ok object
+cf lineOffset null TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received null
+sr lineOffset null ok number
+Script lineOffset true TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type boolean (true)
+runN lineOffset true TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type boolean (true)
+cc lineOffset true ok object
+cf lineOffset true TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type boolean (true)
+sr lineOffset true ok number
+Script lineOffset fn TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received function 
+runN lineOffset fn TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received function 
+cc lineOffset fn ok object
+cf lineOffset fn TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received function 
+sr lineOffset fn ok number
+Script lineOffset {} TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received an instance of Object
+runN lineOffset {} TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received an instance of Object
+cc lineOffset {} ok object
+cf lineOffset {} TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received an instance of Object
+sr lineOffset {} ok number
+Script columnOffset 1 ok object
+runN columnOffset 1 ok number
+cc columnOffset 1 ok object
+cf columnOffset 1 ok function
+sr columnOffset 1 ok number
+Script columnOffset "x" TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type string ('x')
+runN columnOffset "x" TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type string ('x')
+cc columnOffset "x" ok object
+cf columnOffset "x" TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type string ('x')
+sr columnOffset "x" ok number
+Script columnOffset null TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received null
+runN columnOffset null TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received null
+cc columnOffset null ok object
+cf columnOffset null TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received null
+sr columnOffset null ok number
+Script columnOffset true TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type boolean (true)
+runN columnOffset true TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type boolean (true)
+cc columnOffset true ok object
+cf columnOffset true TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type boolean (true)
+sr columnOffset true ok number
+Script columnOffset fn TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received function 
+runN columnOffset fn TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received function 
+cc columnOffset fn ok object
+cf columnOffset fn TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received function 
+sr columnOffset fn ok number
+Script columnOffset {} TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received an instance of Object
+runN columnOffset {} TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received an instance of Object
+cc columnOffset {} ok object
+cf columnOffset {} TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received an instance of Object
+sr columnOffset {} ok number
+Script displayErrors 1 ok object
+runN displayErrors 1 TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type number (1)
+cc displayErrors 1 ok object
+cf displayErrors 1 ok function
+sr displayErrors 1 TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type number (1)
+Script displayErrors "x" ok object
+runN displayErrors "x" TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type string ('x')
+cc displayErrors "x" ok object
+cf displayErrors "x" ok function
+sr displayErrors "x" TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type string ('x')
+Script displayErrors null ok object
+runN displayErrors null TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received null
+cc displayErrors null ok object
+cf displayErrors null ok function
+sr displayErrors null TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received null
+Script displayErrors true ok object
+runN displayErrors true ok number
+cc displayErrors true ok object
+cf displayErrors true ok function
+sr displayErrors true ok number
+Script displayErrors fn ok object
+runN displayErrors fn TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received function 
+cc displayErrors fn ok object
+cf displayErrors fn ok function
+sr displayErrors fn TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received function 
+Script displayErrors {} ok object
+runN displayErrors {} TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received an instance of Object
+cc displayErrors {} ok object
+cf displayErrors {} ok function
+sr displayErrors {} TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received an instance of Object
+Script timeout 1 ok object
+cc timeout 1 ok object
+cf timeout 1 ok function
+Script timeout "x" ok object
+runN timeout "x" TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type string ('x')
+cc timeout "x" ok object
+cf timeout "x" ok function
+sr timeout "x" TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type string ('x')
+Script timeout null ok object
+runN timeout null TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received null
+cc timeout null ok object
+cf timeout null ok function
+sr timeout null TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received null
+Script timeout true ok object
+runN timeout true TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type boolean (true)
+cc timeout true ok object
+cf timeout true ok function
+sr timeout true TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type boolean (true)
+Script timeout fn ok object
+runN timeout fn TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received function 
+cc timeout fn ok object
+cf timeout fn ok function
+sr timeout fn TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received function 
+Script timeout {} ok object
+runN timeout {} TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received an instance of Object
+cc timeout {} ok object
+cf timeout {} ok function
+sr timeout {} TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received an instance of Object
+Script breakOnSigint 1 ok object
+runN breakOnSigint 1 TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type number (1)
+cc breakOnSigint 1 ok object
+cf breakOnSigint 1 ok function
+sr breakOnSigint 1 TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type number (1)
+Script breakOnSigint "x" ok object
+runN breakOnSigint "x" TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type string ('x')
+cc breakOnSigint "x" ok object
+cf breakOnSigint "x" ok function
+sr breakOnSigint "x" TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type string ('x')
+Script breakOnSigint null ok object
+runN breakOnSigint null TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received null
+cc breakOnSigint null ok object
+cf breakOnSigint null ok function
+sr breakOnSigint null TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received null
+Script breakOnSigint true ok object
+cc breakOnSigint true ok object
+cf breakOnSigint true ok function
+Script breakOnSigint fn ok object
+runN breakOnSigint fn TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received function 
+cc breakOnSigint fn ok object
+cf breakOnSigint fn ok function
+sr breakOnSigint fn TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received function 
+Script breakOnSigint {} ok object
+runN breakOnSigint {} TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received an instance of Object
+cc breakOnSigint {} ok object
+cf breakOnSigint {} ok function
+sr breakOnSigint {} TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received an instance of Object
+Script cachedData 1 TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (1)
+runN cachedData 1 TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (1)
+cc cachedData 1 ok object
+cf cachedData 1 TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (1)
+sr cachedData 1 ok number
+Script cachedData "x" TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type string ('x')
+runN cachedData "x" TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type string ('x')
+cc cachedData "x" ok object
+cf cachedData "x" TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type string ('x')
+sr cachedData "x" ok number
+Script cachedData null TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received null
+runN cachedData null TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received null
+cc cachedData null ok object
+cf cachedData null TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received null
+sr cachedData null ok number
+Script cachedData true TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type boolean (true)
+runN cachedData true TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type boolean (true)
+cc cachedData true ok object
+cf cachedData true TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type boolean (true)
+sr cachedData true ok number
+Script cachedData fn TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received function 
+runN cachedData fn TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received function 
+cc cachedData fn ok object
+cf cachedData fn TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received function 
+sr cachedData fn ok number
+Script cachedData {} TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+runN cachedData {} TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+cc cachedData {} ok object
+cf cachedData {} TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+sr cachedData {} ok number
+Script produceCachedData 1 TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (1)
+runN produceCachedData 1 TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (1)
+cc produceCachedData 1 ok object
+cf produceCachedData 1 TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (1)
+sr produceCachedData 1 ok number
+Script produceCachedData "x" TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type string ('x')
+runN produceCachedData "x" TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type string ('x')
+cc produceCachedData "x" ok object
+cf produceCachedData "x" TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type string ('x')
+sr produceCachedData "x" ok number
+Script produceCachedData null TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received null
+runN produceCachedData null TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received null
+cc produceCachedData null ok object
+cf produceCachedData null TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received null
+sr produceCachedData null ok number
+Script produceCachedData true ok object
+runN produceCachedData true ok number
+cc produceCachedData true ok object
+cf produceCachedData true ok function
+sr produceCachedData true ok number
+Script produceCachedData fn TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received function 
+runN produceCachedData fn TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received function 
+cc produceCachedData fn ok object
+cf produceCachedData fn TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received function 
+sr produceCachedData fn ok number
+Script produceCachedData {} TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received an instance of Object
+runN produceCachedData {} TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received an instance of Object
+cc produceCachedData {} ok object
+cf produceCachedData {} TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received an instance of Object
+sr produceCachedData {} ok number
+Script importModuleDynamically 1 TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1)
+runN importModuleDynamically 1 TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1)
+cc importModuleDynamically 1 TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1)
+cf importModuleDynamically 1 TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1)
+sr importModuleDynamically 1 ok number
+Script importModuleDynamically "x" TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type string ('x')
+runN importModuleDynamically "x" TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type string ('x')
+cc importModuleDynamically "x" TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type string ('x')
+cf importModuleDynamically "x" TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type string ('x')
+sr importModuleDynamically "x" ok number
+Script importModuleDynamically null TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received null
+runN importModuleDynamically null TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received null
+cc importModuleDynamically null TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received null
+cf importModuleDynamically null TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received null
+sr importModuleDynamically null ok number
+Script importModuleDynamically true TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type boolean (true)
+runN importModuleDynamically true TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type boolean (true)
+cc importModuleDynamically true TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type boolean (true)
+cf importModuleDynamically true TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type boolean (true)
+sr importModuleDynamically true ok number
+Script importModuleDynamically fn ok object
+runN importModuleDynamically fn ok number
+cc importModuleDynamically fn ok object
+cf importModuleDynamically fn ok function
+sr importModuleDynamically fn ok number
+Script importModuleDynamically {} TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Object
+runN importModuleDynamically {} TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Object
+cc importModuleDynamically {} TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Object
+cf importModuleDynamically {} TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Object
+sr importModuleDynamically {} ok number
+Script contextName 1 ok object
+runN contextName 1 TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received type number (1)
+cc contextName 1 ok object
+cf contextName 1 ok function
+sr contextName 1 ok number
+Script contextName "x" ok object
+runN contextName "x" ok number
+cc contextName "x" ok object
+cf contextName "x" ok function
+sr contextName "x" ok number
+Script contextName null ok object
+runN contextName null TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received null
+cc contextName null ok object
+cf contextName null ok function
+sr contextName null ok number
+Script contextName true ok object
+runN contextName true TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received type boolean (true)
+cc contextName true ok object
+cf contextName true ok function
+sr contextName true ok number
+Script contextName fn ok object
+runN contextName fn TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received function 
+cc contextName fn ok object
+cf contextName fn ok function
+sr contextName fn ok number
+Script contextName {} ok object
+runN contextName {} TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received an instance of Object
+cc contextName {} ok object
+cf contextName {} ok function
+sr contextName {} ok number
+Script contextOrigin 1 ok object
+runN contextOrigin 1 TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received type number (1)
+cc contextOrigin 1 ok object
+cf contextOrigin 1 ok function
+sr contextOrigin 1 ok number
+Script contextOrigin "x" ok object
+runN contextOrigin "x" ok number
+cc contextOrigin "x" ok object
+cf contextOrigin "x" ok function
+sr contextOrigin "x" ok number
+Script contextOrigin null ok object
+runN contextOrigin null TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received null
+cc contextOrigin null ok object
+cf contextOrigin null ok function
+sr contextOrigin null ok number
+Script contextOrigin true ok object
+runN contextOrigin true TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received type boolean (true)
+cc contextOrigin true ok object
+cf contextOrigin true ok function
+sr contextOrigin true ok number
+Script contextOrigin fn ok object
+runN contextOrigin fn TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received function 
+cc contextOrigin fn ok object
+cf contextOrigin fn ok function
+sr contextOrigin fn ok number
+Script contextOrigin {} ok object
+runN contextOrigin {} TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received an instance of Object
+cc contextOrigin {} ok object
+cf contextOrigin {} ok function
+sr contextOrigin {} ok number
+Script contextCodeGeneration 1 ok object
+runN contextCodeGeneration 1 TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received type number (1)
+cc contextCodeGeneration 1 ok object
+cf contextCodeGeneration 1 ok function
+sr contextCodeGeneration 1 ok number
+Script contextCodeGeneration "x" ok object
+runN contextCodeGeneration "x" TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received type string ('x')
+cc contextCodeGeneration "x" ok object
+cf contextCodeGeneration "x" ok function
+sr contextCodeGeneration "x" ok number
+Script contextCodeGeneration null ok object
+runN contextCodeGeneration null TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received null
+cc contextCodeGeneration null ok object
+cf contextCodeGeneration null ok function
+sr contextCodeGeneration null ok number
+Script contextCodeGeneration true ok object
+runN contextCodeGeneration true TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received type boolean (true)
+cc contextCodeGeneration true ok object
+cf contextCodeGeneration true ok function
+sr contextCodeGeneration true ok number
+Script contextCodeGeneration fn ok object
+runN contextCodeGeneration fn TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received function 
+cc contextCodeGeneration fn ok object
+cf contextCodeGeneration fn ok function
+sr contextCodeGeneration fn ok number
+Script contextCodeGeneration {} ok object
+runN contextCodeGeneration {} ok number
+cc contextCodeGeneration {} ok object
+cf contextCodeGeneration {} ok function
+sr contextCodeGeneration {} ok number
+Script microtaskMode 1 ok object
+runN microtaskMode 1 TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received type number (1)
+cc microtaskMode 1 TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 1
+cf microtaskMode 1 ok function
+sr microtaskMode 1 ok number
+Script microtaskMode "x" ok object
+runN microtaskMode "x" TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 'x'
+cc microtaskMode "x" TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 'x'
+cf microtaskMode "x" ok function
+sr microtaskMode "x" ok number
+Script microtaskMode null ok object
+runN microtaskMode null TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received null
+cc microtaskMode null TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received null
+cf microtaskMode null ok function
+sr microtaskMode null ok number
+Script microtaskMode true ok object
+runN microtaskMode true TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received type boolean (true)
+cc microtaskMode true TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received true
+cf microtaskMode true ok function
+sr microtaskMode true ok number
+Script microtaskMode fn ok object
+runN microtaskMode fn TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received function 
+cc microtaskMode fn TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received [Function (anonymous)]
+cf microtaskMode fn ok function
+sr microtaskMode fn ok number
+Script microtaskMode {} ok object
+runN microtaskMode {} TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received an instance of Object
+cc microtaskMode {} TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received {}
+cf microtaskMode {} ok function
+sr microtaskMode {} ok number
+Script name 1 ok object
+runN name 1 ok number
+cc name 1 TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type number (1)
+cf name 1 ok function
+sr name 1 ok number
+Script name "x" ok object
+runN name "x" ok number
+cc name "x" ok object
+cf name "x" ok function
+sr name "x" ok number
+Script name null ok object
+runN name null ok number
+cc name null TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received null
+cf name null ok function
+sr name null ok number
+Script name true ok object
+runN name true ok number
+cc name true TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type boolean (true)
+cf name true ok function
+sr name true ok number
+Script name fn ok object
+runN name fn ok number
+cc name fn TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received function 
+cf name fn ok function
+sr name fn ok number
+Script name {} ok object
+runN name {} ok number
+cc name {} TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received an instance of Object
+cf name {} ok function
+sr name {} ok number
+Script origin 1 ok object
+runN origin 1 ok number
+cc origin 1 TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type number (1)
+cf origin 1 ok function
+sr origin 1 ok number
+Script origin "x" ok object
+runN origin "x" ok number
+cc origin "x" ok object
+cf origin "x" ok function
+sr origin "x" ok number
+Script origin null ok object
+runN origin null ok number
+cc origin null TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received null
+cf origin null ok function
+sr origin null ok number
+Script origin true ok object
+runN origin true ok number
+cc origin true TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type boolean (true)
+cf origin true ok function
+sr origin true ok number
+Script origin fn ok object
+runN origin fn ok number
+cc origin fn TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received function 
+cf origin fn ok function
+sr origin fn ok number
+Script origin {} ok object
+runN origin {} ok number
+cc origin {} TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received an instance of Object
+cf origin {} ok function
+sr origin {} ok number
+Script codeGeneration 1 ok object
+runN codeGeneration 1 ok number
+cc codeGeneration 1 TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type number (1)
+cf codeGeneration 1 ok function
+sr codeGeneration 1 ok number
+Script codeGeneration "x" ok object
+runN codeGeneration "x" ok number
+cc codeGeneration "x" TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type string ('x')
+cf codeGeneration "x" ok function
+sr codeGeneration "x" ok number
+Script codeGeneration null ok object
+runN codeGeneration null ok number
+cc codeGeneration null TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received null
+cf codeGeneration null ok function
+sr codeGeneration null ok number
+Script codeGeneration true ok object
+runN codeGeneration true ok number
+cc codeGeneration true TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type boolean (true)
+cf codeGeneration true ok function
+sr codeGeneration true ok number
+Script codeGeneration fn ok object
+runN codeGeneration fn ok number
+cc codeGeneration fn TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received function 
+cf codeGeneration fn ok function
+sr codeGeneration fn ok number
+Script codeGeneration {} ok object
+runN codeGeneration {} ok number
+cc codeGeneration {} ok object
+cf codeGeneration {} ok function
+sr codeGeneration {} ok number
+Script parsingContext 1 ok object
+runN parsingContext 1 ok number
+cc parsingContext 1 ok object
+cf parsingContext 1 TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type number (1)
+sr parsingContext 1 ok number
+Script parsingContext "x" ok object
+runN parsingContext "x" ok number
+cc parsingContext "x" ok object
+cf parsingContext "x" TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type string ('x')
+sr parsingContext "x" ok number
+Script parsingContext null ok object
+runN parsingContext null ok number
+cc parsingContext null ok object
+cf parsingContext null TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received null
+sr parsingContext null ok number
+Script parsingContext true ok object
+runN parsingContext true ok number
+cc parsingContext true ok object
+cf parsingContext true TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type boolean (true)
+sr parsingContext true ok number
+Script parsingContext fn ok object
+runN parsingContext fn ok number
+cc parsingContext fn ok object
+cf parsingContext fn TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received function 
+sr parsingContext fn ok number
+Script parsingContext {} ok object
+runN parsingContext {} ok number
+cc parsingContext {} ok object
+cf parsingContext {} ok function
+sr parsingContext {} ok number
+Script contextExtensions 1 ok object
+runN contextExtensions 1 ok number
+cc contextExtensions 1 ok object
+cf contextExtensions 1 TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type number (1)
+sr contextExtensions 1 ok number
+Script contextExtensions "x" ok object
+runN contextExtensions "x" ok number
+cc contextExtensions "x" ok object
+cf contextExtensions "x" TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type string ('x')
+sr contextExtensions "x" ok number
+Script contextExtensions null ok object
+runN contextExtensions null ok number
+cc contextExtensions null ok object
+cf contextExtensions null TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received null
+sr contextExtensions null ok number
+Script contextExtensions true ok object
+runN contextExtensions true ok number
+cc contextExtensions true ok object
+cf contextExtensions true TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type boolean (true)
+sr contextExtensions true ok number
+Script contextExtensions fn ok object
+runN contextExtensions fn ok number
+cc contextExtensions fn ok object
+cf contextExtensions fn TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received function 
+sr contextExtensions fn ok number
+Script contextExtensions {} ok object
+runN contextExtensions {} ok number
+cc contextExtensions {} ok object
+cf contextExtensions {} TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received an instance of Object
+sr contextExtensions {} ok number
+cg {"strings":1} TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type number (1)
+ccg {"strings":1} TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received type number (1)
+cg {"wasm":"x"} TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received type string ('x')
+ccg {"wasm":"x"} TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received type string ('x')
+cg {"strings":false,"wasm":false} ok object
+ccg {"strings":false,"wasm":false} ok number
+mm {"mode":"x"} TypeError ERR_INVALID_ARG_VALUE The property 'options.mode' must be one of: 'summary', 'detailed'. Received 'x'
+mm {"execution":1} TypeError ERR_INVALID_ARG_VALUE The property 'options.execution' must be one of: 'default', 'eager'. Received 1
+mm {"mode":"detailed"} ok object
+code "1;" ok object
+code "(" SyntaxError undefined Unexpected end of input
+code "let let" SyntaxError undefined let is disallowed as a lexically bound name
+code "return 1" SyntaxError undefined Illegal return statement
+code "await 1" SyntaxError undefined await is only valid in async functions and the top level bodies of modules
+code "import(\"x\")" ok object
+code "import x from \"y\"" SyntaxError undefined Cannot use import statement outside a module
+code "#!/a\n1" ok object
+code "<!-- x" ok object
+code undefined ok object
+code {} SyntaxError undefined Unexpected identifier 'Object'
+code {} ok object
+call TypeError undefined Class constructor Script cannot be invoked without 'new'
+recv TypeError undefined Illegal invocation
+recv2 TypeError undefined Illegal invocation
+Script,createContext,createScript,runInContext,runInNewContext,runInThisContext,isContext,compileFunction,measureMemory,constants [ 'USE_MAIN_CONTEXT_DEFAULT_LOADER', 'DONT_CONTEXTIFY' ] [
+  'constructor',
+  'runInThisContext',
+  'runInContext',
+  'runInNewContext'
+] 1 0 2 3
+[ 'cachedData', 'cachedDataProduced', 'sourceURL', 'sourceMapURL' ] true Buffer undefined abc

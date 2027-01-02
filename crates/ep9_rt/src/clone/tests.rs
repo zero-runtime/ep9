@@ -51,14 +51,6 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
 }
 
-/// Bytes that come with no memory to share and no key.
-fn wire(bytes: &[u8]) -> Wire {
-    Wire {
-        bytes: bytes.to_vec(),
-        ..Wire::default()
-    }
-}
-
 fn unhex(s: &str) -> Vec<u8> {
     (0..s.len() / 2)
         .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("hex"))
@@ -78,6 +70,15 @@ fn write<'s>(
     w.host_data(cx)?;
     let wire = w.finish();
     Ok((wire.bytes, wire.sabs))
+}
+
+/// Reads bytes that name no block.
+fn read_bytes<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, bytes: Vec<u8>) -> JsResult<Local<'s>> {
+    let wire = Wire {
+        bytes,
+        ..Wire::default()
+    };
+    read(cx, k, &wire, None, None)
 }
 
 /// `Ok` or the thrown value's `name: message`.
@@ -218,7 +219,7 @@ fn reader_refuses_bad_input() {
     let wrong = with_rt(|cx, k| {
         let mut wrong: Vec<String> = Vec::new();
         for &(input, want) in cases {
-            let r = read(cx, k, &wire(&unhex(input)), None, None);
+            let r = read_bytes(cx, k, unhex(input));
             match outcome(cx, r)? {
                 Ok(_) => wrong.push(format!("{input}: no error")),
                 Err(e) if e != want => wrong.push(format!("{input}: {e}")),
@@ -226,7 +227,7 @@ fn reader_refuses_bad_input() {
             }
         }
         // A source that does not compile: its SyntaxError.
-        let r = read(cx, k, &wire(&unhex("ff0f5222012800")), None, None);
+        let r = read_bytes(cx, k, unhex("ff0f5222012800"));
         match outcome(cx, r)? {
             Err(e) if e.starts_with("SyntaxError") => {}
             other => wrong.push(format!("ff0f5222012800: {other:?}")),
@@ -253,7 +254,7 @@ fn reader_bigint_sign() {
         let mut wrong: Vec<String> = Vec::new();
         let f = eval(cx, "(v) => `${typeof v} ${v}`")?;
         for &(input, want) in cases {
-            let r = read(cx, k, &wire(&unhex(input)), None, None);
+            let r = read_bytes(cx, k, unhex(input));
             let got = match outcome(cx, r)? {
                 Ok(v) => {
                     let s = cx.call(f, Local::undefined(), &[v])?;
@@ -278,7 +279,7 @@ fn reader_never_panics() {
             let (_, want) = line.split_once('\t').expect("expr<TAB>hex");
             let bytes = unhex(want);
             for n in 0..bytes.len() {
-                let r = read(cx, k, &wire(&bytes[..n]), None, None);
+                let r = read_bytes(cx, k, bytes[..n].to_vec());
                 let _ = outcome(cx, r)?;
             }
         }
@@ -298,7 +299,7 @@ fn reader_never_panics() {
                     b >> 4
                 });
             }
-            let r = read(cx, k, &wire(&bytes), None, None);
+            let r = read_bytes(cx, k, bytes.clone());
             let _ = outcome(cx, r)?;
         }
         Ok(())
@@ -324,7 +325,7 @@ fn deep_graphs_give_range_error() {
         // 1e5 nested objects (`o` and a key that is an object again) and arrays.
         for unit in ["6f", "4101"] {
             let input = format!("ff0f{}", unit.repeat(100_000));
-            let r = read(cx, k, &wire(&unhex(&input)), None, None);
+            let r = read_bytes(cx, k, unhex(&input));
             let e = match outcome(cx, r)? {
                 Ok(_) => "no error".to_string(),
                 Err(e) => e,
@@ -353,7 +354,7 @@ fn dom_exception_host_form() {
             "(() => { const d = new DOMException('m', 'AbortError'); d.stack = 'S'; return d; })()",
         )?;
         let (bytes, _) = write(cx, k, v)?;
-        let c = read(cx, k, &wire(&bytes), None, None)?;
+        let c = read_bytes(cx, k, bytes.clone())?;
         let f = eval(
             cx,
             "(c) => [c instanceof DOMException, c.name, c.message, c.code, c.stack].join()",

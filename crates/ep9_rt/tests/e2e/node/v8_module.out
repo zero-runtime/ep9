@@ -1,0 +1,50 @@
+cachedDataVersionTag,getHeapSnapshot,getHeapStatistics,getHeapSpaceStatistics,getHeapCodeStatistics,getCppHeapStatistics,setFlagsFromString,Serializer,Deserializer,DefaultSerializer,DefaultDeserializer,deserialize,takeCoverage,stopCoverage,serialize,writeHeapSnapshot,promiseHooks,queryObjects,startupSnapshot,setHeapSnapshotNearHeapLimit,GCProfiler,isStringOneByteRepresentation,startCpuProfile
+cachedDataVersionTag 0 cachedDataVersionTag 
+getHeapSnapshot 1 getHeapSnapshot 
+getHeapStatistics 0 getHeapStatistics 
+getHeapSpaceStatistics 0 getHeapSpaceStatistics 
+getHeapCodeStatistics 0 getHeapCodeStatistics 
+getCppHeapStatistics 0 getCppHeapStatistics 
+setFlagsFromString 1 setFlagsFromString 
+Serializer 0 Serializer _getDataCloneError,_setTreatArrayBufferViewsAsHostObjects,constructor,releaseBuffer,transferArrayBuffer,writeDouble,writeHeader,writeRawBytes,writeUint32,writeUint64,writeValue
+Deserializer 1 Deserializer _readRawBytes,constructor,getWireFormatVersion,readDouble,readHeader,readRawBytes,readUint32,readUint64,readValue,transferArrayBuffer
+DefaultSerializer 0 DefaultSerializer _writeHostObject,constructor
+DefaultDeserializer 0 DefaultDeserializer _readHostObject,constructor
+deserialize 1 deserialize 
+takeCoverage 0 takeCoverage 
+stopCoverage 0 stopCoverage 
+serialize 1 serialize 
+writeHeapSnapshot 2 writeHeapSnapshot 
+queryObjects 1 queryObjects 
+setHeapSnapshotNearHeapLimit 1 setHeapSnapshotNearHeapLimit 
+GCProfiler 0 GCProfiler constructor,start,stop
+isStringOneByteRepresentation 1 isStringOneByteRepresentation 
+startCpuProfile 0 startCpuProfile 
+hs 'total_heap_sizenumber,total_heap_size_executablenumber,total_physical_sizenumber,total_available_sizenumber,used_heap_sizenumber,heap_size_limitnumber,malloced_memorynumber,peak_malloced_memorynumber,does_zap_garbagenumber,number_of_native_contextsnumber,number_of_detached_contextsnumber,total_global_handles_sizenumber,used_global_handles_sizenumber,external_memorynumber'
+sp true
+code [ 'code_and_metadata_size', 'bytecode_and_metadata_size', 'external_script_source_size', 'cpu_profiler_metadata_size' ]
+tag 'number'
+cpp 'committed_size_bytes,resident_size_bytes,used_size_bytes,space_statistics,type_names,detail_level'
+cpp bad TypeError ERR_INVALID_ARG_VALUE The argument 'type' must be one of: 'brief', 'detailed'. Received 'x'
+heap snap 'HeapSnapshotStream'
+heap snap bad TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+heap snap bad TypeError ERR_INVALID_ARG_TYPE The "options.exposeInternals" property must be of type boolean. Received type number (1)
+write snap bad TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5)
+write snap bad2 [ 'Error', 'ENOENT', 'open' ]
+hooks 'createHook,onInit,onBefore,onAfter,onSettled'
+hook bad TypeError ERR_INVALID_ARG_TYPE The "initHook" argument must be of type function. Received type number (1)
+hook bad2 TypeError ERR_INVALID_ARG_TYPE The "initHook" argument must be of type function. Received type number (1)
+hook bad3 [Function (anonymous)]
+gcp [ undefined, 'version,startTime,statistics,endTime', 'number', true, undefined ]
+gcp call TypeError undefined Class constructor GCProfiler cannot be invoked without 'new'
+isStr [ true, false ]
+isStr bad TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received type number (1)
+q3 TypeError ERR_INVALID_ARG_TYPE The "constructor" argument must be of type function. Received type number (1)
+q4 TypeError ERR_INVALID_ARG_VALUE The property 'options.format' is invalid. Received 'x'
+cpuprof 'function'
+first,b,c,d
+uncaught hook 1
+uncaught hook 2
+uncaught hook 3
+end
+ifalse,s,itrue,ifalse,itrue,s,itrue,ifalse,s,ifalse,s,ifalse,s,ifalse,s,itrue,b,cb,s,a,b,aw,s,s,a,b,s,a

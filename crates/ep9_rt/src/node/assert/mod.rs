@@ -51,7 +51,7 @@ mod async_checks;
 mod call_tracker;
 mod checks;
 mod compare;
-mod diff;
+pub(super) mod diff;
 mod error;
 mod source;
 

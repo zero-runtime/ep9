@@ -23,7 +23,7 @@
 )]
 
 mod emitter;
-mod hooks;
+pub(super) mod hooks;
 mod resource;
 pub(crate) mod scope;
 pub(super) mod storage;

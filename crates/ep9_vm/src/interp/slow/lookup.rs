@@ -92,6 +92,7 @@ use ep9_value::Throw;
 use crate::conv::{self, Res};
 use crate::error::{not_implemented, throw_error};
 use crate::frame::{HOLE, NULL, TRUE, UNDEFINED};
+use crate::guard;
 use crate::interp::Cx;
 use crate::key;
 use crate::kinds;
@@ -606,14 +607,11 @@ fn get_binding_value(
                 }
                 return Ok(v);
             }
-            let g = rt.global();
-            if !property::try_has_property(cx, g, name)? {
-                if inside_typeof {
-                    return Ok(UNDEFINED);
-                }
-                return Err(throw_name_now(cx, NameMsg::NotDefined, name));
+            match guard::read_name(cx, rt.global(), name)? {
+                Some(v) => Ok(v),
+                None if inside_typeof => Ok(UNDEFINED),
+                None => Err(throw_name_now(cx, NameMsg::NotDefined, name)),
             }
-            property::get(cx, g, name)
         }
         Binding::GlobalImplicit => Ok(
             if string::equals_text(name, string::JsStr::Latin1(IMPLICIT_NAMES[0])) {
@@ -727,10 +725,13 @@ fn set_binding_value(cx: &mut Cx, b: Binding, name: u64, v: u64, strict: bool) -
                 return Ok(());
             }
             let g = rt.global();
-            if strict && !property::try_has_property(cx, g, name)? {
+            if strict && !guard::has_name(cx, g, name)? {
                 return Err(throw_name_now(cx, NameMsg::NotDefined, name));
             }
-            property::set(cx, g, name, v, strict)
+            match guard::is_guarded(g) {
+                true => guard::store_name(cx, g, name, v, strict),
+                false => property::set(cx, g, name, v, strict),
+            }
         }
         Binding::GlobalImplicit => {
             // No bytecode stores to an implicit name.
@@ -950,9 +951,7 @@ pub(crate) fn resolve_lookup_slot(cx: &mut Cx, fp: *mut u64, name: u64) -> Res<u
         Binding::Global | Binding::Unresolvable => {
             let rt = cx.rt();
             let g = rt.global();
-            if own_get(rt.root(Root::Lexical), name).is_some()
-                || property::try_has_property(cx, g, name)?
-            {
+            if own_get(rt.root(Root::Lexical), name).is_some() || guard::has_name(cx, g, name)? {
                 UNDEFINED
             } else {
                 NULL

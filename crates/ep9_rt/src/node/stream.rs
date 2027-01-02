@@ -30,11 +30,14 @@
     clippy::unreachable
 )]
 
+mod compose;
 mod consumers;
 mod data;
 mod destroy;
 mod duplex;
+mod duplexify;
 mod eos;
+mod operators;
 mod pipeline;
 mod readable;
 mod state;
@@ -588,6 +591,7 @@ fn stream_statics(t: &mut HostTable) {
         .attrs(all);
     t.item("PassThrough", StreamItem::PassThroughClass as u32)
         .attrs(all);
+    old_method(t, "duplexPair", 1, compose::host_duplex_pair);
     t.item("pipeline", StreamItem::PipelineFn as u32).attrs(all);
     old_method(t, "addAbortSignal", 2, utils::host_add_abort_signal);
     t.item("finished", StreamItem::EosFn as u32).attrs(all);
@@ -595,6 +599,7 @@ fn stream_statics(t: &mut HostTable) {
         .named("destroyer")
         .attrs(all)
         .constructs();
+    old_method(t, "compose", 0, compose::host_compose);
     old_method(t, "setDefaultHighWaterMark", 2, state::host_set_default_hwm);
     old_method(t, "getDefaultHighWaterMark", 1, state::host_get_default_hwm);
     t.getter("promises", get_stream_promises)
@@ -909,6 +914,8 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     let Some(readable_fn) = d.item(cx, StreamItem::ReadableClass).as_function() else {
         return Err(cx.throw_type_error("ep9_rt: Readable is not a function"));
     };
+    let proto = d.object(cx, StreamItem::ReadableProto)?;
+    operators::define(cx, d, proto)?;
     let duplex_fn = duplex::make_duplex(cx, d, readable_fn)?;
     let transform_fn = duplex::make_transform(cx, d, duplex_fn)?;
     let _passthrough_fn = duplex::make_passthrough(cx, d, transform_fn)?;
@@ -1230,9 +1237,9 @@ rIter.push(null);
     legacy.emit('end');
     out.push('legpipe:' + (await legP));
 
-    let notImplCode = '';
-    try { await promises.pipeline(123, new PassThrough()); } catch (e) { notImplCode = e.code; }
-    out.push('notimpl:' + notImplCode);
+    let badCode = '';
+    try { await promises.pipeline(123, new PassThrough()); } catch (e) { badCode = e.code; }
+    out.push('bad:' + badCode);
 
     // timers/promises under human_fast_paths(false)
     const tp = require('node:timers/promises');
@@ -1314,7 +1321,7 @@ setTimeout(() => console.log(out.join('|')), 80);
             "unexpected output: {out_off}"
         );
         assert!(
-            out_off.contains("notimpl:ERR_METHOD_NOT_IMPLEMENTED"),
+            out_off.contains("bad:ERR_INVALID_ARG_TYPE"),
             "unexpected output: {out_off}"
         );
         assert!(

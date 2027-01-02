@@ -33,7 +33,6 @@
 mod config;
 mod context;
 mod events;
-mod glob;
 mod harness;
 mod mock;
 mod mock_module;

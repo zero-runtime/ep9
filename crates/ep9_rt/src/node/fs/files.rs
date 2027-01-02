@@ -52,6 +52,13 @@ pub(crate) struct Files {
     read_buf: Cell<Vec<u8>>,
 }
 
+impl Files {
+    /// The files stay open behind the end of this runtime (a worker with `trackUnmanagedFds: false`).
+    pub(crate) fn leave_open(&self) {
+        std::mem::forget(self.open.take());
+    }
+}
+
 /// The most bytes that [`Files::keep_room`] keeps.
 const MOST_ROOM: usize = 16 * 1024;
 

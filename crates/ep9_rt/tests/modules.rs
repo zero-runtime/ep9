@@ -474,13 +474,10 @@ fn fs_a_function_that_is_not_built_names_itself() {
     let d = Dir::new("fs-not-built");
     let main = d.file(
         "main.mjs",
-        br#"import fs, { glob, Utf8Stream } from 'node:fs';
+        br#"import fs, { Utf8Stream } from 'node:fs';
 const t = (f) => { try { f(); print('no error'); } catch (e) { print(e.message); } };
-t(() => glob('*', () => {}));
-t(() => fs.globSync('*'));
 t(() => fs.openAsBlob('x'));
 t(() => new Utf8Stream());
-t(() => fs.promises.glob('.'));
 const h = await fs.promises.open(import.meta.filename);
 t(() => h.readableWebStream());
 await h.close();
@@ -490,14 +487,7 @@ t(() => fs.createReadStream('x', { windowsHandle: true, fd: 1 }));
     let (status, out) = run_file(&main);
     let names: Vec<&str> = out.lines().collect();
     assert_eq!(status, 0, "{out}");
-    let want = [
-        "glob",
-        "globSync",
-        "openAsBlob",
-        "Utf8Stream",
-        "promises.glob",
-        "FileHandle.readableWebStream",
-    ];
+    let want = ["openAsBlob", "Utf8Stream", "FileHandle.readableWebStream"];
     for (line, name) in names.iter().zip(want) {
         assert!(
             line.contains(name) && line.contains("ep9_rt has no"),
@@ -1258,8 +1248,9 @@ fn failing_modules(name: &str, program: &str) -> String {
     out
 }
 
-/// HH-9: an error of `import()` in a `node:vm` context is one of that context. (node gives one of the
-/// main context, with its `Function`.)
+/// HH-9: an error of the loader for an `import()` in a `node:vm` context is one of that context. (node gives one
+/// of the main context, with its `Function`.) The modules are those of the main context, as in node, so an error
+/// of their links or of their code is one of the main context.
 #[test]
 fn hh9_an_error_of_the_loader_is_of_the_realm_that_asks() {
     let out = failing_modules(
@@ -1284,11 +1275,10 @@ fn hh9_an_error_of_the_loader_is_of_the_realm_that_asks() {
         "none.mjs own undefined clean Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/none.mjs' \
          imported from <dir>/code.js\n\
          syntax.mjs own undefined clean SyntaxError: Unexpected token ';'\n\
-         noname.mjs own undefined clean SyntaxError: The requested module './ok.mjs' does not provide an \
+         noname.mjs OTHER object clean SyntaxError: The requested module './ok.mjs' does not provide an \
          export named 'b'\n\
          ok.mjs? loads\n\
-         throws.cjs own undefined clean TypeError: import() of a CommonJS or built-in module from a \
-         node:vm context is not supported yet\n\
+         throws.cjs OTHER object clean TypeError: Cannot read properties of null (reading 'x')\n\
          none own undefined clean Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'none' imported from \
          <dir>/code.js\n\
          type own undefined clean TypeError [ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE]: Module \
@@ -1298,8 +1288,8 @@ fn hh9_an_error_of_the_loader_is_of_the_realm_that_asks() {
 
 /// While a hook of `registerHooks` is registered, `import()` from a `node:vm` context is an error of that
 /// context that says so: no hook runs, and nothing stays for a later import in the main context. With no hook,
-/// before the first one and after the last one, a context imports as in a program that has none. (node runs
-/// the hooks: its contexts share the modules of the main one.)
+/// before the first one and after the last one, a context imports as in a program that has none. An `import()` of a
+/// module that a context loaded is one of the main context, so the hooks run for it. (node runs them for all.)
 #[test]
 fn import_in_a_context_is_refused_while_a_hook_is_registered() {
     let d = Dir::new("hooked-context");
@@ -1353,9 +1343,9 @@ fn import_in_a_context_is_refused_while_a_hook_is_registered() {
     let (status, out) = run_file(&main);
     let refused = "true import() from a node:vm context is not supported yet while a hook of \
                    module.registerHooks() is registered";
-    let four =
-        ["import", "json", "a module of it", "loaded"].map(|what| format!("{what} {refused}\n"));
-    let four = four.concat() + "asked 0\n";
+    let four = format!(
+        "import {refused}\njson {refused}\na module of it hooked hooked\nloaded {refused}\nasked 2\n"
+    );
     let want = format!(
         "no hook disk\n{four}{four}no hook again disk\nmain hooked hooked\nasked late.mjs,dep.mjs\n"
     );

@@ -537,8 +537,13 @@ fn a_worker_that_hangs_does_not_hold_the_end() {
     const THROW: (&str, i32) = ("throw new Error('the end')", 1);
     let mut cases: Vec<(String, (&str, i32), u64)> = Vec::new();
     for end in [EXIT, THROW] {
+        cases.push((
+            "require('fs').writeSync(1, 'x'.repeat(1 << 20))".into(),
+            end,
+            9,
+        ));
+        #[cfg(unix)]
         for (hangs, limit) in [
-            ("require('fs').writeSync(1, 'x'.repeat(1 << 20))", 9),
             ("console.log('x'.repeat(1 << 20))", 16),
             ("process.stdout.write('x'.repeat(1 << 20))", 16),
         ] {

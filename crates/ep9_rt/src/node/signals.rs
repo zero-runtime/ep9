@@ -58,6 +58,8 @@ pub(crate) struct State {
     came: Arc<AtomicBool>,
     /// [`State::end_waits`] was called, and no signal had its turn since then.
     ending: Cell<bool>,
+    /// The watch of `util.setTraceSigInt(true)`.
+    trace: RefCell<Option<Watch>>,
 }
 
 struct Listener {
@@ -124,6 +126,7 @@ impl State {
     /// The end of the runtime: each signal does again what it did before.
     pub(crate) fn end(&self) {
         self.open.take();
+        self.trace.take();
     }
 
     /// The end of the program waits for a reader, maybe not for the first time.
@@ -194,6 +197,21 @@ pub(super) fn watch_signal(cx: &mut Cx<'_>, number: i32) -> JsResult<i64> {
         Ok(None) => Err(cx.throw_error(ErrorKind::RangeError, "ep9_rt: no number is left")),
         Err(e) => Ok(i64::from(uv::of(&e).1)),
     }
+}
+
+/// `util.setTraceSigInt(on)`: with `on`, a SIGINT writes node's line to stderr and ends the process, also in the middle
+/// of a long turn. Not as in node: the stack of the code that runs is not behind the line.
+pub(super) fn trace_sigint(cx: &mut Cx<'_>, on: bool) -> JsResult<()> {
+    let rt = shared(cx)?;
+    let number = lookup("SIGINT").filter(|_| on);
+    let action = |_| {
+        eprintln!("KEYBOARD_INTERRUPT: Script execution was interrupted by `SIGINT`");
+        // (what a shell shows for a process that a SIGINT ended)
+        std::process::exit(130);
+    };
+    let watch = number.and_then(|n| signal::watch(n, Arc::new(action)).ok());
+    rt.signals.trace.replace(watch);
+    Ok(())
 }
 
 /// Stops watching signal handle `id`.

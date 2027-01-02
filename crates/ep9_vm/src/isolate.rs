@@ -594,7 +594,13 @@ impl Isolate {
         let rt = &*self.rt;
         let func = realm::new_host_function(rt, f, name, length, false);
         let key = atoms::intern_str(rt, name);
-        own_define(rt, rt.global(), key, func, attr::HIDDEN);
+        own_define(
+            rt,
+            crate::guard::storage(rt.global()),
+            key,
+            func,
+            attr::HIDDEN,
+        );
     }
 
     /// Performs a microtask checkpoint: runs every queued job (promise reactions, and the jobs
@@ -956,12 +962,21 @@ impl Isolate {
 /// `this` is the global object for a script and undefined for module code. The body of
 /// [`abi::Cx::run_script`] and of the test helper `run_raw`. Works from Rust with no frame and from
 /// a host call (a nested run on top of the caller's frames).
-fn run_unit(cx: &mut Cx, unit: VerifiedUnit, file: &str, head: u32) -> Res<u64> {
+fn run_unit(
+    cx: &mut Cx,
+    unit: VerifiedUnit,
+    file: &str,
+    head: u32,
+    referrer: Option<(&str, u64)>,
+) -> Res<u64> {
     let rt = cx.rt();
     let module = unit.header.code_kind == ep9_bytecode::CodeKind::Module;
     let index = u32::try_from(rt.units.borrow().len()).expect("fewer than 2^32 units");
-    let lu = LoadedUnit::load(rt, unit, file.to_string(), index);
+    let mut lu = LoadedUnit::load(rt, unit, file.to_string(), index);
     lu.head.set(head);
+    if let Some((name, global)) = referrer {
+        lu.script_or_module = Some(crate::module::script_referrer(rt, name, global));
+    }
     crate::lazy_eval::begin_file(&lu);
     let entry: *const FunctionInfo = &lu.infos[0];
     rt.units.borrow_mut().push(lu);
@@ -1113,7 +1128,22 @@ impl<'s> abi::Cx<'s> {
         file: &str,
         head: u32,
     ) -> JsResult<Local<'s>> {
-        let b = run_unit(self.inner(), unit, file, head)?;
+        self.run_script_of(unit, file, head, None)
+    }
+
+    /// [`run_script_in_wrapper`](Self::run_script_in_wrapper) of a script whose `import()` calls come with the
+    /// referrer `referrer` in place of `file`, now and in each function of it that runs later: the host data of a
+    /// script (`[[HostDefined]]`, §16.1.4) as a name that only the host's `resolve` reads, and the global object of
+    /// the realm whose module map gets the modules.
+    pub fn run_script_of(
+        &mut self,
+        unit: VerifiedUnit,
+        file: &str,
+        head: u32,
+        referrer: Option<(&str, Local<'s, abi::JsObject>)>,
+    ) -> JsResult<Local<'s>> {
+        let referrer = referrer.map(|(name, global)| (name, global.bits()));
+        let b = run_unit(self.inner(), unit, file, head, referrer)?;
         // The hole never leaves the VM.
         Ok(Local::from_bits(if b == HOLE { UNDEFINED } else { b }))
     }

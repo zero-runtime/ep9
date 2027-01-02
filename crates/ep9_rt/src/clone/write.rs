@@ -23,11 +23,16 @@ use ep9_vm::{
 };
 
 use super::{
-    DETACHED, HOST_DOMEXCEPTION, HOST_KEY, HOST_PORT, MAX_DEPTH, TRANSFER_NEEDED, UNSUPPORTED_TYPE,
-    VERSION, Wire, cannot_clone, data_clone_error, describe, domexception,
+    DETACHED, HOST_DOMEXCEPTION, HOST_KEY, HOST_NET, HOST_PORT, HOST_SHARED, MAX_DEPTH,
+    TRANSFER_NEEDED, UNSUPPORTED_TYPE, VERSION, Wire, cannot_clone, data_clone_error, describe,
+    domexception,
 };
 use crate::node::crypto::native::{self, SharedKey};
 use crate::node::event_target::data::Data;
+use crate::node::net::{self, ClonedNet};
+use crate::node::perf_hooks::{self, Histogram};
+use crate::node::tls;
+use crate::node::v8::serdes;
 use crate::node::worker_threads::{self, Brands};
 use crate::web;
 
@@ -63,6 +68,8 @@ pub(crate) struct Writer<'s> {
     url_brands: Option<web::Brands<'s>>,
     sabs: Vec<SharedBlockRef>,
     keys: Vec<SharedKey>,
+    shared: Vec<Histogram>,
+    nets: Vec<ClonedNet>,
     depth: u32,
     /// Cached DOMException record once made (never caches `None`, since a getter can make one).
     dom_data: Option<Data<'s>>,
@@ -71,12 +78,17 @@ pub(crate) struct Writer<'s> {
     host_count: u64,
     /// The value goes to another process (`channel.rs`).
     channel: bool,
+    /// The writer is that of a `v8.Serializer`.
+    v8: Option<serdes::SerHost<'s>>,
+    /// How many bytes that serializer had before `out`.
+    base: usize,
 }
 
 impl<'s> Writer<'s> {
     pub(crate) fn new(k: Local<'s, JsObject>) -> Writer<'s> {
         let out: Vec<u8> = Vec::new();
         let sabs: Vec<SharedBlockRef> = Vec::new();
+        let shared: Vec<Histogram> = Vec::new();
         Writer {
             k,
             out,
@@ -89,11 +101,15 @@ impl<'s> Writer<'s> {
             url_brands: None,
             sabs,
             keys: <Vec<SharedKey>>::new(),
+            shared,
+            nets: <Vec<ClonedNet>>::new(),
             depth: 0,
             dom_data: None,
             hosts: None,
             host_count: 0,
             channel: false,
+            v8: None,
+            base: 0,
         }
     }
 
@@ -119,11 +135,58 @@ impl<'s> Writer<'s> {
         self.out.extend_from_slice(bytes);
     }
 
+    /// The writer of a `v8.Serializer`: an object that is no value of V8 goes to its methods.
+    pub(crate) fn for_v8(k: Local<'s, JsObject>, v8: serdes::SerHost<'s>) -> Writer<'s> {
+        let mut w = Writer::new(k);
+        w.v8 = Some(v8);
+        w
+    }
+
+    /// The ids that a serializer keeps between two values, and its transfer map.
+    pub(crate) fn resume(&mut self, kept: serdes::SerState<'s>) {
+        self.ids = kept.ids;
+        self.next_id = kept.next_id;
+        self.base = kept.len;
+        self.transfer = kept.transfer;
+        self.first = [Local::undefined(); FIRST];
+    }
+
+    /// The bytes and the ids so far, for the methods of the serializer. The bytes leave the writer.
+    pub(crate) fn pause(&mut self, cx: &mut Cx<'s>) -> JsResult<(Vec<u8>, serdes::SerState<'s>)> {
+        for (id, o) in self.first.into_iter().enumerate() {
+            if o.is_undefined() {
+                continue;
+            }
+            let ids = *self
+                .ids
+                .get_or_insert_with(|| cx.new_collection(Local::null(), ObjectClass::Map));
+            cx.collection_set(ids, ObjectClass::Map, o, Local::number(id as f64))?;
+        }
+        let bytes = std::mem::take(&mut self.out);
+        let kept = serdes::SerState {
+            ids: self.ids,
+            next_id: self.next_id,
+            len: self.base + bytes.len(),
+            transfer: self.transfer,
+        };
+        Ok((bytes, kept))
+    }
+
+    /// A tag, a number or bytes of a serializer.
+    pub(crate) fn host_tag(&mut self) {
+        self.out.push(b'\\');
+    }
+
+    pub(crate) fn bytes(&mut self) -> &mut Vec<u8> {
+        &mut self.out
+    }
+
     /// The error of a value that cannot be cloned.
     fn refuse(&mut self, cx: &mut Cx<'s>, text: &str) -> Throw {
-        match self.channel {
-            true => cx.throw_error(ep9_vm::ErrorKind::Error, text),
-            false => data_clone_error(cx, self.k, text),
+        match self.v8 {
+            Some(v8) => v8.clone_error(cx, text),
+            None if self.channel => cx.throw_error(ep9_vm::ErrorKind::Error, text),
+            None => data_clone_error(cx, self.k, text),
         }
     }
 
@@ -188,14 +251,16 @@ impl<'s> Writer<'s> {
         Wire {
             bytes: self.out,
             sabs: self.sabs,
-            hosts: self.host_count > 0 || !self.keys.is_empty(),
+            hosts: self.host_count > 0 || !self.keys.is_empty() || !self.nets.is_empty(),
             keys: self.keys,
+            shared: self.shared,
+            nets: self.nets,
         }
     }
 
     // ---- bytes -----------------------------------------------------------------------------
 
-    fn varint(&mut self, mut n: u64) {
+    pub(crate) fn varint(&mut self, mut n: u64) {
         loop {
             let b = (n & 0x7F) as u8;
             n >>= 7;
@@ -248,7 +313,7 @@ impl<'s> Writer<'s> {
             return;
         }
         let byte_len = units.len() as u64 * 2;
-        if (self.out.len() + 1 + varint_len(byte_len)) & 1 == 1 {
+        if (self.base + self.out.len() + 1 + varint_len(byte_len)) & 1 == 1 {
             self.out.push(0);
         }
         self.out.push(b'c');
@@ -337,8 +402,8 @@ impl<'s> Writer<'s> {
     fn receiver(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
         let element = cx.typed_array_element(o);
         let data_view = cx.is_data_view(o);
-        let has_buffer = (element.is_some() || data_view) && !self.channel;
-        if has_buffer && self.id_of(cx, o)?.is_none() {
+        let apart = self.channel || self.v8.is_some_and(|v8| v8.views);
+        if (element.is_some() || data_view) && !apart && self.id_of(cx, o)?.is_none() {
             // A view's buffer goes first, before the view gets its id.
             let buffer = if element.is_some() {
                 cx.typed_array_buffer(o)?
@@ -365,7 +430,11 @@ impl<'s> Writer<'s> {
         }
         let global = cx.global();
         let o = crate::node::process::clone_form(cx, o)?;
-        if cx.is_callable(o) || cx.is_proxy(o) || o.is_same_bits(&global) {
+        if cx.is_callable(o)
+            || cx.is_proxy(o)
+            || o.is_same_bits(&global)
+            || crate::keep::is_main_global(cx, o)?
+        {
             return Err(self.cannot_clone(cx, o.into()));
         }
         cx.check_native_stack()?;
@@ -391,6 +460,12 @@ impl<'s> Writer<'s> {
         }
         if self.channel && (element.is_some() || data_view) {
             return self.channel_view(cx, self.k, o, element);
+        }
+        if let Some(v8) = self.v8
+            && v8.views
+            && (element.is_some() || data_view)
+        {
+            return v8.host_object(cx, self, o, element);
         }
         if let Some(e) = element {
             return self.view(cx, o, Some(e));
@@ -430,7 +505,7 @@ impl<'s> Writer<'s> {
             return Ok(());
         }
         if cx.is_error(o) {
-            if !self.channel && self.is_dom_exception(cx, o)? {
+            if !self.channel && self.v8.is_none() && self.is_dom_exception(cx, o)? {
                 return self.dom_exception(cx, o);
             }
             return self.error(cx, o);
@@ -449,15 +524,28 @@ impl<'s> Writer<'s> {
         let brands = Brands::read(cx, self.k, self.brands)?;
         self.brands = Some(brands);
         if let Some(id) = brands.port(cx, o) {
-            match self.channel {
-                true => self.channel_other(cx, o)?,
-                false => self.port(cx, o, id)?,
+            match self.v8 {
+                Some(v8) => v8.host_object(cx, self, o, None)?,
+                None if self.channel => self.channel_other(cx, o)?,
+                None => self.port(cx, o, id)?,
             }
             return Ok(true);
         }
-        // (the marks are for the messages between threads)
         if self.channel {
             return Ok(false);
+        }
+        // (`v8.serialize` asks `_writeHostObject` for an object of node's library that is C++ in node; the marks
+        // are for the messages between threads)
+        let is_context = private && tls::is_native_context(cx, self.k, o)?;
+        if let Some(v8) = self.v8 {
+            let is_host = is_context || private && native::shared_key(cx, o.into())?.is_some();
+            if is_host {
+                v8.host_object(cx, self, o, None)?;
+            }
+            return Ok(is_host);
+        }
+        if is_context {
+            return Err(self.refuse(cx, UNSUPPORTED_TYPE));
         }
         if private && let Some(key) = native::shared_key(cx, o.into())? {
             if matches!(key, SharedKey::Cert(_)) && brands.is_uncloneable(cx, o)? {
@@ -470,9 +558,29 @@ impl<'s> Writer<'s> {
             return Ok(true);
         }
         if brands.is_uncloneable(cx, o)?
-            || private && web::is_uncloneable(cx, &mut self.url_brands, o)?
+            || private
+                && (web::is_uncloneable(cx, &mut self.url_brands, o)?
+                    || web::is_fetch_uncloneable(cx, o)?)
         {
-            return Err(data_clone_error(cx, self.k, UNSUPPORTED_TYPE));
+            return Err(self.refuse(cx, UNSUPPORTED_TYPE));
+        }
+        match perf_hooks::to_wire(cx, self.k, o, private)? {
+            perf_hooks::OnWire::Other => {}
+            perf_hooks::OnWire::Refused => return Err(self.refuse(cx, UNSUPPORTED_TYPE)),
+            perf_hooks::OnWire::Histogram(h) => {
+                self.out.push(b'\\');
+                self.varint(u64::from(HOST_SHARED));
+                self.varint(self.shared.len() as u64);
+                self.shared.push(h);
+                return Ok(true);
+            }
+        }
+        if let Some(net_obj) = net::to_wire(cx, self.k, o, private)? {
+            self.out.push(b'\\');
+            self.varint(u64::from(HOST_NET));
+            self.varint(self.nets.len() as u64);
+            self.nets.push(net_obj);
+            return Ok(true);
         }
         Ok(false)
     }
@@ -575,6 +683,17 @@ impl<'s> Writer<'s> {
 
     /// `WriteJSArrayBuffer`.
     fn array_buffer(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
+        if let Some(v8) = self.v8
+            && cx.is_shared_array_buffer(o)
+        {
+            let id = match v8.shared_id(cx, o)? {
+                Some(id) => id,
+                None => return Err(self.cannot_clone(cx, o.into())),
+            };
+            self.out.push(b'u');
+            self.varint(u64::from(id));
+            return Ok(());
+        }
         if cx.is_shared_array_buffer(o) {
             if self.channel {
                 return Err(self.cannot_clone(cx, o.into()));
@@ -700,14 +819,14 @@ impl<'s> Writer<'s> {
     /// A MessagePort (`WriteHostObject`): kind 2 and its index in the transfer list.
     fn port(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>, id: u32) -> JsResult<()> {
         if !worker_threads::is_open(cx, id)? {
-            return Err(data_clone_error(cx, self.k, UNSUPPORTED_TYPE));
+            return Err(self.refuse(cx, UNSUPPORTED_TYPE));
         }
         let index = match self.ports {
             Some(ports) => cx.collection_get(ports, ObjectClass::Map, o)?,
             None => None,
         };
         let Some(index) = index.and_then(|i| i.as_number()) else {
-            return Err(data_clone_error(cx, self.k, TRANSFER_NEEDED));
+            return Err(self.refuse(cx, TRANSFER_NEEDED));
         };
         self.out.push(b'\\');
         self.varint(u64::from(HOST_PORT));

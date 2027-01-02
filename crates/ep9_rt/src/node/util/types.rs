@@ -283,6 +283,11 @@ fn check<'s>(cx: &mut Cx<'s>, kind: u8, v: Local<'s>) -> JsResult<bool> {
     })
 }
 
+/// `types.isAsyncFunction(f)`.
+pub(in crate::node) fn is_async<'s>(cx: &mut Cx<'s>, f: Local<'s, JsObject>) -> JsResult<bool> {
+    Ok(function_kind(cx, f)?.is_async)
+}
+
 fn function_kind<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<inspect::FunctionKind> {
     if cx.is_proxy(o) {
         return Ok(inspect::FunctionKind::default());

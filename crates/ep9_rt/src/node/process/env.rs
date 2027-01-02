@@ -4,15 +4,25 @@
 //!
 //! On Unix only `set`, `defineProperty`, `deleteProperty`, and `preventExtensions` traps are
 //! installed so `process.env.X` reads forward directly to the target object with zero trap call.
+//!
+//! A worker with `env: SHARE_ENV` has one environment with its parent, a [`SharedEnv`]: from then on both have all
+//! traps. Each one first brings the target up to date if another thread has changed something (a number says it), and
+//! a write goes to both.
 
-#[cfg(windows)]
-use ep9_vm::PropertyDescriptor;
-use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsArray, JsObject, JsResult, JsStr, JsString, Local};
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use ep9_vm::{
+    Args, Cx, ErrorKind, HostFn, JsArray, JsObject, JsResult, JsStr, JsString, Local,
+    PropertyDescriptor,
+};
 
 use super::super::child::channel::{CHANNEL_FD, CHANNEL_MODE};
 use super::super::{shared, sys, throw_code};
 use super::{ENV_PROXY, ENV_TARGET, FORCED, set_slot};
 use crate::keep;
+use crate::state::Shared;
 
 /// `K.mods` key of `[process.env proxy, backing env object]` for [`clone_form`].
 const ENV_KEEP: &str = "ep9:env";
@@ -27,6 +37,240 @@ const NAMES: u64 = 3;
 /// Windows: last queried missing key.
 #[cfg(windows)]
 const MISSING: u64 = 4;
+
+/// The traps.
+const TRAPS: u64 = 5;
+
+/// A variable: its name and its text.
+pub(crate) type Pair = (String, String);
+
+/// One environment of several threads.
+#[derive(Default)]
+pub(crate) struct SharedEnv {
+    /// It grows with each change.
+    version: AtomicU64,
+    pairs: Mutex<Vec<Pair>>,
+}
+
+impl SharedEnv {
+    pub(crate) fn new(pairs: Vec<Pair>) -> SharedEnv {
+        SharedEnv {
+            version: AtomicU64::new(1),
+            pairs: Mutex::new(pairs),
+        }
+    }
+
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Vec<Pair>> {
+        self.pairs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sets or removes a variable; gives the version before.
+    fn change(&self, name: &str, text: Option<String>) -> u64 {
+        let mut pairs = self.lock();
+        let at = pairs.iter().position(|(n, _)| n == name);
+        match (at, text) {
+            (Some(i), Some(text)) => {
+                if let Some(pair) = pairs.get_mut(i) {
+                    pair.1 = text;
+                }
+            }
+            (Some(i), None) => {
+                pairs.remove(i);
+            }
+            (None, Some(text)) => pairs.push((name.to_owned(), text)),
+            (None, None) => {}
+        }
+        self.version.fetch_add(1, Ordering::AcqRel)
+    }
+}
+
+/// The environment that this runtime has with other threads, and the version that `process.env` shows.
+#[derive(Default)]
+pub(crate) struct Sharing {
+    env: RefCell<Option<Arc<SharedEnv>>>,
+    seen: Cell<u64>,
+}
+
+impl Sharing {
+    pub(crate) fn new(env: Option<Arc<SharedEnv>>) -> Sharing {
+        Sharing {
+            env: RefCell::new(env),
+            seen: Cell::new(0),
+        }
+    }
+
+    pub(crate) fn env(&self) -> Option<Arc<SharedEnv>> {
+        self.env.borrow().clone()
+    }
+}
+
+/// The environment of this runtime for a worker with `SHARE_ENV`; the first call gives `process.env` all traps.
+pub(crate) fn share<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    rt: &Shared,
+    now: Vec<Pair>,
+) -> JsResult<Arc<SharedEnv>> {
+    if let Some(env) = rt.workers.sharing.env() {
+        return Ok(env);
+    }
+    let env = Arc::new(SharedEnv::new(now));
+    *rt.workers.sharing.env.borrow_mut() = Some(Arc::clone(&env));
+    rt.workers.sharing.seen.set(1);
+    if let Some(env_data) = keep::mods_get(cx, k, ENV_KEEP)?
+        .and_then(|p| p.as_object())
+        .map(|pair| cx.get_index(pair, 2))
+        .transpose()?
+        .and_then(|d| d.as_array())
+    {
+        add_shared_traps(cx, env_data)?;
+    }
+    Ok(env)
+}
+
+fn add_shared_traps<'s>(cx: &mut Cx<'s>, env_data: Local<'s, JsArray>) -> JsResult<()> {
+    let Some(traps) = cx
+        .dense_element(env_data, TRAPS)
+        .and_then(|t| t.as_object())
+    else {
+        return Ok(());
+    };
+    let more: [(&str, u32, HostFn); 4] = [
+        ("get", 3, shared_get),
+        ("has", 2, shared_has),
+        ("ownKeys", 1, shared_own_keys),
+        ("getOwnPropertyDescriptor", 2, shared_own_desc),
+    ];
+    for (name, len, f) in more {
+        let func = cx.new_builtin_closure(f, name, len, env_data);
+        cx.create_data_property_or_throw(traps, name, func)?;
+    }
+    Ok(())
+}
+
+/// Brings the target up to date with the shared environment. Nothing without one.
+fn refresh<'s>(cx: &mut Cx<'s>, env_data: Local<'s, JsArray>) -> JsResult<()> {
+    let rt = shared(cx)?;
+    let Some(env) = rt.workers.sharing.env() else {
+        return Ok(());
+    };
+    let now = env.version.load(Ordering::Acquire);
+    if rt.workers.sharing.seen.replace(now) == now {
+        return Ok(());
+    }
+    let pairs = env.lock().clone();
+    let Some(target) = cx
+        .dense_element(env_data, TARGET)
+        .and_then(|v| v.as_object())
+    else {
+        return Ok(());
+    };
+    let keys = cx.own_property_keys(target)?;
+    for i in 0..cx.array_length(keys).unwrap_or(0) {
+        let key = cx.get_index(keys, i)?;
+        let Some(s) = key.as_string() else { continue };
+        let name = cx.to_rust_string(s)?;
+        if !pairs.iter().any(|(n, _)| *n == name) {
+            let pk = cx.to_property_key(key)?;
+            cx.delete(target, pk)?;
+        }
+    }
+    for (name, text) in &pairs {
+        let v = cx.new_string(text)?;
+        cx.create_data_property_or_throw(target, name.as_str(), v)?;
+    }
+    update_forced(cx, env_data, FORCE_COLOR.len())
+}
+
+/// The change of a variable here goes to the other threads.
+fn tell_others<'s>(
+    cx: &mut Cx<'s>,
+    name: Local<'s, JsString>,
+    text: Option<Local<'s, JsString>>,
+) -> JsResult<()> {
+    let rt = shared(cx)?;
+    if let Some(env) = rt.workers.sharing.env() {
+        let name = cx.to_rust_string(name)?;
+        let text = text.map(|t| cx.to_rust_string(t)).transpose()?;
+        let before = env.change(&name, text);
+        if rt.workers.sharing.seen.get() == before {
+            rt.workers.sharing.seen.set(before + 1);
+        }
+    }
+    Ok(())
+}
+
+fn shared_get<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let env_data = env_data_of(cx, &args)?;
+    refresh(cx, env_data)?;
+    #[cfg(windows)]
+    return trap_get_win(cx, this, args, nt);
+    #[cfg(not(windows))]
+    {
+        let _ = (this, nt);
+        let target = cx.to_object(args.get(0))?;
+        let pk = cx.to_property_key(args.get(1))?;
+        cx.get_with_receiver(target, pk, args.get(2))
+    }
+}
+
+fn shared_has<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let env_data = env_data_of(cx, &args)?;
+    refresh(cx, env_data)?;
+    #[cfg(windows)]
+    return trap_has_win(cx, this, args, nt);
+    #[cfg(not(windows))]
+    {
+        let _ = (this, nt);
+        let target = cx.to_object(args.get(0))?;
+        let pk = cx.to_property_key(args.get(1))?;
+        Ok(Local::boolean(cx.has_property(target, pk)?))
+    }
+}
+
+fn shared_own_keys<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let env_data = env_data_of(cx, &args)?;
+    refresh(cx, env_data)?;
+    let target = cx.to_object(args.get(0))?;
+    Ok(cx.own_property_keys(target)?.into())
+}
+
+fn shared_own_desc<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let env_data = env_data_of(cx, &args)?;
+    refresh(cx, env_data)?;
+    #[cfg(windows)]
+    return trap_get_own_desc_win(cx, this, args, nt);
+    #[cfg(not(windows))]
+    {
+        let _ = (this, nt);
+        let target = cx.to_object(args.get(0))?;
+        let pk = cx.to_property_key(args.get(1))?;
+        match cx.get_own_property(target, pk)? {
+            Some(d) => from_property_descriptor(cx, d),
+            None => Ok(Local::undefined()),
+        }
+    }
+}
 
 /// Creates the backing env object, wraps it in node's Proxy, stores it in `proc_data` and
 /// `K.mods["ep9:env"]`, and updates `proc_data[FORCED]`.
@@ -60,6 +304,7 @@ pub(super) fn make<'s>(
         proc_data.into(),
         names,
         Local::undefined(),
+        Local::undefined(),
     ]);
 
     let traps = cx.new_object_with_proto(Local::null());
@@ -86,6 +331,11 @@ pub(super) fn make<'s>(
         }
     }
 
+    set_slot(cx, env_data, TRAPS, traps.into())?;
+    if shared(cx)?.workers.sharing.env().is_some() {
+        add_shared_traps(cx, env_data)?;
+    }
+
     let proxy = cx.proxy_create(target, traps)?;
     set_slot(cx, env_data, PROXY, proxy.into())?;
     set_slot(cx, proc_data, ENV_PROXY, proxy.into())?;
@@ -97,6 +347,7 @@ pub(super) fn make<'s>(
     let pair = cx.new_array();
     cx.create_data_property_index_or_throw(pair, 0, proxy)?;
     cx.create_data_property_index_or_throw(pair, 1, target)?;
+    cx.create_data_property_index_or_throw(pair, 2, env_data)?;
     keep::mods_set(cx, k, ENV_KEEP, pair.into())?;
 
     Ok(proxy)
@@ -220,12 +471,15 @@ fn name_of<'s>(
     Ok(key)
 }
 
+/// The variable whose presence the console asks for.
+const FORCE_COLOR: &str = "FORCE_COLOR";
+
 fn update_forced<'s>(
     cx: &mut Cx<'s>,
     env_data: Local<'s, JsArray>,
     key_len: usize,
 ) -> JsResult<()> {
-    if key_len == 11
+    if key_len == FORCE_COLOR.len()
         && let Some(proxy) = cx
             .dense_element(env_data, PROXY)
             .and_then(|v| v.as_object())
@@ -233,7 +487,7 @@ fn update_forced<'s>(
             .dense_element(env_data, PROC_DATA)
             .and_then(|v| v.as_array())
     {
-        let forced = !cx.get(proxy, "FORCE_COLOR")?.is_undefined();
+        let forced = !cx.get(proxy, FORCE_COLOR)?.is_undefined();
         set_slot(cx, proc_data, FORCED, Local::boolean(forced))?;
     }
     Ok(())
@@ -256,6 +510,7 @@ fn set_env<'s>(
         return Ok(Local::boolean(true));
     }
 
+    refresh(cx, env_data)?;
     #[cfg(windows)]
     let final_key: Local<'s> = {
         let resolved = name_of(cx, env_data, key_s.into())?;
@@ -282,6 +537,9 @@ fn set_env<'s>(
     };
     let pk = cx.to_property_key(final_key)?;
     cx.set(target, pk, val_s, true)?;
+    if let Some(name) = final_key.as_string() {
+        tell_others(cx, name, Some(val_s))?;
+    }
 
     if key_len == 2 && cx.to_rust_string(final_key)? == "TZ" {
         let tz = cx.to_rust_string(val_s)?;
@@ -359,11 +617,13 @@ fn trap_delete_property<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let env_data = env_data_of(cx, &args)?;
+    refresh(cx, env_data)?;
     let target = cx.to_object(args.get(0))?;
     let key = name_of(cx, env_data, args.get(1))?;
     let pk = cx.to_property_key(key)?;
     let _ = cx.delete(target, pk)?;
     if let Some(s) = key.as_string() {
+        tell_others(cx, s, None)?;
         #[cfg(windows)]
         if let Some(names) = cx
             .dense_element(env_data, NAMES)
@@ -463,7 +723,6 @@ fn trap_get_own_desc_win<'s>(
     from_property_descriptor(cx, d)
 }
 
-#[cfg(windows)]
 fn from_property_descriptor<'s>(cx: &mut Cx<'s>, d: PropertyDescriptor<'s>) -> JsResult<Local<'s>> {
     let o = cx.new_object();
     if let Some(v) = d.value {

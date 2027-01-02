@@ -1,0 +1,193 @@
+map [] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received undefined undefined
+map [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+map [ null ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received null undefined
+map [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+map [ [Function (anonymous)], { concurrency: 0 } ] RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 9007199254740991. Received 0 undefined
+map [ [Function (anonymous)], { highWaterMark: -1 } ] RangeError ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 undefined
+map [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+map [ [Function (anonymous)], {} ] [ [ 1 ], [ 2 ], [ 3 ], [ 4 ] ]
+map [ NaN ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (NaN) undefined
+map [ -1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (-1) undefined
+map [ 2 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (2) undefined
+map [ '2' ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type string ('2') undefined
+map [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+map [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+filter [] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received undefined undefined
+filter [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+filter [ null ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received null undefined
+filter [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+filter [ [Function (anonymous)], { concurrency: 0 } ] RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 9007199254740991. Received 0 undefined
+filter [ [Function (anonymous)], { highWaterMark: -1 } ] RangeError ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 undefined
+filter [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+filter [ [Function (anonymous)], {} ] [ 1, 2, 3, 4 ]
+filter [ NaN ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (NaN) undefined
+filter [ -1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (-1) undefined
+filter [ 2 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (2) undefined
+filter [ '2' ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type string ('2') undefined
+filter [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+filter [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+forEach [] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received undefined undefined
+forEach [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+forEach [ null ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received null undefined
+forEach [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+forEach [ [Function (anonymous)], { concurrency: 0 } ] RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 9007199254740991. Received 0 undefined
+forEach [ [Function (anonymous)], { highWaterMark: -1 } ] RangeError ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 undefined
+forEach [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+forEach [ [Function (anonymous)], {} ] undefined
+forEach [ NaN ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (NaN) undefined
+forEach [ -1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (-1) undefined
+forEach [ 2 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (2) undefined
+forEach [ '2' ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type string ('2') undefined
+forEach [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+forEach [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+flatMap [] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received undefined undefined
+flatMap [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+flatMap [ null ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received null undefined
+flatMap [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+flatMap [ [Function (anonymous)], { concurrency: 0 } ] RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 9007199254740991. Received 0 undefined
+flatMap [ [Function (anonymous)], { highWaterMark: -1 } ] RangeError ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 undefined
+flatMap [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+flatMap [ [Function (anonymous)], {} ] [ 1, 2, 3, 4 ]
+flatMap [ NaN ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (NaN) undefined
+flatMap [ -1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (-1) undefined
+flatMap [ 2 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (2) undefined
+flatMap [ '2' ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type string ('2') undefined
+flatMap [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+flatMap [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+some [] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received undefined undefined
+some [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+some [ null ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received null undefined
+some [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+some [ [Function (anonymous)], { concurrency: 0 } ] RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 9007199254740991. Received 0 undefined
+some [ [Function (anonymous)], { highWaterMark: -1 } ] RangeError ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 undefined
+some [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+some [ [Function (anonymous)], {} ] true
+some [ NaN ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (NaN) undefined
+some [ -1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (-1) undefined
+some [ 2 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (2) undefined
+some [ '2' ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type string ('2') undefined
+some [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+some [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+every [] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received undefined undefined
+every [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+every [ null ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received null undefined
+every [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+every [ [Function (anonymous)], { concurrency: 0 } ] RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 9007199254740991. Received 0 undefined
+every [ [Function (anonymous)], { highWaterMark: -1 } ] RangeError ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 undefined
+every [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+every [ [Function (anonymous)], {} ] true
+every [ NaN ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (NaN) undefined
+every [ -1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (-1) undefined
+every [ 2 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (2) undefined
+every [ '2' ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type string ('2') undefined
+every [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+every [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+find [] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received undefined undefined
+find [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+find [ null ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received null undefined
+find [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+find [ [Function (anonymous)], { concurrency: 0 } ] RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 9007199254740991. Received 0 undefined
+find [ [Function (anonymous)], { highWaterMark: -1 } ] RangeError ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 undefined
+find [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+find [ [Function (anonymous)], {} ] 1
+find [ NaN ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (NaN) undefined
+find [ -1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (-1) undefined
+find [ 2 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (2) undefined
+find [ '2' ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type string ('2') undefined
+find [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+find [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1) undefined
+reduce [] TypeError ERR_INVALID_ARG_TYPE The "reducer" argument must be of type function. Received undefined undefined
+reduce [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "reducer" argument must be of type function. Received type number (1) undefined
+reduce [ null ] TypeError ERR_INVALID_ARG_TYPE The "reducer" argument must be of type function. Received null undefined
+reduce [ [Function (anonymous)], 1 ] 1
+reduce [ [Function (anonymous)], { concurrency: 0 } ] 1
+reduce [ [Function (anonymous)], { highWaterMark: -1 } ] 1
+reduce [ [Function (anonymous)], { signal: 1 } ] 1
+reduce [ [Function (anonymous)], {} ] [ [ [ [Array] ] ] ]
+reduce [ NaN ] TypeError ERR_INVALID_ARG_TYPE The "reducer" argument must be of type function. Received type number (NaN) undefined
+reduce [ -1 ] TypeError ERR_INVALID_ARG_TYPE The "reducer" argument must be of type function. Received type number (-1) undefined
+reduce [ 2 ] TypeError ERR_INVALID_ARG_TYPE The "reducer" argument must be of type function. Received type number (2) undefined
+reduce [ '2' ] TypeError ERR_INVALID_ARG_TYPE The "reducer" argument must be of type function. Received type string ('2') undefined
+reduce [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "reducer" argument must be of type function. Received type number (1) undefined
+reduce [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "reducer" argument must be of type function. Received type number (1) undefined
+drop [] [ 1, 2, 3, 4 ]
+drop [ 1 ] [ 2, 3, 4 ]
+drop [ null ] [ 1, 2, 3, 4 ]
+drop [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+drop [ [Function (anonymous)], { concurrency: 0 } ] [ 1, 2, 3, 4 ]
+drop [ [Function (anonymous)], { highWaterMark: -1 } ] [ 1, 2, 3, 4 ]
+drop [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+drop [ [Function (anonymous)], {} ] [ 1, 2, 3, 4 ]
+drop [ NaN ] [ 1, 2, 3, 4 ]
+drop [ -1 ] RangeError ERR_OUT_OF_RANGE The value of "number" is out of range. It must be >= 0. Received -1 undefined
+drop [ 2 ] [ 3, 4 ]
+drop [ '2' ] [ 3, 4 ]
+drop [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) undefined
+drop [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received an instance of Object undefined
+take [] []
+take [ 1 ] [ 1 ]
+take [ null ] []
+take [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+take [ [Function (anonymous)], { concurrency: 0 } ] []
+take [ [Function (anonymous)], { highWaterMark: -1 } ] []
+take [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+take [ [Function (anonymous)], {} ] []
+take [ NaN ] []
+take [ -1 ] RangeError ERR_OUT_OF_RANGE The value of "number" is out of range. It must be >= 0. Received -1 undefined
+take [ 2 ] [ 1, 2 ]
+take [ '2' ] [ 1, 2 ]
+take [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) undefined
+take [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received an instance of Object undefined
+toArray [] [ 1, 2, 3, 4 ]
+toArray [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+toArray [ null ] [ 1, 2, 3, 4 ]
+toArray [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  undefined
+toArray [ [Function (anonymous)], { concurrency: 0 } ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  undefined
+toArray [ [Function (anonymous)], { highWaterMark: -1 } ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  undefined
+toArray [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  undefined
+toArray [ [Function (anonymous)], {} ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  undefined
+toArray [ NaN ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (NaN) undefined
+toArray [ -1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (-1) undefined
+toArray [ 2 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (2) undefined
+toArray [ '2' ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('2') undefined
+toArray [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+toArray [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+asIndexedPairs [] none
+asIndexedPairs [ 1 ] none
+asIndexedPairs [ null ] none
+asIndexedPairs [ [Function (anonymous)], 1 ] none
+asIndexedPairs [ [Function (anonymous)], { concurrency: 0 } ] none
+asIndexedPairs [ [Function (anonymous)], { highWaterMark: -1 } ] none
+asIndexedPairs [ [Function (anonymous)], { signal: 1 } ] none
+asIndexedPairs [ [Function (anonymous)], {} ] none
+asIndexedPairs [ NaN ] none
+asIndexedPairs [ -1 ] none
+asIndexedPairs [ 2 ] none
+asIndexedPairs [ '2' ] none
+asIndexedPairs [ 1, 5 ] none
+asIndexedPairs [ 1, { signal: {} } ] none
+iterator [] [ 1, 2, 3, 4 ]
+iterator [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+iterator [ null ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null undefined
+iterator [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  undefined
+iterator [ [Function (anonymous)], { concurrency: 0 } ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  undefined
+iterator [ [Function (anonymous)], { highWaterMark: -1 } ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  undefined
+iterator [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  undefined
+iterator [ [Function (anonymous)], {} ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function  undefined
+iterator [ NaN ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (NaN) undefined
+iterator [ -1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (-1) undefined
+iterator [ 2 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (2) undefined
+iterator [ '2' ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('2') undefined
+iterator [ 1, 5 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+iterator [ 1, { signal: {} } ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+compose [] TypeError ERR_INVALID_ARG_TYPE The "body" argument must be of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, AsyncIterable, or Promise or { readable, writable } pair. Received undefined undefined
+compose [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "body" argument must be of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, AsyncIterable, or Promise or { readable, writable } pair. Received type number (1) undefined
+compose [ null ] TypeError ERR_INVALID_ARG_TYPE The "body" argument must be of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, AsyncIterable, or Promise or { readable, writable } pair. Received null undefined
+compose [ [Function (anonymous)], 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+compose [ [Function (anonymous)], { concurrency: 0 } ] TypeError ERR_INVALID_RETURN_VALUE Expected Iterable, AsyncIterable or AsyncFunction to be returned from the "body" function but got type number (1). undefined
+compose [ [Function (anonymous)], { highWaterMark: -1 } ] TypeError ERR_INVALID_RETURN_VALUE Expected Iterable, AsyncIterable or AsyncFunction to be returned from the "body" function but got type number (1). undefined
+compose [ [Function (anonymous)], { signal: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+compose [ [Function (anonymous)], {} ] AbortError ABORT_ERR The operation was aborted undefined
+compose [ NaN ] TypeError ERR_INVALID_ARG_TYPE The "body" argument must be of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, AsyncIterable, or Promise or { readable, writable } pair. Received type number (NaN) undefined
+compose [ -1 ] TypeError ERR_INVALID_ARG_TYPE The "body" argument must be of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, AsyncIterable, or Promise or { readable, writable } pair. Received type number (-1) undefined
+compose [ 2 ] TypeError ERR_INVALID_ARG_TYPE The "body" argument must be of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, AsyncIterable, or Promise or { readable, writable } pair. Received type number (2) undefined

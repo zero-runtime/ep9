@@ -46,8 +46,12 @@
     clippy::unreachable
 )]
 
-mod colors;
+pub(super) mod colors;
 pub(super) mod inspect_glue;
+mod mime;
+mod more;
+mod parse_args;
+mod rate;
 mod system;
 mod text;
 pub(super) mod types;
@@ -103,6 +107,8 @@ pub(super) mod slot {
     pub(super) const KEY_DEFAULTS: u64 = 26;
     pub(super) const KEY_COLORS: u64 = 27;
     pub(super) const KEY_NUM_SEP: u64 = 28;
+    /// The functions and classes of the lazy names that were read.
+    pub(super) const LATE: u64 = 29;
 }
 
 old_kind! {
@@ -144,8 +150,16 @@ pub(super) fn attach_prototype<'s>(cx: &mut Cx<'s>, func: Local<'s, JsObject>) -
 
 fn util_exports(t: &mut HostTable) {
     t.file("node:util");
+    old(t, "_errnoException", 0, more::errno_exception::<false>);
+    old(
+        t,
+        "_exceptionWithHostPort",
+        0,
+        more::errno_exception::<true>,
+    );
     t.item("_extend", slot::EXTEND as u32).attrs(PropAttrs::ALL);
     old(t, "callbackify", 1, wrap::callbackify_fn);
+    old(t, "convertProcessSignalToExitCode", 1, more::exit_code);
     old(t, "debug", 2, wrap::debuglog_fn).named("debuglog");
     t.same("debuglog", "debug").attrs(PropAttrs::ALL);
     old(t, "deprecate", 3, wrap::deprecate_fn);
@@ -173,12 +187,158 @@ fn util_exports(t: &mut HostTable) {
     old(t, "stripVTControlCharacters", 1, text::strip_vt_fn);
     t.method("toUSVString", 1, to_usv_string)
         .attrs(PropAttrs::ALL);
+    lazy(
+        t,
+        "transferableAbortSignal",
+        late::<{ Late::Signal as u8 }>,
+        None,
+    );
+    lazy(
+        t,
+        "transferableAbortController",
+        late::<{ Late::Controller as u8 }>,
+        None,
+    );
+    lazy(t, "aborted", late::<{ Late::Aborted as u8 }>, None);
     t.item("types", slot::TYPES as u32).attrs(PropAttrs::ALL);
     old(t, "parseEnv", 1, parse_env_fn);
+    lazy(
+        t,
+        "parseArgs",
+        late::<{ Late::ParseArgs as u8 }>,
+        Some(set_own::<0>),
+    );
     t.item("TextDecoder", slot::TEXT_DECODER as u32)
         .attrs(PropAttrs::ALL);
     t.item("TextEncoder", slot::TEXT_ENCODER as u32)
         .attrs(PropAttrs::ALL);
+    lazy(
+        t,
+        "MIMEType",
+        late::<{ Late::MimeType as u8 }>,
+        Some(set_own::<1>),
+    );
+    lazy(
+        t,
+        "MIMEParams",
+        late::<{ Late::MimeParams as u8 }>,
+        Some(set_own::<2>),
+    );
+    lazy(t, "diff", late::<{ Late::Diff as u8 }>, Some(set_own::<3>));
+    lazy(t, "debounce", late::<{ Late::Debounce as u8 }>, None);
+    lazy(t, "throttle", late::<{ Late::Throttle as u8 }>, None);
+    lazy(
+        t,
+        "setTraceSigInt",
+        late::<{ Late::TraceSigInt as u8 }>,
+        Some(set_own::<4>),
+    );
+}
+
+/// The names that node makes at their first read.
+const OWN: [&str; 5] = [
+    "parseArgs",
+    "MIMEType",
+    "MIMEParams",
+    "diff",
+    "setTraceSigInt",
+];
+
+/// An accessor of `node:util` (node's `defineLazyProperties`, which also takes a write, and its getters).
+fn lazy(t: &mut HostTable, name: &'static str, get: HostFn, set: Option<HostFn>) {
+    let m = match set {
+        Some(set) => t.accessor(name, get, set),
+        None => t.getter(name, get),
+    };
+    m.enumerable();
+}
+
+/// What a lazy name gives: a function that is made once, or a class.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Late {
+    Signal,
+    Controller,
+    Aborted,
+    ParseArgs,
+    MimeType,
+    MimeParams,
+    Diff,
+    Debounce,
+    Throttle,
+    TraceSigInt,
+}
+
+const LATE: [(&str, u32, HostFn); 10] = [
+    ("transferableAbortSignal", 1, more::transferable_signal),
+    (
+        "transferableAbortController",
+        0,
+        more::transferable_controller,
+    ),
+    ("aborted", 2, more::aborted),
+    ("parseArgs", 0, parse_args::parse_args),
+    ("MIMEType", 1, nothing),
+    ("MIMEParams", 0, nothing),
+    ("diff", 2, more::diff),
+    ("debounce", 2, rate::debounce),
+    ("throttle", 3, rate::throttle),
+    ("setTraceSigInt", 1, more::set_trace_sigint),
+];
+
+fn late<'s, const WHAT: u8>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let Some(rec) = cx.closure_data(args.callee()).as_array() else {
+        return Ok(Local::undefined());
+    };
+    let found = cx
+        .dense_element(rec, slot::LATE)
+        .and_then(|v| v.as_object());
+    let made = match found {
+        Some(made) => made,
+        None => {
+            let made = cx.new_object_with_proto(Local::null());
+            set_slot(cx, rec, slot::LATE, made.into())?;
+            made
+        }
+    };
+    let Some(&(name, length, f)) = LATE.get(WHAT as usize) else {
+        return Ok(Local::undefined());
+    };
+    let v = cx.get(made, name)?;
+    if !v.is_undefined() {
+        return Ok(v);
+    }
+    if name.starts_with("MIME") {
+        let classes = mime::make(cx)?;
+        for name in ["MIMEType", "MIMEParams"] {
+            let class = cx.get_v(classes, name)?;
+            cx.put(made, name, class)?;
+        }
+        return cx.get(made, name);
+    }
+    // (`debounce`, `throttle` and `setTraceSigInt` are functions that `new` takes; no program does that)
+    let f = cx.new_builtin_closure(f, name, length, Local::undefined());
+    cx.put(made, name, f)?;
+    Ok(f.into())
+}
+
+/// A write to a lazy name: an own value.
+fn set_own<'s, const WHAT: u8>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if let (Some(o), Some(&name)) = (this.as_object(), OWN.get(WHAT as usize)) {
+        let d = PropertyDescriptor::data(args.get(0), true, true, true);
+        cx.define_property_or_throw(o, name, d)?;
+    }
+    Ok(Local::undefined())
 }
 
 fn extend_table(t: &mut HostTable) {
@@ -244,6 +404,7 @@ pub(crate) fn make_util<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult
         Local::undefined(), // KEY_DEFAULTS (lazy)
         Local::undefined(), // KEY_COLORS (lazy)
         Local::undefined(), // KEY_NUM_SEP (lazy)
+        Local::undefined(), // LATE
     ]);
 
     // `util._extend`: deprecated wrapper around `_extend`.

@@ -119,7 +119,8 @@ impl RuntimeOptions {
         let whole = self.lazy_eval == LazyEval::Off
             || self.units.is_some()
             || self.inspect.is_some()
-            || self.facts_out.is_some();
+            || self.facts_out.is_some()
+            || self.debug_stress;
         if whole {
             LazyEval::Off
         } else {
@@ -218,5 +219,16 @@ mod tests {
         assert!(o.units.is_none());
         assert!(!o.load_stats);
         assert_eq!(o.inspect, None);
+    }
+
+    #[test]
+    fn debug_stress_forces_whole_files() {
+        let mut o = RuntimeOptions {
+            lazy_files: LazyEval::Force,
+            ..RuntimeOptions::default()
+        };
+        assert_eq!(o.files_mode(), LazyEval::Force);
+        o.debug_stress = true;
+        assert_eq!(o.files_mode(), LazyEval::Off);
     }
 }

@@ -149,7 +149,7 @@ const OWN_LOCK_FILES = [...JOINED.map((c) => `${c}/Cargo.lock`), `${RT}/lock-ext
 // processes and the time zone, which H28 keeps there. ep9_napi: native addons, optional (feature `napi`;
 // dep-guards.sh checks 39 to 41). ep9_zlib: the codecs of node:zlib. ep9_crypto: what is below node:crypto
 // (dep-guards.sh checks 45 and 46). ep9_tls: TLS of node:tls (47 and 48).
-const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_crypto', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector', 'ep9_napi', 'ep9_os', 'ep9_platform', 'ep9_tls', 'ep9_zlib'];
+const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_crypto', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector', 'ep9_math', 'ep9_napi', 'ep9_os', 'ep9_platform', 'ep9_tls', 'ep9_zlib'];
 const OPTIONAL = ['ep9_napi'];
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
 // one exact form each: a string pin, or the exact table with this key order (show() compares).

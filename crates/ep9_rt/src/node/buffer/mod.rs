@@ -313,6 +313,11 @@ impl<'s> ViewBytes<'s> {
         })
     }
 
+    /// The buffer, the place in it and the count of the bytes.
+    pub(in crate::node) fn place(self) -> (Local<'s, JsObject>, u64, u64) {
+        (self.buffer, self.offset, self.len)
+    }
+
     /// The part `from..to`, cut to the bytes that are there.
     pub(in crate::node) fn part(self, from: u64, to: u64) -> ViewBytes<'s> {
         let from = from.min(self.len);

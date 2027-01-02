@@ -50,6 +50,17 @@ use crate::object::{self, attr, elems, obj};
 use crate::runtime::Atom;
 use crate::{call, key, kinds, props, shape, string, symbol};
 
+/// The sizes of a heap in bytes ([`Cx::heap_sizes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeapSizes {
+    pub committed: usize,
+    /// The part of `committed` in large objects.
+    pub large: usize,
+    pub used: usize,
+    pub external: usize,
+    pub limit: usize,
+}
+
 /// The index of the place of the string `key` in the table `memo` ([`Cx::memo_put`]).
 #[inline]
 fn memo_place(memo: u64, key: u64) -> Option<u64> {
@@ -309,6 +320,21 @@ impl<'s> Cx<'s> {
     pub fn heap_bytes(&mut self) -> (usize, usize) {
         let heap = &self.rt().heap;
         (heap.stats().committed_bytes, heap.external_bytes())
+    }
+
+    /// The sizes of the heap in bytes: what it has from the system (and the part of it in large objects), an upper
+    /// bound of what its cells use, the memory outside of it that they keep alive, and its limit
+    /// (`v8.getHeapStatistics()`).
+    pub fn heap_sizes(&mut self) -> HeapSizes {
+        let heap = &self.rt().heap;
+        let (committed, small) = heap.committed_and_small_bytes();
+        HeapSizes {
+            committed,
+            large: committed.saturating_sub(small),
+            used: heap.used_bytes(),
+            external: heap.external_bytes(),
+            limit: heap.most_bytes(),
+        }
     }
 
     /// Appends `count` bytes of `buffer` (an ArrayBuffer or a SharedArrayBuffer) from byte `from`

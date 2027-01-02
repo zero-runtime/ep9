@@ -42,10 +42,12 @@ use super::super::super::errors::{self, Code, Text, validate};
 use super::super::common::{has_word, is_bad_value, with_text};
 use super::super::incoming::nth;
 use super::super::{
-    H, It, Nm, at, emit, function, is_on, make_class, methods, outgoing, put, read, send, tick,
+    H, It, Nm, at, emit, function, is_on, make_class, methods, outgoing, perf_answer, perf_part,
+    put, read, send, tick,
 };
 use super::on_listener;
 use crate::node::diagnostics_channel as channels;
+use crate::node::perf_hooks::{self, Type};
 
 methods! {
     finish => finish_steps;
@@ -149,6 +151,15 @@ fn init<'s>(
         )?;
         put(cx, h, this, Nm::ShouldKeepAlive, no)?;
     }
+    perf_hooks::start(cx, this, ("HttpRequest", Type::Http), |cx| {
+        let url = at(cx, h, req, Nm::Url)?;
+        let headers = at(cx, h, req, Nm::Headers)?;
+        perf_part(
+            cx,
+            "req",
+            [("method", method), ("url", url), ("headers", headers)],
+        )
+    })?;
     if super::is_heard(cx)? {
         channels::tell(cx, "http.server.response.created", |cx| {
             super::message_of(cx, &[("request", req), ("response", this)])
@@ -163,6 +174,13 @@ fn finish_steps<'s>(
     this: Local<'s>,
     _args: Args<'s>,
 ) -> JsResult<Local<'s>> {
+    perf_hooks::stop(cx, this, Type::Http, |cx, o| {
+        let status = at(cx, h, this, Nm::StatusCode)?;
+        let message = at(cx, h, this, Nm::StatusMessage)?;
+        let f = read(cx, this, "getHeaders")?;
+        let headers = cx.call(f, this, &[])?;
+        perf_answer(cx, o, [status, message, headers])
+    })?;
     let proto = h.item(cx, It::OutgoingProto);
     let f = at(cx, h, proto, Nm::Finish_)?;
     cx.call(f, this, &[])?;

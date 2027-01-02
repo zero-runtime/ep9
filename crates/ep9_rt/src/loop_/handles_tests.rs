@@ -116,7 +116,7 @@ impl Kit {
 impl TurnHost for Host {
     fn run_task(&mut self, task: Task) -> Turn {
         let text = match task {
-            Task::Wake(id) => self.kit.name(id).to_string(),
+            Task::Wake(id) | Task::First(id) => self.kit.name(id).to_string(),
             Task::Close(id) => format!("close-{}", self.kit.name(id)),
             Task::End(id) => format!("end-{}", self.kit.name(id)),
             Task::Signal(id) => format!("signal-{}", self.kit.name(id)),

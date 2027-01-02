@@ -72,7 +72,11 @@ pub use self::promise_hooks::{PromiseEvent, PromiseHook};
 use self::ready::Name;
 pub use self::regexp::MatchRecord;
 pub use self::stack::{StackFrame, StackHooks};
-pub use self::{collections::CollectionCursor, iter::IteratorRecord, slots::ObjectClass};
+pub use self::{
+    collections::{CollectionCursor, IteratorPart},
+    iter::IteratorRecord,
+    slots::ObjectClass,
+};
 use crate::builtins::{self, IntrinsicId};
 use crate::conv::{self, Hint};
 use crate::descriptor::Desc;
@@ -275,7 +279,7 @@ impl<'s> PropertyDescriptor<'s> {
         self.value.is_some() || self.writable.is_some()
     }
 
-    fn to_desc(self) -> Desc {
+    pub(crate) fn to_desc(self) -> Desc {
         Desc {
             value: self.value.map(|v| v.bits()),
             get: self.get.map(|v| v.bits()),
@@ -286,7 +290,7 @@ impl<'s> PropertyDescriptor<'s> {
         }
     }
 
-    fn from_desc(d: Desc) -> PropertyDescriptor<'s> {
+    pub(crate) fn from_desc(d: Desc) -> PropertyDescriptor<'s> {
         PropertyDescriptor {
             value: d.value.map(Local::from_bits),
             get: d.get.map(Local::from_bits),
@@ -1087,6 +1091,24 @@ impl<'s> Cx<'s> {
         property::get_with_receiver(self.cx, o, k, r).map(Self::local)
     }
 
+    /// HasProperty and `[[Get]]` of `o` in one walk: the value of `key` for `receiver`, `None` if no object of the
+    /// chain has it.
+    pub fn find_property(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        key: impl IntoKey<'s>,
+        receiver: impl Into<Local<'s>>,
+    ) -> JsResult<Option<Local<'s>>> {
+        let (o, r) = (o.into().bits(), receiver.into().bits());
+        let k = key.into_key(self).bits();
+        Ok(property::find(self.cx, o, k, r)?.map(Self::local))
+    }
+
+    /// The array index that the key `k` names.
+    pub fn key_index(&self, k: Local<'s, JsKey>) -> Option<u32> {
+        key::array_index_of(k.bits())
+    }
+
     /// GetV(V, P) (§7.3.3): a property of any value; TypeError for undefined and null.
     pub fn get_v(&mut self, v: impl Into<Local<'s>>, key: impl IntoKey<'s>) -> JsResult<Local<'s>> {
         let v = v.into().bits();
@@ -1801,7 +1823,9 @@ impl<'s> Cx<'s> {
     /// integration fixer). Any value; never throws, runs no JS. For a builtin that must not
     /// ask a proxy for a property where the spec reads none (Function.prototype.toString).
     pub fn is_proxy(&self, v: impl Into<Local<'s>>) -> bool {
-        crate::proxy::is_proxy(v.into().bits())
+        let v = v.into().bits();
+        // (a guarded global object is a proxy to the engine only)
+        crate::proxy::is_proxy(v) && !crate::guard::is_guarded(v)
     }
 
     /// The source text of the function `f` (part 2, M6-P2 REALM-CLOSE for FN-SMALL): a new
@@ -1816,7 +1840,8 @@ impl<'s> Cx<'s> {
     /// BytecodeGen G12: a method from its key, a class constructor as its class, and the
     /// `Function` constructor's function with `anonymous`). (SHIM-TOSTRING; H05-Q3) For eval
     /// or `Function()` code from a JS string with a lone surrogate, whose unit source is that
-    /// string decoded, the copy has that code unit at its U+FFFD (`LoadedUnit::lone`).
+    /// string decoded, the copy has that code unit at its U+FFFD (`LoadedUnit::lone`). The function of a wrapper
+    /// ([`Isolate::run_script_in_wrapper`](crate::Isolate)) has a new line behind the head.
     pub fn function_source_text(
         &mut self,
         f: impl Into<Local<'s>>,
@@ -1829,7 +1854,14 @@ impl<'s> Cx<'s> {
         // the copy's allocation cannot move or free it.
         let info = object::function_info(f);
         match info.source_text_lone() {
-            Some((text, _, [])) => self.new_string(text).map(Some),
+            Some((text, _, [])) => match info.wrapper_len(text).map(|n| text.split_at(n)) {
+                // (V8 puts the code of such a function on a line of its own)
+                Some((head, code)) => {
+                    let text = format!("{}\n{code}", head.trim_end_matches(' '));
+                    self.new_string(&text).map(Some)
+                }
+                None => self.new_string(text).map(Some),
+            },
             Some((text, start, lone)) => {
                 let units = crate::unit::with_lone_units(text, start, lone);
                 self.new_string_utf16(&units).map(Some)
@@ -1976,6 +2008,7 @@ pub use self::host_class::{HostDataForm, HostForm, HostKey, HostMember, HostTabl
 // HOST-AWAIT (H20 part 2; H40 HH-18 to HH-20): a flow of host steps that waits for values of the program.
 pub(crate) mod host_flow;
 pub use self::host_flow::HostStep;
+pub use self::host_forms::HeapSizes;
 // HOST-PROPS (H20 part 2; H40 HH-10): `base[key]` and `base[key] = v` for library code that has no inline
 // cache.
 mod host_props;

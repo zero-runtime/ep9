@@ -371,6 +371,14 @@ pub(super) enum StreamItem {
     DefaultHwmBytes,
     DefaultHwmObject,
 
+    // operators.rs, compose.rs, duplexify.rs: made at the first use
+    Generators,
+    KEmpty,
+    DuplexifyClass,
+    DuplexSideClass,
+    DuplexSideOther,
+    DuplexSideCallback,
+
     // Constant values for HostTable::item
     NullSlot,
 }

@@ -12,14 +12,18 @@ use ep9_vm::{
     SharedBlockRef, Throw,
 };
 
+use crate::node::crypto::native::{self, SharedKey};
+use crate::node::v8::serdes;
+
 use super::write::{DATA_VIEW_TAG, ELEMENT_SIZES, VIEW_TAGS};
 use super::{
-    BAD_DATA, BAD_VERSION, HOST_DOMEXCEPTION, HOST_KEY, HOST_PORT, MAX_DEPTH, MIN_VERSION, VERSION,
-    Wire,
+    BAD_DATA, BAD_VERSION, HOST_DOMEXCEPTION, HOST_KEY, HOST_NET, HOST_PORT, HOST_SHARED,
+    MAX_DEPTH, MIN_VERSION, VERSION, Wire,
 };
-use crate::node::crypto::native::{self, SharedKey};
+use crate::node::net::{self, ClonedNet};
+use crate::node::perf_hooks::{self, Histogram};
 
-/// Reads one value from `bytes` (with the header). `sabs`: the blocks that the `u` tag names;
+/// Reads one value from the bytes of `wire` (with the header), whose `u` tags name its blocks;
 /// `moved`: a JS array of the transferred ArrayBuffers that the `t` tag names; `ports`: one of the
 /// new ports of the transferred ends.
 pub(crate) fn read<'s>(
@@ -29,14 +33,78 @@ pub(crate) fn read<'s>(
     moved: Option<Local<'s, JsObject>>,
     ports: Option<Local<'s, JsObject>>,
 ) -> JsResult<Local<'s>> {
+    read_with(cx, k, wire, moved, ports, false)
+}
+
+/// Like [`read`], for a `MessagePort` moved into a `vm.Context` (`moveMessagePortToContext`):
+/// refuses host objects other than `MessagePort` with `ERR_MESSAGE_TARGET_CONTEXT_UNAVAILABLE`.
+pub(crate) fn read_in_context<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    wire: &Wire,
+    moved: Option<Local<'s, JsObject>>,
+    ports: Option<Local<'s, JsObject>>,
+) -> JsResult<Local<'s>> {
+    read_with(cx, k, wire, moved, ports, true)
+}
+
+fn read_with<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    wire: &Wire,
+    moved: Option<Local<'s, JsObject>>,
+    ports: Option<Local<'s, JsObject>>,
+    in_context: bool,
+) -> JsResult<Local<'s>> {
     let mut r = Reader::new(k, &wire.bytes);
-    (r.sabs, r.keys) = (&wire.sabs, &wire.keys);
-    (r.moved, r.ports) = (moved, ports);
+    (r.sabs, r.keys, r.shared, r.nets) = (&wire.sabs, &wire.keys, &wire.shared, &wire.nets);
+    (r.moved, r.ports, r.in_context) = (moved, ports, in_context);
     r.whole(cx)
 }
 
+/// The header of the bytes of a `v8.Deserializer`: the version and where the values
+/// begin. `None`: a version that V8 does not know, or one that is too old for it (as no header is).
+pub(crate) fn v8_header(bytes: &[u8]) -> Option<(u32, usize)> {
+    if bytes.first() != Some(&0xFF) {
+        return None;
+    }
+    let (version, n) = read_varint(bytes.get(1..)?)?;
+    (MIN_VERSION..=VERSION)
+        .contains(&version)
+        .then_some((version, n + 1))
+}
+
+/// V8's `ReadVarint<uint32_t>`: the number and how many bytes it has.
+pub(crate) fn read_varint(bytes: &[u8]) -> Option<(u32, usize)> {
+    let mut value = 0;
+    for (i, b) in (0u32..).zip(bytes) {
+        if i < 5 {
+            value |= u32::from(b & 0x7F) << (i * 7);
+        }
+        if b & 0x80 == 0 || i == 5 {
+            return Some((value, i as usize + 1));
+        }
+    }
+    None
+}
+
+/// The next value of a `v8.Deserializer`.
+pub(crate) fn read_v8<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    bytes: &[u8],
+    v8: serdes::DeHost<'s>,
+) -> JsResult<Local<'s>> {
+    let mut r = Reader::new(k, bytes);
+    (r.version, r.v8) = (v8.version, Some(v8));
+    r.resume(cx)?;
+    let v = r.object(cx)?;
+    r.pause(cx)?;
+    Ok(v)
+}
+
 /// One deserialization. Lives on the native stack.
-pub(super) struct Reader<'s, 'b> {
+pub(crate) struct Reader<'s, 'b> {
     pub(super) k: Local<'s, JsObject>,
     data: &'b [u8],
     pos: usize,
@@ -46,14 +114,20 @@ pub(super) struct Reader<'s, 'b> {
     next_id: u32,
     sabs: &'b [SharedBlockRef],
     keys: &'b [SharedKey],
+    shared: &'b [Histogram],
+    nets: &'b [ClonedNet],
     moved: Option<Local<'s, JsObject>>,
     ports: Option<Local<'s, JsObject>>,
     depth: u32,
     /// A JS array of the DOMExceptions made (at the first one), and their count.
     hosts: Option<Local<'s, JsObject>>,
     host_count: u64,
+    /// Deserializing into a `vm.Context` via `moveMessagePortToContext`.
+    in_context: bool,
     /// The value came from another process (`channel.rs`).
     channel: bool,
+    /// The reader is that of a `v8.Deserializer`.
+    v8: Option<serdes::DeHost<'s>>,
 }
 
 impl<'s, 'b> Reader<'s, 'b> {
@@ -67,12 +141,16 @@ impl<'s, 'b> Reader<'s, 'b> {
             next_id: 0,
             sabs: &[],
             keys: &[],
+            shared: &[],
+            nets: &[],
             moved: None,
             ports: None,
             depth: 0,
             hosts: None,
             host_count: 0,
+            in_context: false,
             channel: false,
+            v8: None,
         }
     }
 
@@ -95,6 +173,34 @@ impl<'s, 'b> Reader<'s, 'b> {
 
     fn bad(&mut self, cx: &mut Cx<'s>) -> Throw {
         cx.throw_error(ErrorKind::Error, BAD_DATA)
+    }
+
+    /// Takes what a deserializer keeps: the place, the ids and the buffers of `transferArrayBuffer`.
+    fn resume(&mut self, cx: &mut Cx<'s>) -> JsResult<()> {
+        if let Some(v8) = self.v8 {
+            let kept = v8.load(cx)?;
+            self.pos = kept.pos;
+            self.ids = kept.ids;
+            self.next_id = kept.next_id;
+            self.moved = kept.moved;
+        }
+        Ok(())
+    }
+
+    fn pause(&mut self, cx: &mut Cx<'s>) -> JsResult<()> {
+        match self.v8 {
+            Some(v8) => v8.store(cx, self.pos, self.ids, self.next_id),
+            None => Ok(()),
+        }
+    }
+
+    /// The type, the length and the place of the bytes of a view that `DefaultSerializer` wrote.
+    fn default_view(&mut self, cx: &mut Cx<'s>) -> JsResult<(u32, u64, u64)> {
+        let kind = self.varint(cx)?;
+        let len = self.varint(cx)?;
+        let at = self.pos as u64;
+        self.raw(cx, len as usize)?;
+        Ok((kind, u64::from(len), at))
     }
 
     // ---- bytes -----------------------------------------------------------------------------
@@ -639,6 +745,14 @@ impl<'s, 'b> Reader<'s, 'b> {
     /// The `u` tag: a new SharedArrayBuffer of this isolate on a block of the message.
     fn shared(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         let id = self.new_id();
+        if self.v8.is_some() {
+            let b = self.listed(cx, self.moved)?;
+            if !cx.is_shared_array_buffer(b) {
+                return Err(self.bad(cx));
+            }
+            self.add(cx, id, b)?;
+            return Ok(b);
+        }
         let i = self.varint(cx)?;
         let Some(block) = self.sabs.get(i as usize) else {
             return Err(self.bad(cx));
@@ -751,11 +865,36 @@ impl<'s, 'b> Reader<'s, 'b> {
             self.add(cx, id, o)?;
             return Ok(o);
         }
+        if let Some(v8) = self.v8 {
+            let o = if v8.native {
+                let (kind, len, at) = self.default_view(cx)?;
+                v8.default_view(cx, self.k, kind, len, at)?
+            } else {
+                self.pause(cx)?;
+                let o = v8.read_host_object(cx)?;
+                self.resume(cx)?;
+                match o {
+                    Some(o) => o,
+                    None => return Err(self.bad(cx)),
+                }
+            };
+            self.add(cx, id, o)?;
+            return Ok(o);
+        }
         let kind = self.varint(cx)?;
         if kind == HOST_PORT {
             let port = self.listed(cx, self.ports)?;
             self.add(cx, id, port)?;
             return Ok(port);
+        }
+        if self.in_context && matches!(kind, HOST_KEY | HOST_SHARED | HOST_NET | HOST_DOMEXCEPTION)
+        {
+            return Err(crate::node::throw_code(
+                cx,
+                ErrorKind::Error,
+                "A message object could not be deserialized successfully in the target vm.Context",
+                "ERR_MESSAGE_TARGET_CONTEXT_UNAVAILABLE",
+            ));
         }
         if kind == HOST_KEY {
             let index = self.varint(cx)?;
@@ -765,6 +904,24 @@ impl<'s, 'b> Reader<'s, 'b> {
             let key = native::open_key(cx, self.k, key)?;
             self.add(cx, id, key)?;
             return Ok(key);
+        }
+        if kind == HOST_SHARED {
+            let at = self.varint(cx)?;
+            let Some(h) = self.shared.get(at as usize) else {
+                return Err(self.bad(cx));
+            };
+            let o = perf_hooks::from_wire(cx, self.k, h)?;
+            self.add(cx, id, o)?;
+            return Ok(o);
+        }
+        if kind == HOST_NET {
+            let at = self.varint(cx)?;
+            let Some(item) = self.nets.get(at as usize) else {
+                return Err(self.bad(cx));
+            };
+            let o = net::from_wire(cx, self.k, item)?;
+            self.add(cx, id, o)?;
+            return Ok(o);
         }
         if kind != HOST_DOMEXCEPTION {
             return Err(self.bad(cx));

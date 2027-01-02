@@ -1,0 +1,50 @@
+"use strict"; this.ro = 2 => TypeError: Cannot redefine property: ro
+"use strict"; globalThis["ro"] = 2 => TypeError: Cannot redefine property: ro
+"use strict"; Object.defineProperty(this, "d", { value: 1 }); this.d = 5 => TypeError: Cannot assign to read only property 'd' of object '[object global]'
+"use strict"; Object.defineProperty(this, "d", { value: 1 }); d = 5 => TypeError: Cannot assign to read only property 'd' of object '[object Object]'
+"use strict"; NaN = 1 => TypeError: Cannot assign to read only property 'NaN' of object '[object Object]'
+"use strict"; this.NaN = 1 => TypeError: Cannot assign to read only property 'NaN' of object '[object global]'
+"use strict"; undefined = 1 => TypeError: Cannot assign to read only property 'undefined' of object '[object Object]'
+"use strict"; eval("ro = 2") => TypeError: Cannot redefine property: ro
+"use strict"; eval("nn = 2") => ReferenceError: nn is not defined
+"use strict"; eval("p = 2"); p => 2
+Object.defineProperty(this, "ro", { value: 3 }) => TypeError: Cannot redefine property: ro
+Reflect.defineProperty(this, "ro", { value: 3 }) => false
+"use strict"; delete this.ro => false
+"use strict"; delete this.NaN => TypeError: Cannot delete property 'NaN' of [object global]
+Reflect.preventExtensions(this) => false
+Reflect.set(this, "ro", 2) => false
+Object.isFrozen(this) => false
+Object.isSealed(this) => false
+Reflect.isExtensible(this) => true
+{ function q() {} } typeof q => function
+eval("{ function q() {} }"); typeof q => function
+eval("{ function q() {} }"); q => function q() {}
+eval("function q() {}"); typeof q => function
+eval("var q; q") => 5
+eval("var q"); Object.keys(this) => q
+eval("var q"); delete q; typeof q => undefined
+eval("var ro; ro") => 1
+var ro; ro => 1
+let ro = 5; ro => 5
+let p = 5; p => 5
+eval("let p = 5"); p => 1
+let Array = 5; Array => 5
+(function () { return typeof this.Array })() => function
+(() => this === globalThis)() => true
+(function () { return this === globalThis })() => true
+class A { static x = this; } A.x === A => true
+async function f() {} typeof f => function
+function* g() {} typeof g => function
+var [a, b] = [1, 2]; a + b => 3
+for (var i = 0; i < 3; i++); i => 3
+try { throw 1 } catch (e) { var e = 5 } typeof e => undefined
+if (true) function q() { return 1 } typeof q => function
+x = y = 5; x + y => 10
+label: for (;;) break label; 5 => 5
+typeof q; function q() {} => function
+q(); function q() { zz = 1 } zz => 1
+Function("return this")() === globalThis => true
+new Function("a", "return a + typeof b")(1) => 1undefined
+setTimeout => ReferenceError: setTimeout is not defined
+typeof require + typeof process + typeof console + typeof URL + typeof Buffer + typeof Intl + typeof SharedArrayBuffer => undefinedundefinedobjectundefinedundefinedobjectfunction

@@ -39,7 +39,9 @@ pub(super) fn on_warning<'s>(
         }
     }
     let trace_warn = cx.get(proc, "traceProcessWarnings")?;
+    let by_flag = (shared(cx)?.workers.exec_argv().iter()).any(|a| a == "--trace-warnings");
     let trace = cx.to_boolean(trace_warn)
+        || by_flag
         || (is_deprecation && {
             let td = cx.get(proc, "traceDeprecation")?;
             cx.to_boolean(td)
@@ -134,7 +136,7 @@ pub(super) fn on_warning<'s>(
     }
     // (node: `console.error`, so a program that has its own `process.stderr.write` gets the text)
     msg.pop();
-    console::write_line(cx, 2, msg)?;
+    console::write_line(cx, console::STDERR, msg)?;
     Ok(Local::undefined())
 }
 

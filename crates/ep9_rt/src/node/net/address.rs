@@ -314,6 +314,45 @@ pub(super) fn plain_of<'s>(cx: &mut Cx<'s>, n: N<'s>, v: Local<'s>) -> JsResult<
     }))
 }
 
+/// Extracts `(ip, port, flowlabel)` from a `SocketAddress` for `structuredClone` / `postMessage`.
+pub(super) fn to_clone<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    v: Local<'s>,
+) -> JsResult<Option<(IpAddr, u16, u32)>> {
+    let Some(list) = record(cx, n, v)? else {
+        return Ok(None);
+    };
+    let Some(plain) = plain_of(cx, n, v)? else {
+        return Ok(None);
+    };
+    let port = cx
+        .dense_element(list, PORT)
+        .and_then(|v| v.as_int32())
+        .unwrap_or(0) as u16;
+    let flow = cx
+        .dense_element(list, FLOW)
+        .and_then(|v| v.as_number())
+        .unwrap_or(0.0) as u32;
+    Ok(Some((plain.ip(), port, flow)))
+}
+
+/// Rebuilds a `SocketAddress` instance from cloned fields.
+pub(super) fn from_clone<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    ip: &IpAddr,
+    port: u16,
+    flow: u32,
+) -> JsResult<Local<'s>> {
+    let ctor = class(cx, n)?;
+    let ctor_obj = cx.to_object(ctor)?;
+    let proto = cx.get(ctor_obj, "prototype")?;
+    let obj = cx.new_object_with_proto(proto);
+    put_record(cx, n, obj, ip, port, flow)?;
+    Ok(obj.into())
+}
+
 /// `validateString(family); validate options.family`: is it IPv6?
 fn is_v6_family<'s>(cx: &mut Cx<'s>, given: Local<'s>, family: Local<'s>) -> JsResult<bool> {
     if let Some(s) = family.as_string() {

@@ -269,6 +269,8 @@ pub(crate) struct Runtime {
     pub stack_trace_limit: usize,
     /// The compiler hooks (`IsolateConfig::compiler`, C2), for eval and `Function()`.
     pub compiler: Option<&'static CompilerHooks>,
+    /// The internal methods of the guarded global objects (`guard.rs`).
+    pub(crate) global_hooks: Cell<Option<&'static crate::guard::GlobalHooks>>,
     /// The interrupt word (`interp::interrupt` bits: `TERMINATE`, `REQUEST`): set by
     /// `TerminateHandle::terminate` and `InterruptHandle::request` (other threads), read at
     /// interrupt polls through `Cx::interrupt`.
@@ -460,6 +462,7 @@ impl Runtime {
             native_limit,
             stack_trace_limit,
             compiler,
+            global_hooks: Cell::new(None),
             terminate: Arc::new(AtomicU32::new(0)),
             interrupt_requests: Arc::new(Mutex::new(Vec::new())),
             terminating: Cell::new(false),

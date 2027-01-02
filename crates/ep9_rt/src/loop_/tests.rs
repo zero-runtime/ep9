@@ -82,6 +82,7 @@ impl TurnHost for Rec {
             Task::Timer(id)
             | Task::Immediate(id)
             | Task::Wake(id)
+            | Task::First(id)
             | Task::Close(id)
             | Task::Signal(id)
             | Task::Net(id)
@@ -1569,4 +1570,28 @@ fn a_wake_puts_the_trim_off() {
     assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
     // The virtual clock goes on by the whole wait, 1000 ms.
     assert_eq!(log(&h.rec), "trim@2000 end@3000");
+}
+
+/// The time that the loop waits: it grows in the middle of a wait, and stands still behind it.
+#[test]
+fn idle_time_is_read_in_the_middle_of_a_wait() {
+    let idle = Idle::default();
+    assert_eq!(idle.ms(), 0.0);
+    let pause = || std::thread::sleep(Duration::from_millis(3));
+    let mut before = 0.0;
+    for _ in 0..3 {
+        idle.begin();
+        pause();
+        let during = idle.ms();
+        pause();
+        idle.end();
+        let after = idle.ms();
+        pause();
+        assert!(
+            before + 3.0 <= during && during + 3.0 <= after,
+            "{during} {after}"
+        );
+        assert_eq!(idle.ms(), after);
+        before = after;
+    }
 }

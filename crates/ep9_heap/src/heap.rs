@@ -1754,6 +1754,26 @@ impl Heap {
         s
     }
 
+    /// The most bytes the heap can have: its commit limit, or its part of the cage if that is smaller.
+    pub fn most_bytes(&self) -> usize {
+        let inner = self.inner.borrow();
+        inner.mem.max_committed().min(inner.mem.size())
+    }
+
+    /// The bytes of the cells that the last GC left and of what was handed out since then: an upper bound of the
+    /// live bytes.
+    pub fn used_bytes(&self) -> usize {
+        let inner = self.inner.borrow();
+        let used = inner.old_bytes.saturating_add(inner.allocated_since_gc);
+        used.min(inner.mem.committed_bytes())
+    }
+
+    /// The committed bytes, and those of them in small pages: [`Heap::stats`] without its walk over the pages.
+    pub fn committed_and_small_bytes(&self) -> (usize, usize) {
+        let inner = self.inner.borrow();
+        (inner.mem.committed_bytes(), inner.mem.small_bytes())
+    }
+
     /// [`GcStats::allocated_bytes`] alone: a load, where [`Heap::stats`] walks the pages.
     pub fn allocated_bytes(&self) -> u64 {
         self.inner.borrow().stats.allocated_bytes
@@ -3656,6 +3676,8 @@ impl Heap {
                 0
             };
             clock.finish(minor, young, inner.stats.last_marked_bytes, promoted);
+            let committed = inner.mem.committed_bytes();
+            crate::phase::log_sizes(old_before + young, inner.old_bytes, committed);
         }
     }
 }

@@ -1,0 +1,24 @@
+secret clone [ false, 'SecretKeyObject', 'secret', true ]
+secret port [ true, 'secret' ]
+secret serialize Error Unserializable host object: SecretKeyObject [KeyObject] {}
+  host object SecretKeyObject
+secret own serializer ff0f6f2201765c077b01
+publicKey clone [ false, 'PublicKeyObject', 'public', true ]
+publicKey port [ true, 'public' ]
+publicKey serialize Error Unserializable host object: PublicKeyObject [KeyObject] {}
+  host object PublicKeyObject
+publicKey own serializer ff0f6f2201765c077b01
+web clone [ false, 'CryptoKey', 'secret', undefined ]
+web port [ true, 'secret' ]
+web serialize Error Unserializable host object: CryptoKey {
+  host object CryptoKey
+web own serializer ff0f6f2201765c077b01
+context clone DataCloneError Cannot clone object of unsupported type.
+context port DataCloneError Cannot clone object of unsupported type.
+context serialize Error Unserializable host object: SecureContext {}
+  host object SecureContext
+context own serializer ff0f6f2201766f2207636f6e746578745c077b017b01
+json secret [ '[object Object]', 0 ]
+json web [ '[object Object]', 0 ]
+advanced secret [ '[object Object]', 0 ]
+advanced web [ '[object Object]', 0 ]

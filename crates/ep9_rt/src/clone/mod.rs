@@ -71,11 +71,13 @@ use ep9_vm::{
 };
 
 use crate::node::crypto::native::SharedKey;
+use crate::node::net::ClonedNet;
+use crate::node::perf_hooks::Histogram;
 use crate::node::worker_threads::Brands;
 use crate::node::{self, lazy_names, worker_threads};
 use crate::port::{Cargo, Store};
 
-pub(crate) use read::read;
+pub(crate) use read::{read, read_in_context, read_v8, read_varint, v8_header};
 pub(crate) use write::Writer;
 
 /// The format version this module writes (node 24 writes 15).
@@ -100,6 +102,12 @@ pub(crate) const HOST_PORT: u32 = 2;
 /// The host object kind of a KeyObject, a CryptoKey or an X509Certificate.
 pub(crate) const HOST_KEY: u32 = 3;
 
+/// The host object kind of an object that each thread shares with its clones: a histogram.
+pub(crate) const HOST_SHARED: u32 = 4;
+
+/// The host object kind of `net.BlockList` and `net.SocketAddress`.
+pub(crate) const HOST_NET: u32 = 5;
+
 /// The bytes of one value, and the blocks of the SharedArrayBuffers it names (the `u` tag
 /// gives an index into `sabs`).
 #[derive(Default)]
@@ -108,6 +116,10 @@ pub(crate) struct Wire {
     pub(crate) sabs: Vec<SharedBlockRef>,
     /// The keys and certificates that the value names: both sides share each one.
     pub(crate) keys: Vec<SharedKey>,
+    /// What the objects of the kind [`HOST_SHARED`] share with their clones.
+    pub(crate) shared: Vec<Histogram>,
+    /// Serialized `net.BlockList` and `net.SocketAddress` values (`HOST_NET`).
+    pub(crate) nets: Vec<ClonedNet>,
     /// The value names a DOMException.
     pub(crate) hosts: bool,
 }
@@ -250,9 +262,22 @@ fn describe_inner<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
     let tag = match tag.as_string() {
         Some(t) => cx.to_rust_string(t)?,
         None if cx.is_array(o) => "Array".to_string(),
-        None => "Object".to_string(),
+        None => match cx.typed_array_element(o) {
+            Some(element) if !changes_length(cx, o)? => {
+                crate::node::inspect::typed_name(element).to_string()
+            }
+            _ => "Object".to_string(),
+        },
     };
     Ok(format!("[object {tag}]"))
+}
+
+/// A typed array with no fixed length, or on a resizable ArrayBuffer: V8 has no class name for its kinds of elements.
+fn changes_length<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bool> {
+    let buffer = cx.typed_array_buffer(o)?;
+    Ok(cx.typed_array_fixed_length(o)?.is_none()
+        || (!cx.is_shared_array_buffer(buffer)
+            && cx.array_buffer_max_byte_length(buffer)?.is_some()))
 }
 
 /// The text of a function as V8 prints it in a DataCloneError.
@@ -411,7 +436,7 @@ fn structured_clone<'s>(
 }
 
 /// `structuredClone`: node's `Message::Serialize` (with its `Finish`) and `Message::Deserialize`.
-fn clone_value<'s>(
+pub(crate) fn clone_value<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     value: Local<'s>,
@@ -456,6 +481,7 @@ pub(crate) fn serialize<'s>(
     };
     let mut ports: Option<Ports<'s>> = None;
     let mut buffers: u64 = 0;
+    let mut buffer_list: Option<Local<'s, JsObject>> = None;
     if let Some(l) = list
         && n > 0
     {
@@ -476,6 +502,8 @@ pub(crate) fn serialize<'s>(
                     return refuse(cx, "Transfer list contains duplicate ArrayBuffer");
                 }
                 cx.collection_set(map, ObjectClass::Map, e, Local::number(buffers as f64))?;
+                let bl = *buffer_list.get_or_insert_with(|| cx.new_array().into());
+                cx.create_data_property_index_or_throw(bl, buffers, e)?;
                 buffers += 1;
                 continue;
             }
@@ -508,36 +536,30 @@ pub(crate) fn serialize<'s>(
     }
     w.header();
     w.value(cx, value)?;
-    // After a write that succeeded, each transferred buffer is detached; its store goes to
-    // the new buffer (one that a getter detached gives an empty one, as node).
+    // After a write that succeeded, each validated transferred buffer is detached from the
+    // internal snapshot (a getter mutating the caller's transferList cannot substitute another
+    // buffer such as Buffer.pool).
     let mut cargo = Cargo::default();
-    let moved = match list {
-        Some(l) if buffers > 0 && source.is_some() => {
-            for i in 0..n {
-                let e = cx.get_index(l, i)?;
-                if cx.is_array_buffer(e) {
-                    cargo.stores.push(take_store(cx, e)?);
-                }
+    let moved = match buffer_list {
+        Some(bl) if buffers > 0 && source.is_some() => {
+            for i in 0..buffers {
+                let e = cx.get_index(bl, i)?;
+                cargo.stores.push(take_store(cx, e)?);
             }
             None
         }
-        Some(l) if buffers > 0 => {
+        Some(bl) if buffers > 0 => {
             let moved = cx.new_array();
-            let mut at: u64 = 0;
             let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
-            for i in 0..n {
-                let e = cx.get_index(l, i)?;
-                if !cx.is_array_buffer(e) {
-                    continue;
-                }
+            for i in 0..buffers {
+                let e = cx.get_index(bl, i)?;
                 let nb = if cx.is_detached_buffer(e) {
                     cx.allocate_array_buffer(proto, 0, None)?
                 } else {
                     let len = cx.array_buffer_byte_length(e)?;
                     cx.array_buffer_copy_and_detach(e, proto, len, true)?
                 };
-                cx.create_data_property_index_or_throw(moved, at, nb)?;
-                at += 1;
+                cx.create_data_property_index_or_throw(moved, i, nb)?;
             }
             Some(moved.into())
         }

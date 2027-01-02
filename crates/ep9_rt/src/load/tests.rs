@@ -471,9 +471,10 @@ fn a_late_module_gives_its_lines_at_once() {
     assert_eq!(out.matches("load-stats: compiles ").count(), 1, "{out}");
 }
 
-/// A module that each realm loads again asks again: one line and one warning for the file.
+/// The contexts of node:vm have the modules of the main one, as in node: a module that each of them asks for is
+/// loaded once, with one line and one warning for the file.
 #[test]
-fn a_second_realm_gives_no_second_line() {
+fn a_second_context_gives_no_second_line() {
     let d = Dir::new(
         "realm",
         &[
@@ -494,8 +495,7 @@ fn a_second_realm_gives_no_second_line() {
     assert_eq!((status, program(&out).as_str()), (0, "1\n1\n1\n1"), "{out}");
     assert_eq!(units(&out), ["load main.mjs", "stale a.mjs"]);
     assert_eq!((warnings(&out).len(), last(&out, "units")), (1, 2));
-    // The second sight of the unit cache (module/units.rs): 2 compiles, then hits.
-    assert_eq!(last(&out, "compiles"), 2);
+    assert_eq!(last(&out, "compiles"), 1);
 }
 
 /// The table of the runtime's own files gives a unit only for the text that it was made from:

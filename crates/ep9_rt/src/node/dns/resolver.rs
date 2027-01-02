@@ -59,6 +59,7 @@ use crate::node::crypto::calls::own_name;
 use crate::node::crypto::data::Data;
 use crate::node::errors::{self, Code, host, validate};
 use crate::node::net::{self, call, call_m, define, port_of, read, text};
+use crate::node::perf_hooks::{self, Type};
 use crate::node::{inspect, shared, uv};
 
 /// A kind of question: the method of the handle, the method of the class, its name for `resolve`, and the records.
@@ -531,7 +532,28 @@ fn start<'s>(
         let e = host::dns_error(cx, uv::int(errno), binding, name)?;
         return Err(cx.throw(e));
     }
+    time_question(cx, req.into(), binding, name, ttl)?;
     Ok(req.into())
+}
+
+/// For an observer of 'dns'.
+fn time_question<'s>(
+    cx: &mut Cx<'s>,
+    req: Local<'s>,
+    binding: &str,
+    name: Local<'s>,
+    ttl: bool,
+) -> JsResult<()> {
+    perf_hooks::start(cx, req, (binding, Type::Dns), |cx| {
+        let o = cx.new_object();
+        define(cx, o, "host", name)?;
+        define(cx, o, "ttl", Local::boolean(ttl))?;
+        Ok(o)
+    })
+}
+
+fn timed_question<'s>(cx: &mut Cx<'s>, req: Local<'s>, result: Local<'s>) -> JsResult<()> {
+    perf_hooks::stop(cx, req, Type::Dns, |cx, o| define(cx, o, "result", result))
 }
 
 /// `!!(options?.ttl)`.
@@ -601,9 +623,14 @@ pub(super) fn on_resolve<'s>(
 ) -> JsResult<Local<'s>> {
     let result = with_ttls(cx, this, args.get(1), args.get(2))?;
     match failure(cx, this, args.get(0))? {
-        Some(e) => call_m(cx, this, "callback", &[e])?,
-        None => call_m(cx, this, "callback", &[Local::null(), result])?,
-    };
+        Some(e) => {
+            call_m(cx, this, "callback", &[e])?;
+        }
+        None => {
+            call_m(cx, this, "callback", &[Local::null(), result])?;
+            timed_question(cx, this, result)?;
+        }
+    }
     Ok(Local::undefined())
 }
 
@@ -690,6 +717,8 @@ fn promise<'s>(
     if cx.to_boolean(errno) {
         let e = host::dns_error(cx, uv::int(errno), binding, name)?;
         call(cx, promise.reject, &[e])?;
+    } else {
+        time_question(cx, req.into(), binding, name, ttl)?;
     }
     Ok(promise.promise.into())
 }
@@ -748,6 +777,7 @@ pub(super) fn on_promise<'s>(
     }
     let result = with_ttls(cx, this, args.get(1), args.get(2))?;
     call_m(cx, this, "resolve", &[result])?;
+    timed_question(cx, this, result)?;
     Ok(Local::undefined())
 }
 

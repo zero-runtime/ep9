@@ -41,7 +41,7 @@ use crate::loop_::{
 };
 use crate::module::typescript::{self, Found};
 use crate::module::{EVAL_NAME, Format, Loader, cjs, compile_file, detect, file_url, wrap_source};
-use crate::node::{buffer, process, worker, worker_threads};
+use crate::node::{buffer, perf_hooks, process, worker, worker_threads};
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
 use crate::state::{self, ExitState, Out, ProcInfo, Shared};
 use crate::turn::{EntryJob, VmHost};
@@ -137,6 +137,7 @@ impl Runtime {
         #[cfg(debug_assertions)]
         ep9_vm::internals::set_entry_check(Some(state::nothing_held));
         let workers = worker::State::new(&opts, me);
+        let node_start = Instant::now();
         let mut trace = Trace::new();
         ep9_frontend::set_lazy_files(opts.files_mode());
         let config = IsolateConfig {
@@ -155,6 +156,7 @@ impl Runtime {
         }
         isolate.set_site_text_hook(Some(ep9_frontend::site_text));
         trace.mark("isolate");
+        let v8_start = Instant::now();
         isolate.register_host_function("print", 1, globals::print);
         isolate.register_host_function("gc", 0, globals::gc);
         // The default-export rule is for module files (R40 MD-8); `-e` code has no port.
@@ -202,6 +204,7 @@ impl Runtime {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         let mut argv = vec![exec_path.clone()];
+        let is_eval = matches!(opts.entry, Entry::Eval { .. }) && !workers.is_worker();
         let entry_path = match &opts.entry {
             Entry::File(p) | Entry::Module(p) | Entry::Script(p) => Some(match &cwd {
                 Some(d) => d.join(p),
@@ -232,6 +235,7 @@ impl Runtime {
             out: Out::from(opts.stdio),
             proc: ProcInfo {
                 argv,
+                is_eval,
                 exec_path,
                 cwd: workers.cwd(&base),
                 title: RefCell::new(opts.node.text("--title").map(str::to_owned)),
@@ -246,15 +250,18 @@ impl Runtime {
             tick_threw: Cell::new(false),
             threads: worker_threads::State::new(workers.names()),
             workers,
+            gc_log: Default::default(),
+            perf: Default::default(),
+            globs: Default::default(),
             module_class: Cell::new(false),
             module_hooks: Cell::new(false),
-            refused: RefCell::default(),
             late_main: RefCell::default(),
             uncaught_place: std::cell::RefCell::default(),
             uncaught_shown: std::cell::RefCell::default(),
             uncaught_lines: std::cell::RefCell::default(),
             source_maps: crate::node::source_map::cache::SourceMaps::new(opts.source_maps),
             vm: RefCell::default(),
+            vm_contexts: Default::default(),
             console: Default::default(),
             patterns: RefCell::default(),
             serve: crate::serve::State::default(),
@@ -274,11 +281,16 @@ impl Runtime {
             http: Default::default(),
             crypto: Default::default(),
             tls: Default::default(),
+            block_lists: Default::default(),
             zlib: Default::default(),
             units: load::Units::new(opts.load_stats),
             addons: crate::node::addon::State::new(opts.addons, opts.addon_errors),
             inspect: Default::default(),
         });
+        let marks = &shared.perf.marks;
+        marks.set_at(perf_hooks::Mark::NodeStart, node_start);
+        marks.set_at(perf_hooks::Mark::V8Start, v8_start);
+        marks.set(perf_hooks::Mark::Environment);
         state::install(Rc::clone(&shared))?;
         if let Some(title) = opts.node.text("--title")
             && !shared.workers.is_worker()
@@ -298,6 +310,7 @@ impl Runtime {
             crate::inspect::start(o, &mut isolate, &shared);
         }
         trace.mark("bootstrap");
+        shared.perf.marks.set(perf_hooks::Mark::BootstrapComplete);
         Ok(Runtime {
             isolate,
             shared,
@@ -444,6 +457,7 @@ impl Runtime {
             }
         }
         self.trace.mark("loop");
+        self.shared.perf.marks.set(perf_hooks::Mark::LoopExit);
         if let Some(name) = self.main.clone() {
             // A module entry whose top-level await waits for nothing more: node's warning and
             // exit code 13 (unless process.exitCode is set).

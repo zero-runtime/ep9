@@ -1,0 +1,10 @@
+true true
+false 42
+Buffer true,true
+Buffer true,true
+Buffer true,true
+Uint8Array false,42
+DataView false,42
+3 true true [ 'cachedDataProduced', 'cachedData' ]
+3 false
+[ 'cachedData', 'cachedDataProduced', 'sourceURL', 'sourceMapURL' ] true Buffer abc

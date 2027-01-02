@@ -369,6 +369,13 @@ impl<'s> Obj<'s> {
     }
 }
 
+/// True if `v` is a `Headers`, `Request`, or `Response` (including subclasses).
+pub(super) fn is_uncloneable<'s>(cx: &Cx<'s>, lib: Lib<'s>, v: Local<'s>) -> bool {
+    Obj::of(cx, lib, Item::Headers, v).is_some()
+        || Obj::of(cx, lib, Item::Request, v).is_some()
+        || Obj::of(cx, lib, Item::Response, v).is_some()
+}
+
 /// The short form of a getter that gives field `FIELD` of an object of the class with the item `CLASS`:
 /// it declines for null.
 pub(super) struct FieldForm<const CLASS: usize, const FIELD: usize>;

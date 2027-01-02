@@ -481,6 +481,25 @@ impl FunctionInfo {
             .get(f.source_start as usize..f.source_end as usize)
     }
 
+    /// The length in bytes of the wrapper text at the start of `text`, the source text of this function, if it is the
+    /// function that a host put around the text of a file (`LoadedUnit::head`, in UTF-16 units of line 1).
+    pub fn wrapper_len(&self, text: &str) -> Option<usize> {
+        let u = self.loaded_unit()?;
+        let f = &u.unit.functions[self.function_id as usize];
+        let (head, start) = (u.head.get() as usize, f.source_start as usize);
+        if head == 0 || start >= head {
+            return None;
+        }
+        // (the text of the wrapper in front of this function is ASCII)
+        let mut units = start;
+        let at = text.char_indices().find(|(_, c)| {
+            let is_end = units >= head;
+            units += c.len_utf16();
+            is_end
+        });
+        at.map(|(at, _)| at)
+    }
+
     /// [`Self::source_text`], with the byte offset of its start in the unit source and the
     /// lone surrogates in its range (`LoadedUnit::lone`, SHIM-TOSTRING; H05-Q3): the text has
     /// U+FFFD at each, where the JS string of eval or `Function()` code, or of a Script unit of

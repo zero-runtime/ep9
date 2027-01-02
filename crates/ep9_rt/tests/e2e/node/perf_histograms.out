@@ -1,0 +1,241 @@
+Histogram { min: 9223372036854776000, max: 0, mean: NaN, exceeds: 0, stddev: NaN, skewness: 0, kurtosis: 0, count: 0, percentiles: Map(1) { 100 => 0 } }
+1 100 25.2 37.55209714516621 5 0 10 100 Map(5) { 0 => 1, 50 => 10, 75 => 10, F => 100, 100 => 100 } 1n 100n 5n 0n 10n Map(5) { 0 => 1n, 50 => 10n, 75 => 10n, F => 100n, 100 => 100n } { count: 5, min: 1, max: 100, mean: F, exceeds: 0, stddev: F, skewness: F, kurtosis: F, ewmaMean: 0, ewmaStddev: 0, ewmaErrorRate: 0, percentiles: { '0': 1, '50': 10, '75': 10, '100': 100, 'F': 100 } } Histogram { min: 1, max: 100, mean: F, exceeds: 0, stddev: F, skewness: F, kurtosis: F, count: 5, percentiles: Map(5) { 0 => 1, 50 => 10, 75 => 10, F => 100, 100 => 100 } }
+record [] TypeError ERR_INVALID_ARG_TYPE The "val" argument must be of type number. Received undefined
+record [ 0 ] RangeError ERR_OUT_OF_RANGE The value of "val" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+record [ -1 ] RangeError ERR_OUT_OF_RANGE The value of "val" is out of range. It must be >= 1 && <= 9007199254740991. Received -1
+record [ F ] RangeError ERR_OUT_OF_RANGE The value of "val" is out of range. It must be an integer. Received 1.5
+record [ '1' ] TypeError ERR_INVALID_ARG_TYPE The "val" argument must be of type number. Received type string ('1')
+record [ 1n ] undefined
+record [ 0n ] RangeError ERR_OUT_OF_RANGE value is out of range
+record [ 9223372036854775808n ] RangeError ERR_OUT_OF_RANGE value is out of range
+record [ 9007199254740992 ] RangeError ERR_OUT_OF_RANGE The value of "val" is out of range. It must be >= 1 && <= 9007199254740991. Received 9_007_199_254_740_992
+perc [] TypeError ERR_INVALID_ARG_TYPE The "percentile" argument must be of type number. Received undefined
+percB [] TypeError ERR_INVALID_ARG_TYPE The "percentile" argument must be of type number. Received undefined
+perc [ 0 ] RangeError ERR_OUT_OF_RANGE The value of "percentile" is out of range. It must be > 0 && <= 100. Received 0
+percB [ 0 ] RangeError ERR_OUT_OF_RANGE The value of "percentile" is out of range. It must be > 0 && <= 100. Received 0
+perc [ 101 ] RangeError ERR_OUT_OF_RANGE The value of "percentile" is out of range. It must be > 0 && <= 100. Received 101
+percB [ 101 ] RangeError ERR_OUT_OF_RANGE The value of "percentile" is out of range. It must be > 0 && <= 100. Received 101
+perc [ '5' ] TypeError ERR_INVALID_ARG_TYPE The "percentile" argument must be of type number. Received type string ('5')
+percB [ '5' ] TypeError ERR_INVALID_ARG_TYPE The "percentile" argument must be of type number. Received type string ('5')
+perc [ NaN ] RangeError ERR_OUT_OF_RANGE The value of "percentile" is out of range. It must be > 0 && <= 100. Received NaN
+percB [ NaN ] RangeError ERR_OUT_OF_RANGE The value of "percentile" is out of range. It must be > 0 && <= 100. Received NaN
+perc [ 100 ] 100
+percB [ 100 ] 100n
+perc [ F ] 1
+percB [ F ] 1n
+7 1000
+add TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of RecordableHistogram. Received an instance of Object
+add0 TypeError undefined Cannot read properties of undefined (reading 'Symbol(kRecordable)')
+delta undefined
+delta2 8
+0 9223372036854776000 0 NaN NaN
+create [ null ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+create [ {} ] [ 2, 5003, 0 ]
+create [ { lowest: 0 } ] RangeError ERR_OUT_OF_RANGE The value of "options.lowest" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+create [ { lowest: 5, highest: 6 } ] RangeError ERR_OUT_OF_RANGE The value of "options.highest" is out of range. It must be >= 2 * options.lowest (10n). Received 6
+create [ { highest: 1 } ] RangeError ERR_OUT_OF_RANGE The value of "options.highest" is out of range. It must be >= 2 * options.lowest (2n). Received 1
+create [ { figures: 0 } ] RangeError ERR_OUT_OF_RANGE The value of "options.figures" is out of range. It must be >= 1 && <= 5. Received 0
+create [ { figures: 6 } ] RangeError ERR_OUT_OF_RANGE The value of "options.figures" is out of range. It must be >= 1 && <= 5. Received 6
+create [ { figures: 5, lowest: 1, highest: 100 } ] [ 1, 50, 1 ]
+create [ { lowest: 1n, highest: 1000n } ] [ 1, 50, 1 ]
+create [ { lowest: 'x' } ] TypeError ERR_INVALID_ARG_TYPE The "options.lowest" property must be of type number. Received type string ('x')
+create [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+constructor,record,recordDelta,recordCorrected,subtract,add constructor,count,countBigInt,ccdf,cdf,countAt,min,minBigInt,max,maxBigInt,mean,meanCI,exceeds,exceedsBigInt,export,ewmaMean,ewmaStddev,ewmaErrorRate,burnRate,ksTest,welchTest,mannWhitneyTest,cohensD,cliffsD,kurtosis,linearBuckets,logBuckets,skewness,stddev,percentile,percentileBigInt,percentileCI,percentiles,percentilesBigInt,percentilesAt,qrde,reset,toJSON RecordableHistogram
+Histogram { min: 1000, max: 1000, mean: 1000, exceeds: 0, stddev: 0, skewness: 0, kurtosis: 0, count: 1, percentiles: Map(2) { 0 => 1000, 100 => 1000 } } RecordableHistogram
+ctor TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+meld [] 'Histogram'
+meld [ { resolution: 0 } ] RangeError ERR_OUT_OF_RANGE The value of "options.resolution" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+meld [ { resolution: 'x' } ] TypeError ERR_INVALID_ARG_TYPE The "options.resolution" property must be of type number. Received type string ('x')
+meld [ { resolution: F } ] RangeError ERR_OUT_OF_RANGE The value of "options.resolution" is out of range. It must be an integer. Received 1.5
+meld [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+meld [ { resolution: 5 } ] 'Histogram'
+meld [ null ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+true false ELDHistogram
+true false true true true
+0 0
+rec undefined
+node node 0 true true true true true true -1 true number [ 'loopCount', 'events', 'eventsWaiting' ] PerformanceNodeTiming
+idle,active,utilization true true true
+countAt a 1
+countAt one 0
+countAt none 0
+countAt a 0
+countAt one 0
+countAt none 0
+cdf a 0.25
+cdf one 1
+cdf none 0
+ccdf a 0.75
+ccdf one 0
+ccdf none 1
+cdf a 0
+cdf one 0
+cdf none 0
+percentilesAt a [[1,20],[50,1000],[99.9,2000]]
+percentilesAt one [[1,5],[50,5],[99.9,5]]
+percentilesAt none [[1,1],[50,1],[99.9,1]]
+percentileCI a {"value":1000,"lower":860,"upper":1150}
+percentileCI one {"value":5,"lower":5,"upper":5}
+percentileCI none {"value":0,"lower":0,"upper":0}
+percentileCI a {"value":1800,"lower":1730,"upper":1880}
+percentileCI one {"value":5,"lower":5,"upper":5}
+percentileCI none {"value":0,"lower":0,"upper":0}
+meanCI a {"mean":1005,"lower":924.2942002,"upper":1085.7058}
+meanCI one {"mean":5,"lower":null,"upper":null}
+meanCI none {"mean":null,"lower":null,"upper":null}
+meanCI a {"mean":1005,"lower":977.344779,"upper":1032.655221}
+meanCI one {"mean":5,"lower":null,"upper":null}
+meanCI none {"mean":null,"lower":null,"upper":null}
+ksTest a 0.17
+ksTest one 1
+ksTest none 0
+welchTest a {"tStatistic":-3.191829971,"degreesOfFreedom":385.4411125,"pValue":0.001529728918,"confidenceInterval":{"lower":-329.7833111,"upper":-78.36668886}}
+welchTest one {"tStatistic":0,"degreesOfFreedom":0,"pValue":1,"confidenceInterval":{"lower":0,"upper":0}}
+welchTest none {"tStatistic":0,"degreesOfFreedom":0,"pValue":1,"confidenceInterval":{"lower":0,"upper":0}}
+mannWhitneyTest a {"uStatistic":16600,"zScore":-2.940815133,"pValue":0.003273498358}
+mannWhitneyTest one {"uStatistic":0,"zScore":-1.723454969,"pValue":0.0848062818}
+mannWhitneyTest none {"uStatistic":0,"zScore":0,"pValue":1}
+cohensD a -0.3191829971
+cohensD one 0
+cohensD none 0
+cliffsD a -0.17
+cliffsD one -1
+cliffsD none 0
+linearBuckets a [[500,50],[1000,50],[1500,50],[2000,50]]
+linearBuckets one [[500,1]]
+linearBuckets none []
+logBuckets a [[10,1],[40,3],[160,12],[640,48],[2560,136]]
+logBuckets one [[10,1]]
+logBuckets none []
+burnRate a RangeError ERR_OUT_OF_RANGE The value of "sloTarget" is out of range. It must be > 0 && < 1. Received 500
+burnRate one RangeError ERR_OUT_OF_RANGE The value of "sloTarget" is out of range. It must be > 0 && < 1. Received 500
+burnRate none RangeError ERR_OUT_OF_RANGE The value of "sloTarget" is out of range. It must be > 0 && < 1. Received 500
+countAt [] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received undefined
+countAt ["x"] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received type string ('x')
+countAt [{}] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received an instance of Object
+countAt [null] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received null
+countAt [1,"x"] 0
+countAt [1,0] 0
+cdf [] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received undefined
+cdf [-1] 0
+cdf ["x"] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received type string ('x')
+cdf [{}] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received an instance of Object
+cdf [null] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received null
+cdf [1,"x"] 0
+cdf [1,0] 0
+ccdf [] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received undefined
+ccdf [-1] 1
+ccdf ["x"] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received type string ('x')
+ccdf [{}] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received an instance of Object
+ccdf [null] TypeError ERR_INVALID_ARG_TYPE The "value" argument must be of type number. Received null
+ccdf [1,"x"] 1
+ccdf [1,0] 1
+percentilesAt [] TypeError ERR_INVALID_ARG_TYPE The "percentiles" argument must be an instance of Array. Received undefined
+percentilesAt [-1] TypeError ERR_INVALID_ARG_TYPE The "percentiles" argument must be an instance of Array. Received type number (-1)
+percentilesAt ["x"] TypeError ERR_INVALID_ARG_TYPE The "percentiles" argument must be an instance of Array. Received type string ('x')
+percentilesAt [{}] TypeError ERR_INVALID_ARG_TYPE The "percentiles" argument must be an instance of Array. Received an instance of Object
+percentilesAt [null] TypeError ERR_INVALID_ARG_TYPE The "percentiles" argument must be an instance of Array. Received null
+percentilesAt [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "percentiles" argument must be an instance of Array. Received type number (1)
+percentilesAt [1,0] TypeError ERR_INVALID_ARG_TYPE The "percentiles" argument must be an instance of Array. Received type number (1)
+percentileCI [] TypeError ERR_INVALID_ARG_TYPE The "percentile" argument must be of type number. Received undefined
+percentileCI [-1] RangeError ERR_OUT_OF_RANGE The value of "percentile" is out of range. It must be > 0 && <= 100. Received -1
+percentileCI ["x"] TypeError ERR_INVALID_ARG_TYPE The "percentile" argument must be of type number. Received type string ('x')
+percentileCI [{}] TypeError ERR_INVALID_ARG_TYPE The "percentile" argument must be of type number. Received an instance of Object
+percentileCI [null] TypeError ERR_INVALID_ARG_TYPE The "percentile" argument must be of type number. Received null
+percentileCI [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+percentileCI [1,0] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (0)
+meanCI [] {"mean":1005,"lower":924.2942002,"upper":1085.7058}
+meanCI [-1] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (-1)
+meanCI ["x"] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+meanCI [{}] {"mean":1005,"lower":924.2942002,"upper":1085.7058}
+meanCI [null] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+meanCI [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+meanCI [1,0] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+ksTest [] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received undefined
+ksTest [-1] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (-1)
+ksTest ["x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type string ('x')
+ksTest [{}] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received an instance of Object
+ksTest [null] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received null
+ksTest [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (1)
+ksTest [1,0] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (1)
+welchTest [] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received undefined
+welchTest [-1] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (-1)
+welchTest ["x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type string ('x')
+welchTest [{}] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received an instance of Object
+welchTest [null] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received null
+welchTest [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (1)
+welchTest [1,0] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (1)
+mannWhitneyTest [] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received undefined
+mannWhitneyTest [-1] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (-1)
+mannWhitneyTest ["x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type string ('x')
+mannWhitneyTest [{}] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received an instance of Object
+mannWhitneyTest [null] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received null
+mannWhitneyTest [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (1)
+mannWhitneyTest [1,0] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (1)
+cohensD [] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received undefined
+cohensD [-1] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (-1)
+cohensD ["x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type string ('x')
+cohensD [{}] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received an instance of Object
+cohensD [null] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received null
+cohensD [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (1)
+cohensD [1,0] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (1)
+cliffsD [] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received undefined
+cliffsD [-1] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (-1)
+cliffsD ["x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type string ('x')
+cliffsD [{}] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received an instance of Object
+cliffsD [null] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received null
+cliffsD [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (1)
+cliffsD [1,0] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of Histogram. Received type number (1)
+linearBuckets [] TypeError ERR_INVALID_ARG_TYPE The "stepSize" argument must be of type number. Received undefined
+linearBuckets [-1] RangeError ERR_OUT_OF_RANGE The value of "stepSize" is out of range. It must be >= 1 && <= 9007199254740991. Received -1
+linearBuckets ["x"] TypeError ERR_INVALID_ARG_TYPE The "stepSize" argument must be of type number. Received type string ('x')
+linearBuckets [{}] TypeError ERR_INVALID_ARG_TYPE The "stepSize" argument must be of type number. Received an instance of Object
+linearBuckets [null] TypeError ERR_INVALID_ARG_TYPE The "stepSize" argument must be of type number. Received null
+linearBuckets [1,"x"] [[1,0],[2,0],[3,0],[4,0],[5,0],[6,0],[7,0],[8,0],[9,0],[10,1],[11,0],[12,0],[13,0],[14,0],[15,0],[16,0],[17,0],[18,0],[19,0],[20,1],[21,0],[22,0],[23,0],[24,0],[25,0],[26,0],[27,0],[28,0],[29,0],[30,1
+linearBuckets [1,0] [[1,0],[2,0],[3,0],[4,0],[5,0],[6,0],[7,0],[8,0],[9,0],[10,1],[11,0],[12,0],[13,0],[14,0],[15,0],[16,0],[17,0],[18,0],[19,0],[20,1],[21,0],[22,0],[23,0],[24,0],[25,0],[26,0],[27,0],[28,0],[29,0],[30,1
+logBuckets [] TypeError ERR_INVALID_ARG_TYPE The "firstBucket" argument must be of type number. Received undefined
+logBuckets [-1] RangeError ERR_OUT_OF_RANGE The value of "firstBucket" is out of range. It must be >= 1 && <= 9007199254740991. Received -1
+logBuckets ["x"] TypeError ERR_INVALID_ARG_TYPE The "firstBucket" argument must be of type number. Received type string ('x')
+logBuckets [{}] TypeError ERR_INVALID_ARG_TYPE The "firstBucket" argument must be of type number. Received an instance of Object
+logBuckets [null] TypeError ERR_INVALID_ARG_TYPE The "firstBucket" argument must be of type number. Received null
+logBuckets [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "base" argument must be of type number. Received type string ('x')
+logBuckets [1,0] RangeError ERR_OUT_OF_RANGE The value of "base" is out of range. It must be > 1. Received 0
+burnRate [] TypeError ERR_INVALID_ARG_TYPE The "sloTarget" argument must be of type number. Received undefined
+burnRate [-1] RangeError ERR_OUT_OF_RANGE The value of "sloTarget" is out of range. It must be > 0 && < 1. Received -1
+burnRate ["x"] TypeError ERR_INVALID_ARG_TYPE The "sloTarget" argument must be of type number. Received type string ('x')
+burnRate [{}] TypeError ERR_INVALID_ARG_TYPE The "sloTarget" argument must be of type number. Received an instance of Object
+burnRate [null] TypeError ERR_INVALID_ARG_TYPE The "sloTarget" argument must be of type number. Received null
+burnRate [1,"x"] RangeError ERR_OUT_OF_RANGE The value of "sloTarget" is out of range. It must be > 0 && < 1. Received 1
+burnRate [1,0] RangeError ERR_OUT_OF_RANGE The value of "sloTarget" is out of range. It must be > 0 && < 1. Received 1
+subtract [] TypeError undefined Cannot read properties of undefined (reading 'Symbol(kRecordable)')
+subtract [-1] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of RecordableHistogram. Received type number (-1)
+subtract ["x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of RecordableHistogram. Received type string ('x')
+subtract [{}] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of RecordableHistogram. Received an instance of Object
+subtract [null] TypeError undefined Cannot read properties of null (reading 'Symbol(kRecordable)')
+subtract [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of RecordableHistogram. Received type number (1)
+subtract [1,0] TypeError ERR_INVALID_ARG_TYPE The "other" argument must be an instance of RecordableHistogram. Received type number (1)
+recordCorrected [] TypeError ERR_INVALID_ARG_TYPE The "val" argument must be of type number. Received undefined
+recordCorrected [-1] RangeError ERR_OUT_OF_RANGE The value of "val" is out of range. It must be >= 1 && <= 9007199254740991. Received -1
+recordCorrected ["x"] TypeError ERR_INVALID_ARG_TYPE The "val" argument must be of type number. Received type string ('x')
+recordCorrected [{}] TypeError ERR_INVALID_ARG_TYPE The "val" argument must be of type number. Received an instance of Object
+recordCorrected [null] TypeError ERR_INVALID_ARG_TYPE The "val" argument must be of type number. Received null
+recordCorrected [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "expectedInterval" argument must be of type number. Received type string ('x')
+recordCorrected [1,0] RangeError ERR_OUT_OF_RANGE The value of "expectedInterval" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+qrde [-1] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (-1)
+qrde ["x"] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+qrde [null] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+qrde [1,"x"] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+qrde [1,0] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+skewness [0,0,0]
+kurtosis [-1.200060002,0,0]
+mean [1005,5,null]
+stddev [577.3430523,0,null]
+ewmaMean [0,0,0]
+ewmaStddev [0,0,0]
+ewmaErrorRate [0,0,0]
+none {"probabilities":[0,0.25,0.5,0.75,1],"quantiles":[10,505,1005,1505,2000],"densities":[0.0005050505051,0.0005,0.0005,0.0005050505051],"count":"200n","bucketCount":200,"corrections":0,"dequantize":"none"}
+hdr {"probabilities":[0,0.25,0.5,0.75,1],"quantiles":[10,505,1005,1505,2000],"densities":[0.0005050505051,0.0005,0.0005,0.0005050505051],"count":"200n","bucketCount":200,"corrections":0,"dequantize":"hdr"}
+all {"probabilities":[0,0.25,0.5,0.75,1],"quantiles":[10,505,1005,1505,2000],"densities":[0.0005050505051,0.0005,0.0005,0.0005050505051],"count":"200n","bucketCount":200,"corrections":0,"dequantize":"all"}
+{"count":5,"min":3,"max":7,"mean":5,"exceeds":0,"stddev":1.414213562,"skewness":0,"kurtosis":-1.3,"ewmaMean":0,"ewmaStddev":0,"ewmaErrorRate":0,"percentiles":{"0":3,"50":5,"75":6,"100":7,"87.5":7}} undefined undefined undefined
+constructor,record,reset,snapshot SlidingWindowHistogram
+true true true

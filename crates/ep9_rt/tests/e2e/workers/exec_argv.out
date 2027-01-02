@@ -1,0 +1,84 @@
+{"execArgv":["--max-old-space-size=40"]} Initiated Worker with invalid execArgv flags: --max-old-space-size=40
+{"env":{"NODE_OPTIONS":"--max-old-space-size=40"}} ok
+{"execArgv":["--max-old-space-size"]} Initiated Worker with invalid execArgv flags: --max-old-space-size
+{"env":{"NODE_OPTIONS":"--max-old-space-size"}} ok
+{"execArgv":["--stack-trace-limit=5"]} Initiated Worker with invalid execArgv flags: --stack-trace-limit=5
+{"env":{"NODE_OPTIONS":"--stack-trace-limit=5"}} ok
+{"execArgv":["--jitless"]} Initiated Worker with invalid execArgv flags: --jitless
+{"env":{"NODE_OPTIONS":"--jitless"}} ok
+{"execArgv":["--abort-on-uncaught-exception"]} Initiated Worker with invalid execArgv flags: --abort-on-uncaught-exception
+{"env":{"NODE_OPTIONS":"--abort-on-uncaught-exception"}} ok
+{"execArgv":["--zzz","--yyy=1"]} Initiated Worker with invalid execArgv flags: --zzz, --yyy=1
+{"env":{"NODE_OPTIONS":"--zzz --yyy=1"}} Initiated Worker with invalid NODE_OPTIONS env variable: --zzz is not allowed in NODE_OPTIONS
+{"execArgv":["--zzz","--redirect-warnings"]} Initiated Worker with invalid execArgv flags: --redirect-warnings requires an argument
+{"env":{"NODE_OPTIONS":"--zzz --redirect-warnings"}} Initiated Worker with invalid NODE_OPTIONS env variable: --zzz is not allowed in NODE_OPTIONS
+{"execArgv":["a","--zzz"]} ok
+{"env":{"NODE_OPTIONS":"a --zzz"}} ok
+{"execArgv":["-pe"]} Initiated Worker with invalid execArgv flags: --eval requires an argument
+{"env":{"NODE_OPTIONS":"-pe"}} Initiated Worker with invalid NODE_OPTIONS env variable: -pe is not allowed in NODE_OPTIONS
+{"execArgv":["-p","x"]} ok
+{"env":{"NODE_OPTIONS":"-p x"}} Initiated Worker with invalid NODE_OPTIONS env variable: -p is not allowed in NODE_OPTIONS
+{"execArgv":["-pe","1"]} ok
+{"env":{"NODE_OPTIONS":"-pe 1"}} Initiated Worker with invalid NODE_OPTIONS env variable: -pe is not allowed in NODE_OPTIONS
+{"execArgv":["--no-require","x"]} Initiated Worker with invalid execArgv flags: --no-require is an invalid negation because it is not a boolean option
+{"env":{"NODE_OPTIONS":"--no-require x"}} Initiated Worker with invalid NODE_OPTIONS env variable: --no-require is an invalid negation because it is not a boolean option
+{"execArgv":["--no-max-old-space-size"]} Initiated Worker with invalid execArgv flags: --no-max-old-space-size
+{"env":{"NODE_OPTIONS":"--no-max-old-space-size"}} ok
+{"execArgv":["--inspect=1"]} Initiated Worker with invalid execArgv flags: must be 0 or in range 1024 to 65535.
+{"env":{"NODE_OPTIONS":"--inspect=1"}} Initiated Worker with invalid NODE_OPTIONS env variable: must be 0 or in range 1024 to 65535.
+{"execArgv":["--inspect=a:b"]} ok
+{"env":{"NODE_OPTIONS":"--inspect=a:b"}} ok
+{"execArgv":["--inspect-port=zz"]} ok
+{"env":{"NODE_OPTIONS":"--inspect-port=zz"}} ok
+{"execArgv":["--input-type=x"]} Initiated Worker with invalid execArgv flags: --input-type must be "module","commonjs", "module-typescript" or "commonjs-typescript"
+{"env":{"NODE_OPTIONS":"--input-type=x"}} Initiated Worker with invalid NODE_OPTIONS env variable: --input-type must be "module","commonjs", "module-typescript" or "commonjs-typescript"
+{"execArgv":["--cpu-prof-name=x"]} Initiated Worker with invalid execArgv flags: --cpu-prof-name must be used with --cpu-prof
+{"env":{"NODE_OPTIONS":"--cpu-prof-name=x"}} Initiated Worker with invalid NODE_OPTIONS env variable: --cpu-prof-name must be used with --cpu-prof
+{"execArgv":["--check","--eval","1"]} Initiated Worker with invalid execArgv flags: either --check or --eval can be used, not both
+{"env":{"NODE_OPTIONS":"--check --eval 1"}} Initiated Worker with invalid NODE_OPTIONS env variable: --check is not allowed in NODE_OPTIONS
+{"execArgv":["-"]} ok
+{"env":{"NODE_OPTIONS":"-"}} ok
+{"execArgv":[""]} ok
+{"env":{"NODE_OPTIONS":""}} ok
+{"execArgv":["--"]} ok
+{"env":{"NODE_OPTIONS":"--"}} Initiated Worker with invalid NODE_OPTIONS env variable: -- is not allowed in NODE_OPTIONS
+{"execArgv":["--","--zz"]} ok
+{"env":{"NODE_OPTIONS":"-- --zz"}} Initiated Worker with invalid NODE_OPTIONS env variable: -- is not allowed in NODE_OPTIONS
+{"execArgv":["--title"]} Initiated Worker with invalid execArgv flags: --title
+{"env":{"NODE_OPTIONS":"--title"}} Initiated Worker with invalid NODE_OPTIONS env variable: --title is not allowed in NODE_OPTIONS
+{"execArgv":["--require="]} Initiated Worker with invalid execArgv flags: --require= requires an argument
+{"env":{"NODE_OPTIONS":"--require="}} Initiated Worker with invalid NODE_OPTIONS env variable: --require= requires an argument
+{"execArgv":["--require","-x"]} Initiated Worker with invalid execArgv flags: --require requires an argument
+{"env":{"NODE_OPTIONS":"--require -x"}} Initiated Worker with invalid NODE_OPTIONS env variable: --require requires an argument
+{"execArgv":["--require",""]} ok
+{"env":{"NODE_OPTIONS":"--require "}} Initiated Worker with invalid NODE_OPTIONS env variable: --require requires an argument
+{"execArgv":["-r"]} Initiated Worker with invalid execArgv flags: -r requires an argument
+{"env":{"NODE_OPTIONS":"-r"}} Initiated Worker with invalid NODE_OPTIONS env variable: -r requires an argument
+{"execArgv":["--loader","./x"]} ok
+{"env":{"NODE_OPTIONS":"--loader ./x"}} ok
+{"execArgv":["--prof-process"]} ok
+{"env":{"NODE_OPTIONS":"--prof-process"}} Initiated Worker with invalid NODE_OPTIONS env variable: --prof-process is not allowed in NODE_OPTIONS
+{"execArgv":["--no_warnings"]} ok
+{"env":{"NODE_OPTIONS":"--no_warnings"}} ok
+{"execArgv":["--no-no-warnings"]} Initiated Worker with invalid execArgv flags: --no-no-warnings
+{"env":{"NODE_OPTIONS":"--no-no-warnings"}} Initiated Worker with invalid NODE_OPTIONS env variable: --no-no-warnings is not allowed in NODE_OPTIONS
+{"execArgv":["-v"]} Initiated Worker with invalid execArgv flags: -v
+{"env":{"NODE_OPTIONS":"-v"}} Initiated Worker with invalid NODE_OPTIONS env variable: -v is not allowed in NODE_OPTIONS
+{"execArgv":["--version"]} Initiated Worker with invalid execArgv flags: --version
+{"env":{"NODE_OPTIONS":"--version"}} Initiated Worker with invalid NODE_OPTIONS env variable: --version is not allowed in NODE_OPTIONS
+{"execArgv":["--run"]} Initiated Worker with invalid execArgv flags: --run
+{"env":{"NODE_OPTIONS":"--run"}} Initiated Worker with invalid NODE_OPTIONS env variable: --run is not allowed in NODE_OPTIONS
+{"execArgv":["--heapsnapshot-near-heap-limit=-1"]} Initiated Worker with invalid execArgv flags: --heapsnapshot-near-heap-limit must not be negative
+{"env":{"NODE_OPTIONS":"--heapsnapshot-near-heap-limit=-1"}} Initiated Worker with invalid NODE_OPTIONS env variable: --heapsnapshot-near-heap-limit must not be negative
+{"execArgv":["--experimental-strip-types"]} ok
+{"env":{"NODE_OPTIONS":"--experimental-strip-types"}} ok
+{"execArgv":["--watch"]} ok
+{"env":{"NODE_OPTIONS":"--watch"}} ok
+{"execArgv":["--interpreted-frames-native-stack"]} Initiated Worker with invalid execArgv flags: --interpreted-frames-native-stack
+{"env":{"NODE_OPTIONS":"--interpreted-frames-native-stack"}} ok
+{"execArgv":["--debug-port=1"]} Initiated Worker with invalid execArgv flags: must be 0 or in range 1024 to 65535.
+{"env":{"NODE_OPTIONS":"--debug-port=1"}} Initiated Worker with invalid NODE_OPTIONS env variable: must be 0 or in range 1024 to 65535.
+{"execArgv":["--trace-require-module=x"]} Initiated Worker with invalid execArgv flags: invalid value for --trace-require-module
+{"env":{"NODE_OPTIONS":"--trace-require-module=x"}} Initiated Worker with invalid NODE_OPTIONS env variable: invalid value for --trace-require-module
+{"execArgv":["--tls-min-v1.3","--tls-max-v1.2"]} Initiated Worker with invalid execArgv flags: either --tls-min-v1.3 or --tls-max-v1.2 can be used, not both
+{"env":{"NODE_OPTIONS":"--tls-min-v1.3 --tls-max-v1.2"}} Initiated Worker with invalid NODE_OPTIONS env variable: either --tls-min-v1.3 or --tls-max-v1.2 can be used, not both

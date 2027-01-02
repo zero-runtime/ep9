@@ -53,6 +53,11 @@ pub(crate) struct Shared {
     pub(crate) threads: crate::node::worker_threads::State,
     /// The worker threads of this runtime, and what it is itself if it is one (`node/worker.rs`).
     pub(crate) workers: crate::node::worker::State,
+    pub(crate) gc_log: crate::node::v8::GcLog,
+    /// The histograms, the observers and the times of `node:perf_hooks`.
+    pub(crate) perf: crate::node::perf_hooks::State,
+    /// The patterns of `path.matchesGlob`, and the walks of `fs.glob`.
+    pub(crate) globs: crate::node::fs::Globs,
     /// The lines that show the place of the error that ends the program, for its report
     /// (`module::place_of`).
     pub(crate) uncaught_place: RefCell<Option<String>>,
@@ -64,6 +69,8 @@ pub(crate) struct Shared {
     pub(crate) source_maps: crate::node::source_map::cache::SourceMaps,
     /// The compiled units of `vm.Script` objects (`node/vm/`; Rust data by id, rule G-8).
     pub(crate) vm: RefCell<crate::node::vm::Units>,
+    /// The contexts of `node:vm` (`node/vm/memory.rs`).
+    pub(crate) vm_contexts: crate::node::vm::Contexts,
     /// The URLPatterns (`web/url_pattern.rs`; Rust data by id, rule G-8: the slab of research
     /// 38 section 7, decision 4, while HH-8 is not built).
     pub(crate) patterns: RefCell<crate::web::Patterns>,
@@ -84,8 +91,6 @@ pub(crate) struct Shared {
     pub(crate) module_class: Cell<bool>,
     /// True once the code of `module.registerHooks` is loaded: a hook can be there.
     pub(crate) module_hooks: Cell<bool>,
-    /// The file name of the `node:vm` script that runs now, if node refuses its `import()` calls.
-    pub(crate) refused: RefCell<Option<String>>,
     /// The entry, while no one has its module object (`module/cjs.rs`).
     pub(crate) late_main: RefCell<Option<crate::module::cjs::LateMain>>,
     /// The standard streams (`node/stdio.rs`).
@@ -111,6 +116,8 @@ pub(crate) struct Shared {
     pub(crate) http: crate::node::http::State,
     /// The contexts of `node:tls` by the ids that their objects have (`node/tls/context.rs`).
     pub(crate) tls: crate::node::tls::State,
+    /// Shared `net.BlockList` rule tables (`node/net/blocklist.rs`).
+    pub(crate) block_lists: crate::node::net::BlockLists,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
     /// The native addons (`node/addon.rs`).
@@ -133,6 +140,8 @@ pub(crate) struct ProcInfo {
     /// `process.argv`: the executable, the entry file (absolute; none for `[eval]` code), then
     /// the program's arguments.
     pub(crate) argv: Vec<String>,
+    /// The program is a text of the command line (`-e`, `-p`).
+    pub(crate) is_eval: bool,
     /// `process.execPath`.
     pub(crate) exec_path: String,
     /// `process.cwd()`: `RuntimeOptions::cwd` (absolute), or the current directory at start; then what
@@ -263,6 +272,8 @@ pub(crate) struct ExitState {
     pub(crate) exit_emitted: Cell<bool>,
     /// The warnings of `--unhandled-rejections=warn` so far.
     pub(crate) rejections: Cell<u32>,
+    /// The program took `process._fatalException` away: the parent of a worker gets no error.
+    pub(crate) no_handler: Cell<bool>,
 }
 
 impl ExitState {
@@ -328,7 +339,6 @@ impl Shared {
             ("uncaught_lines", is_held(&self.uncaught_lines)),
             ("vm", is_held(&self.vm)),
             ("patterns", is_held(&self.patterns)),
-            ("refused", is_held(&self.refused)),
             ("late_main", is_held(&self.late_main)),
             ("proc.title", is_held(&self.proc.title)),
             ("source_maps", self.source_maps.is_held()),

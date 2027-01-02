@@ -2404,17 +2404,10 @@ pub(crate) fn atomic_compare_exchange(
 
 // ---- the waiter list (TypedArray TA-4: `Atomics.wait`, `waitAsync`, `notify`; design §5.6) ----
 
-/// The waiter-list site of the Int32 or BigInt64 element (row 5 or 7) at byte `index` of the
-/// SharedArrayBuffer `b`: an `Arc` of its block (it keeps the bytes mapped during a wait), the
-/// key (the block serial and the byte index, never an address: H12) and the element address.
-/// A TypeError if `b` is not a SharedArrayBuffer or `t` is not a waitable type; a RangeError
-/// for an index that is not aligned or is past the byte length. Not a GC point.
-fn waiter_site(
-    rt: &Runtime,
-    b: u64,
-    index: u64,
-    t: u8,
-) -> BufResult<(Arc<SharedBlock>, waiters::Key, *mut u8)> {
+/// The address of the Int32 or BigInt64 element (row 5 or 7) at byte `index` of the
+/// SharedArrayBuffer `b`. A TypeError if `b` is not a SharedArrayBuffer or `t` is not a waitable
+/// type; a RangeError for an index that is not aligned or is past the byte length. Not a GC point.
+fn waiter_address(rt: &Runtime, b: u64, index: u64, t: u8) -> BufResult<*mut u8> {
     if buffer_class(rt, b) != Some(ObjectClass::SharedArrayBuffer) {
         return Err(Fail::Type("Atomics.wait needs a SharedArrayBuffer"));
     }
@@ -2423,7 +2416,19 @@ fn waiter_site(
             "Atomics.wait needs an Int32Array or a BigInt64Array",
         ));
     }
-    let p = atomic_range(rt, b, index, t)?;
+    atomic_range(rt, b, index, t)
+}
+
+/// The waiter-list site of an element ([`waiter_address`]): an `Arc` of its block (it keeps the
+/// bytes mapped during a wait), the key (the block serial and the byte index, never an address:
+/// H12) and the element address. Not a GC point.
+fn waiter_site(
+    rt: &Runtime,
+    b: u64,
+    index: u64,
+    t: u8,
+) -> BufResult<(Arc<SharedBlock>, waiters::Key, *mut u8)> {
+    let p = waiter_address(rt, b, index, t)?;
     let block = shared_block(rt, b);
     let key = waiters::Key {
         block: block.serial(),
@@ -2434,8 +2439,8 @@ fn waiter_site(
 
 /// The wait of `Atomics.wait` (DoWait mode sync, `sec-dowait`) on the element of row `t` at
 /// byte `index` of the SharedArrayBuffer `b`, after the caller's checks (AgentCanSuspend):
-/// under the waiter-list lock, a SeqCst load of the element (through `shared_mem`) not equal to
-/// the converted `v` is "not-equal"; else the thread waits for a notify, `timeout` (`None`: no
+/// a SeqCst load of the element (through `shared_mem`) not equal to the converted `v` is
+/// "not-equal" (before and again under the waiter-list lock); else the thread waits for a notify, `timeout` (`None`: no
 /// timeout) or `stop()` (the caller's terminate word). Errors as [`waiter_site`], or a
 /// TypeError if `v` has the wrong type. Not a GC point.
 pub(crate) fn wait_sync(
@@ -2448,8 +2453,14 @@ pub(crate) fn wait_sync(
     stop: impl Fn() -> bool,
 ) -> BufResult<waiters::SyncWait> {
     let x = value_to_raw(t, v).ok_or(WRONG_TYPE)?;
-    let (block, key, p) = waiter_site(rt, b, index, t)?;
     let size = elem_size(t);
+    let p = waiter_address(rt, b, index, t)?;
+    // A value that is not equal needs no lock: no thread can tell if this load was under it.
+    // SAFETY: aligned and checked; `b` lives in this function, which is no GC point.
+    if unsafe { shared_mem::load_seqcst(p, size) } != x {
+        return Ok(waiters::SyncWait::NotEqual);
+    }
+    let (block, key, p) = waiter_site(rt, b, index, t)?;
     // SAFETY: aligned and checked; `block` keeps the bytes mapped (a SharedArrayBuffer never
     // shrinks or detaches).
     let equal = || unsafe { shared_mem::load_seqcst(p, size) } == x;

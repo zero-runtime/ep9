@@ -64,6 +64,8 @@ pub(crate) struct Counts {
     turn: Cell<u32>,
     /// `wantPromiseHook`: a hook that hears of promises was turned on, and not all hooks are off.
     promises: Cell<bool>,
+    /// The promise hook of the engine is on for the hooks of this file.
+    listens: Cell<bool>,
     /// Whether a new promise gets its ids at once, and whether the collector tells of its end: what the hooks wanted at
     /// the last `updatePromiseHookMode()`.
     of_new: Cell<[bool; 2]>,
@@ -259,6 +261,7 @@ fn enable<'s>(
         counts
             .of_new
             .set([counts.has(Event::Init) || destroy, destroy]);
+        counts.listens.set(true);
         cx.set_promise_hook(Some(promise_hook));
     }
     Ok(this)
@@ -302,10 +305,28 @@ fn stop_promise_hook<'s>(
     _args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    if !shared(cx)?.hooks.counts.promises.get() {
-        cx.set_promise_hook(None);
+    let rt = shared(cx)?;
+    if !rt.hooks.counts.promises.get() {
+        rt.hooks.counts.listens.set(false);
+        if rt.hooks.program.get().is_none() {
+            cx.set_promise_hook(None);
+        }
     }
     Ok(Local::undefined())
+}
+
+/// `v8.promiseHooks`: the events of promises go to `lists` too; `None`: no list has a hook.
+pub(in crate::node) fn tell_program<'s>(cx: &mut Cx<'s>, lists: Option<Local<'s>>) -> JsResult<()> {
+    let rt = shared(cx)?;
+    if let Some(old) = rt.hooks.program.take() {
+        cx.drop_global(old);
+    }
+    if let Some(lists) = lists {
+        rt.hooks.program.set(Some(cx.new_global(lists)));
+    }
+    let on = lists.is_some() || rt.hooks.counts.listens.get();
+    cx.set_promise_hook(on.then_some(promise_hook as ep9_vm::PromiseHook));
+    Ok(())
 }
 
 // ---- the calls -----------------------------------------------------------------------------------
@@ -456,6 +477,17 @@ fn promise_hook<'s>(
     p: Local<'s, JsObject>,
     parent: Local<'s>,
 ) {
+    if let Some(rt) = crate::state::current()
+        && let Some(lists) = rt.hooks.program.get()
+        && let Some(lists) = cx.global_value(lists)
+    {
+        if let Err(t) = crate::node::v8::tell_hooks(cx, lists, event, p, parent) {
+            let _ = cx.catch_exception(t);
+        }
+        if !rt.hooks.counts.listens.get() {
+            return;
+        }
+    }
     if let Err(t) = on_promise(cx, event, p, parent) {
         // `call_all` takes the errors of the hooks, so this is a frozen promise, which gets no ids, or a termination,
         // which goes on by itself.

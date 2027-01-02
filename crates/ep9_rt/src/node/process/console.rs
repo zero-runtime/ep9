@@ -116,6 +116,26 @@ fn console_stream<'s>(cx: &mut Cx<'s>, data: Local<'s, JsArray>, fd: i32) -> JsR
     stream_of(cx, data, fd)
 }
 
+/// The getter of `process.stdout` (1) or `process.stderr` (2) is that of the runtime. True before `process` is made.
+pub(in crate::node) fn own_stream(cx: &mut Cx<'_>, fd: i32) -> JsResult<bool> {
+    let k = keep::of_global(cx)?;
+    if keep::mods_get(cx, k, "node:process")?.is_none() {
+        return Ok(true);
+    }
+    let f = keep::console_fn(cx, k)?;
+    let Some(data) = f.as_function().and_then(|f| cx.closure_data(f).as_array()) else {
+        return Ok(false);
+    };
+    let (name, getter) = match fd {
+        2 => ("stderr", GET_STDERR),
+        _ => ("stdout", GET_STDOUT),
+    };
+    let proc = proc_of(cx, data)?;
+    let own = cx.dense_element(data, getter).unwrap_or(Local::undefined());
+    let now = cx.get_own_property(proc, name)?.and_then(|d| d.get);
+    Ok(now.is_some_and(|g| g.is_same_bits(&own)))
+}
+
 /// Checks if the program replaced `process.stdout`/`process.stderr` or `Writable.prototype.write`
 /// before the console's first write to `fd`.
 #[inline(never)]

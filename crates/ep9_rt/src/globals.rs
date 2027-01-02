@@ -114,7 +114,17 @@ pub(crate) fn gc<'s>(
     if cx.check_native_stack().is_ok() {
         clear_dead_stack();
     }
+    cx.clear_dead_stack();
+    let rt = crate::state::current();
+    if let Some(rt) = &rt {
+        rt.gc_log.pull(false);
+    }
     cx.collect_garbage();
+    if let Some(rt) = &rt {
+        rt.gc_log.pull(true);
+        crate::node::perf_hooks::sweep_probes(cx, rt);
+        rt.perf.mark_gc_probe_recheck();
+    }
     crate::node::addon::after_gc(cx);
     Ok(Local::undefined())
 }
