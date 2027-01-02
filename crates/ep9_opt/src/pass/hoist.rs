@@ -175,6 +175,11 @@ impl<'a> Hoist<'a> {
             | Op::FrameWord(_)
             | Op::Realm(_)
             | Op::ContextOf(_)
+            | Op::FunctionContext
+            | Op::ConstOf(_)
+            | Op::CheckTarget(_)
+            | Op::CheckIter
+            | Op::IsTarget(_)
             | Op::CheckString
             | Op::CheckObject
             | Op::CheckTag(_)
@@ -184,6 +189,8 @@ impl<'a> Hoist<'a> {
             | Op::StringLength
             | Op::CheckShapes(_)
             | Op::CheckValid { .. }
+            | Op::CheckKnown(_)
+            | Op::CheckPrototype { .. }
             | Op::CheckShape { .. }
             | Op::CheckArray { .. }
             | Op::LoadCases(_)

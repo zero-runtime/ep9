@@ -26,6 +26,9 @@ pub struct Product {
     pub desc: CodeDesc,
     /// The deopt table in the H29 byte form.
     pub deopt: Vec<u8>,
+    /// The links that the code of a unit reads, sorted (rule I9 of [`LiveIds`](crate::request::LiveIds)); empty
+    /// for the code of the JIT.
+    pub links: Vec<u32>,
     /// The unwind rows, in text order.
     pub unwind: Vec<UnwindRow>,
     /// The loop entries for a running frame: bytecode offset, text offset.

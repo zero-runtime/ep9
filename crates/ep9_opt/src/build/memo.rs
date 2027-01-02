@@ -172,7 +172,7 @@ impl Memo {
         }
     }
 
-    /// Rule R4: a value whose input is alive at a use has a home if the input has one.
+    /// Rule R4: a value whose input is alive at a use has a home if the input has one. A constant has none.
     fn keep_checks(&mut self, g: &Graph) {
         let constant = |n| g.const_value(n).is_some();
         let keep = |op: Op, n| g.const_node(n) || op.same_js_value() && !constant(n);

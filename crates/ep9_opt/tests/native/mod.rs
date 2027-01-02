@@ -324,8 +324,8 @@ native! {
         world(cx, fp).native_step(off as u32, acc)
     }
     fn rt_call(cx: u64, fp: u64, off: u64, new_target: u64) -> u64 {
-        assert_eq!(new_target, V.undefined);
-        world(cx, fp).native_call(off as u32)
+        // A `Construct` has its new.target in the accumulator, and this is a plain `new`.
+        world(cx, fp).native_call(off as u32, new_target)
     }
     fn rt_unwind(cx: u64, fp: u64, _off: u64) -> u64 {
         world(cx, fp).native_unwind(Control::Threaded)
@@ -350,6 +350,12 @@ native! {
     }
     fn rt_deopt(cx: u64, fp: u64, pc: u64, dump: u64, native_fp: u64) -> u64 {
         world(cx, fp).native_deopt(pc as u32, dump, native_fp)
+    }
+    fn rt_new(cx: u64, fp: u64, _off: u64, shape: u64) -> u64 {
+        let w = world(cx, fp);
+        w.slow_news += 1;
+        let m = w.mirror.as_mut().expect("the mirror");
+        m.new_object(&w.arena, shape as u32)
     }
     fn rt_bad(_cx: u64, _fp: u64) -> u64 {
         panic!("an entry that the code must not call")
@@ -397,8 +403,9 @@ pub fn run(code: &Code, w: &mut World<'_>) -> Ran {
         (l.rt.run_t0, rt_run_t0 as *const () as u64),
         (l.rt.poll_loop, rt_poll as *const () as u64),
         (l.rt.deopt_code, rt_deopt as *const () as u64),
+        (l.rt.new_object, rt_new as *const () as u64),
     ];
-    for i in 0..32 {
+    for i in 0..40 {
         let entry = table.iter().find(|e| e.0 == i);
         let f = entry.map_or(rt_bad as *const () as u64, |e| e.1);
         w.arena.set_cx(l.cx.rt_inline + 8 * i, f);
@@ -507,9 +514,9 @@ impl World<'_> {
         self.publish(t)
     }
 
-    fn native_call(&mut self, bc: u32) -> u64 {
+    fn native_call(&mut self, bc: u32, acc: u64) -> u64 {
         let mut slots = self.slots();
-        match self.t0(bc, V.undefined, &mut slots) {
+        match self.t0(bc, acc, &mut slots) {
             T0::Next(v) => v,
             t => {
                 // A call that throws gives 0 only; the unwind entry finds the handler.

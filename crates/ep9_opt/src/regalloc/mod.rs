@@ -118,7 +118,11 @@ pub const fn takes_const(op: &Op, i: usize) -> bool {
     match op {
         Op::Int32(_) | Op::CompareInt32(_) | Op::RefEqual => i == 1,
         Op::StoreElement { .. } => i == 2,
-        Op::StoreField { .. } | Op::StoreCases { .. } | Op::AddField { .. } => i == 1,
+        Op::StoreField { .. }
+        | Op::InitField { .. }
+        | Op::StoreCases { .. }
+        | Op::StoreContextSlot { .. }
+        | Op::AddField { .. } => i == 1,
         _ => false,
     }
 }

@@ -25,13 +25,14 @@
 ```text
  T0 ──samples──> T1 ──3 samples in T1 code──> T2 ──a check fails──> T0 (this frame) ──its next poll──> T1 ──> T2
                                               │ 2 exits at one place, or 8 in all: the T1 code gets the slot again,
-                                              │ and the next compile has the new records; 5 codes at most
+                                              │ and the next compile has the new records; 8 codes at most
  a frame that is in a loop: T1 text ──its poll──> T2 code that starts at the header of that loop
 ```
 
 1. **The crate knows no VM.** `ep9_opt` gets bytecode, facts and numbers (`CompileRequest`, `OptLayout`), and gives text, relocations, deopt
    bytes in the H29 form and unwind rows, or a reason why there is no code. Nothing of a file, a name of a program or an address of Rust
-   goes in. `ep9_tier` is its one caller in the engine.
+   goes in. `ep9_tier` is its one caller in the engine, and `ep9c` is the one for units. In a compile for a unit the ids of `LiveIds` are numbers of
+   links, which the VM fills at an exit (H08:23).
 2. **Three kinds of facts.** The records of the feedback slots (H16); the ids of this isolate (`LiveIds`: ShapeIds, holders, validity cells
    and functions, from the entries of the inline caches); what the bytecode itself says. Only the last kind has no check.
 3. **One exit for each check.** A stub of one call instruction, one shared exit, RuntimeTable entry 33, and T0 goes on at the instruction of
@@ -40,16 +41,22 @@
 4. **When.** 3 samples in T1 code; the numbers of the diagram after an exit; a slot whose check failed in 2 codes has no check in the next
    one. `pass/worth.rs` weighs typed work against generic work by the loops around it, and refuses a function that gains nothing. A refusal
    is for ever, but the one for "no room in the code memory".
-5. **Calls.** A small function with no loop and no call is in the text of its caller (48 instructions, 600 in all). An exit in it runs the
-   whole call again, so its checks come before its first effect, and no exit needs 2 frames. Every other call, and each `new`, is a site of
-   T1 text in form T: the callee is a jump away, and nothing but the VM frame lives over it. In form N a call is a table call.
+5. **Calls.** What the fact of a call names decides. All numbers are for one function and are tuning.
+   - A small function with no loop and no call (48 instructions) is in the text of its caller. An exit in it runs the whole call again, so its
+     checks come before its first effect.
+   - A function with no loop (80 instructions) can be there with a frame of its own, in form T. An exit goes on in the middle of it, and T0 gets
+     each frame (H29:112). No check in it comes after an effect of its instruction.
+   - All such bodies have 600 instructions together and are at most 3 deep.
+   - Any other known function of bytecode: the text writes its frame and jumps to its code. 2 to 4 functions are a chain of tests.
+   - Each other call is a site of T1 text in form T: the callee is a jump away, and nothing but the VM frame lives over it. In form N a call is a
+     table call.
 6. **Loops.** A frame does not wait for its next call: the poll of its T1 code goes on in T2 code that starts at the header of its loop, the
    innermost loop first. Such code has no slot, and a function has at most 12.
 7. **Roots are strong** from the compile until the memory of the text is given back. A shape that dies gives its id to the next one, so a
    weak key is not enough.
 8. **Off by default.** `--tier=opt` and `--force-tier=opt`. With no flag no line of T2 runs.
-9. **Not in T2 v1:** a compile on another thread, a slow path beside a check, objects that stay out of the heap, calls through closures and
-   `new` in the text of the caller, `BigInt` as 64 bits, OSR into unit code.
+9. **Not in T2 v1:** a compile on another thread, a slow path beside a check, objects that stay out of the heap,
+   `BigInt` as 64 bits.
 
 ## Rules
 
@@ -58,6 +65,7 @@
 | T2 never changes what a program prints | `t2_random` (random programs, T2 against T0, in both control forms, with a collection at each 37th allocation, a wrong value in each dead register, each check made to fail and a leave at each instruction); test262 with `--force-tier=opt` | the merge |
 | The seams of T2 are those of T1, byte by byte | `ep9_opt` `tests/seams.rs` (`the_twins_of_t1`) | the merge |
 | A native word of the frame has one reader in `ep9_opt` | `cargo xtask extref-lint`, the list `OPT_FIELD` (H25:56) | the merge |
+| An exit never does an effect a second time, also in a body with a frame | `ep9_tier` `tests/t2_run.rs`; `ep9c` `tests/native.rs`, `a_constructor_that_counts_counts_once` | OPT-CALLS |
 | Only `ep9_tier` depends on `ep9_opt` in the engine, with the feature `jit` | dep-guards 29 | the merge |
 | No pointer into an element store lives over a call. One that lives over the polls of a loop is a store of doubles in a loop with no call and no store that can change a kind (rules H1, H5 and H6 of `pass/hoist.rs`): `shift` moves the start of a store (H09-Q2) | `ep9_opt` `tests/build.rs`, `the_cell_of_doubles_is_read_once_only_where_it_stays` | the merge |
 | No T2 code runs for a function while a client of the debugger is connected | `ep9_cli` `tests/debugger.rs` (H24:75) | the merge |
@@ -80,10 +88,11 @@
 ## Reopens if
 
 - The heap starts to move cells: text names them by address (Decision 7).
-- A program needs an exit with more than 1 frame: a body with an effect before a check.
+- A program needs more than 8 frames at one exit (H29:112).
 
 ## Change log
 
 | Date | Change kind | Change | By |
 |---|---|---|---|
 | 2027-01-01 | draft | T2-SEAM: written from the code and the record texts of the t2-seam lane (M6-ORCH-3664) | the agent that joined the 5 AOT lanes (Claude, Opus) |
+| 2027-01-01 | draft | OPT-CALLS: Decisions 1, 5 and 9, the diagram, 1 rule and the second reason to reopen, as built (M6-ORCH-3665) | the agent that joined the 4 lanes (Claude, Opus) |

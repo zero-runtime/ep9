@@ -589,17 +589,17 @@ function 3: 1 parameters, 2 registers
 b0 @0
   v1 = Param(a0) : tagged any unknown
   v3 = FrameWord(Context) : tagged other proven
-  v4 = Step(access) v1 : tagged top unknown ; f0 @5
-  v5 = FrameWord(Context) : tagged other proven
-  v6 = LoadContextSlot(^0, 0) v5 : tagged top runtime ; f1 no slot
-  v7 = LoadContextSlot(^1, 0) v3 : tagged top runtime ; f2 no slot
-  v8 = CheckInt32 v6 : int32 int32 runtime ; f3 slot 0
+  StoreContextSlot(^0, 0, barrier) v3 v1 ; f0 no slot @5
+  v6 = FrameWord(Context) : tagged other proven
+  v7 = LoadContextSlot(^0, 0) v6 : tagged top runtime ; f1 no slot
+  v8 = LoadContextSlot(^1, 0) v3 : tagged top runtime ; f2 no slot
   v9 = CheckInt32 v7 : int32 int32 runtime ; f3 slot 0
-  v10 = Int32Add v8 v9 : int32 int32 runtime ; f3 slot 0
-  v11 = BoxInt32 v10 : tagged int32 runtime
-  Return v11
+  v10 = CheckInt32 v8 : int32 int32 runtime ; f3 slot 0
+  v11 = Int32Add v9 v10 : int32 int32 runtime ; f3 slot 0
+  v12 = BoxInt32 v11 : tagged int32 runtime
+  Return v12
 f0 @5 acc v1, r0 v3
 f1 @7 r0 v3
-f2 @10 r0 v3, r1 v6
-f3 @14 acc v7, r1 v6
+f2 @10 r0 v3, r1 v7
+f3 @14 acc v8, r1 v7
 

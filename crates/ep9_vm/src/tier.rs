@@ -1801,7 +1801,8 @@ pub use end::{CodeUse, ENDED, ENDS_MAX, Round};
 mod opt;
 pub(crate) use opt::exited;
 pub use opt::{
-    CellRoots, LiveAccess, LiveCells, LiveRow, LiveRows, LiveTarget, SlotCode, TargetIs,
+    ARRAY_NEXT, CellRoots, LiveAccess, LiveCells, LiveNew, LiveRow, LiveRows, LiveTarget, SlotCode,
+    TargetIs,
 };
 pub(crate) use opt::{after_text_poll, moved, text_polls};
 

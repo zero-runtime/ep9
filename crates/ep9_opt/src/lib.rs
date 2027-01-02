@@ -60,7 +60,8 @@ pub fn compile(req: &CompileRequest<'_>) -> Result<Product, Refusal> {
     let mut g = build::build(req, &cfg)?;
     let built = nanos(start);
     let start = Instant::now();
-    let passed = pass::run(&mut g, req)?;
+    let passed = pass::run(&mut g, req);
+    let passed = passed?;
     let times = Times {
         build: built,
         pass: nanos(start),

@@ -233,6 +233,11 @@ pub fn movabs(dst: Gp, imm: u64) -> Insn {
     Ok(Code::NONE.put(&op).put(&imm.to_le_bytes()))
 }
 
+/// `bts dst, src`: the bit with the number `src` (its low 6 bits) becomes 1.
+pub fn bts(dst: Gp, src: Gp) -> Insn {
+    reg_form(None, true, &[0x0f, 0xab], src.0, dst.0, false)
+}
+
 /// `and dst32, src32`.
 pub fn and_r32(dst: Gp, src: Gp) -> Insn {
     reg_form(None, false, &[0x21], src.0, dst.0, false)

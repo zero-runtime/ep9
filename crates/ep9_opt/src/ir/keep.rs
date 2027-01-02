@@ -18,6 +18,7 @@
 //! | K3 | A field is one place: in the object, or in the SLOTS cell. No field is at the place of a length, of an element or of a context slot |
 //! | K4 | An object that is a prototype has a shape of its own, and no row adds a field to such a shape. So [`Op::AddField`] leaves the validity cells as they are |
 //! | K5 | `hoist` asks the same question the other way round: may `what` move above `by`? So a load of the place that a store writes is never kept, but for rule K6 |
+//! | K7 | The fields of an iterator ([`Op::CheckIter`]) are no properties: no named access of any object is at the place of one. So a store into an iterator changes only loads from iterators, and a store into a property changes none of those |
 //! | K6 | Two objects that have, at one time, shapes from two sets with nothing in common are two objects. The set of an object is that of the check that it went through ([`Graph::shapes_of`]). Between two steps an object keeps its shape, but for an added field and for an array: the ids of both are in [`Graph::loose`], and a set with one of them says nothing. At a step nothing holds anyway |
 
 use super::analysis::Analysis;
@@ -58,6 +59,13 @@ impl Graph {
                 let from = self.ids_of(from);
                 !self.ids_of(ids).iter().any(|id| from.contains(id))
             }
+            // Rule K7.
+            (Op::StoreField { .. }, Op::LoadField { .. } | Op::LoadSlotsField { .. })
+                if let (Some(a), Some(b)) = (first, object)
+                    && self.is_iter(a) != self.is_iter(b) =>
+            {
+                true
+            }
             (Op::StoreField { at, .. }, _) => {
                 !self.may_load(what, object, at, || first.and_then(|o| self.shapes_of(o)))
             }
@@ -65,6 +73,10 @@ impl Graph {
                 Get::Own(at) => !self.may_load(what, object, at, || self.firm(c.ids)),
                 _ => false,
             }),
+            // Two slots with two numbers are two places, whichever contexts they are of.
+            (Op::StoreContextSlot { index, .. }, Op::LoadContextSlot { index: i, .. }) => {
+                i != index
+            }
             // The object has the shape `from`, and then `to`.
             (
                 Op::AddField { from, to, at, .. },
@@ -74,6 +86,11 @@ impl Graph {
                 .all(|&ids| !self.may_load(what, object, at, || Some(self.ids_of(ids)))),
             _ => false,
         }
+    }
+
+    /// True if `v` is an iterator below its check.
+    fn is_iter(&self, v: NodeId) -> bool {
+        self.node(v).op == Op::CheckIter
     }
 
     /// True if `what` can read the field `at` of an object that has one of `shapes`. The place comes
@@ -111,6 +128,7 @@ impl Graph {
             let n = self.node(v);
             match n.op {
                 Op::CheckShapes(ids) => return Some(ids),
+                Op::NewObject { shape, .. } => return Some(shape),
                 op if op.same_js_value() => v = *n.ins.first()?,
                 _ => return None,
             }

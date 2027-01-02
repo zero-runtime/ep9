@@ -18,6 +18,7 @@ fn variant(entry: u32, lowering: u8) -> Variant {
         fuse_count: 0,
         cpu_required: 0,
         loops: Vec::new(),
+        links: Vec::new(),
     }
 }
 
@@ -86,12 +87,16 @@ fn the_reader_refuses_a_bad_table() {
     assert_eq!(with(16 + 32 + 10, 1), Err(BadTable::Reserved));
     let v0 = 16 + 3 * 32;
     assert_eq!(with(v0, 5), Err(BadTable::Kind));
-    for at in [3, 26, 27, 40, 44, 47] {
+    for at in [3, 26, 27, 40, 43] {
         assert_eq!(
             with(v0 + at, 1),
             Err(BadTable::Reserved),
             "variant byte {at}"
         );
+    }
+    // The offset of the links: a list that is not the next one.
+    for at in [44, 47] {
+        assert_eq!(with(v0 + at, 1), Err(BadTable::Loops), "variant byte {at}");
     }
     // Text out of the section; metadata and fuse lists out of rodata.
     assert_eq!(decode(&good, 47).map(|_| ()), Err(BadTable::Text));

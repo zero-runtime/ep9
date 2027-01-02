@@ -32,6 +32,10 @@ const FIRST: u64 = 0x1010;
 const VALID: usize = 0x1_6000;
 /// The REALM cell.
 const REALM: usize = 0x1_7f00;
+/// The room for the new objects of the code, in a page of its own.
+const ROOM: usize = 0xa_0000;
+/// The bytes of one of them.
+const NEW: usize = 48;
 
 /// The elements or the fields of a cell.
 #[derive(Clone, Copy)]
@@ -50,6 +54,8 @@ pub struct Mirror<'a> {
     by_place: BTreeMap<usize, usize>,
     /// The shapes that are in the arena.
     shapes: usize,
+    /// The end of the last new object of the code that T0 knows.
+    news: usize,
     /// The constants of the function as Values of T0.
     consts: Vec<u64>,
     used: usize,
@@ -77,6 +83,7 @@ impl<'a> Mirror<'a> {
             cells: Vec::new(),
             by_place: BTreeMap::new(),
             shapes: 0,
+            news: ROOM,
             consts,
             used: 0,
         }
@@ -193,12 +200,14 @@ impl<'a> Mirror<'a> {
                 Cell::Object(_) => (o.fields as usize + 8 * usize::from(CAPACITY), 20),
                 Cell::Context { slots, .. } => (c.slots as usize + 8 * slots.len(), c.kind),
                 Cell::Text(_) => (16, 2),
-                Cell::Native(_) | Cell::Function(_) | Cell::Pair(_) => (16, 13),
+                Cell::Function(_) => (o.function_context as usize + 8, 13),
+                Cell::Native(_) | Cell::Pair(_) => (16, 13),
                 Cell::Symbol => (16, 5),
                 Cell::Big(_) => (16, o.bigint),
             };
             let state = match self.t.heap[i] {
                 Cell::Object(_) => state(i / 2),
+                Cell::Context { .. } => state(i),
                 _ => 0,
             };
             let at = self.place(arena, bytes, kind, state);
@@ -286,6 +295,15 @@ impl<'a> Mirror<'a> {
                     let context = self.t.context_of(value).expect("a context");
                     let to = at + o.function_context as usize;
                     arena.set_word(to, self.out(arena, context));
+                    let proto = self.t.prototypes.get(&value).copied();
+                    let slots = proto.map(|p| {
+                        let d = self.data(arena, i, 1, false, 12);
+                        let kind = if self.t.slow.contains(&value) { 11 } else { 12 };
+                        arena.set_byte(d.at + o.kind as usize, kind);
+                        arena.set_word(d.at + o.slots_data as usize, self.out(arena, p));
+                        arena.base() + d.at as u64
+                    });
+                    arena.set_word(at + o.slots as usize, slots.unwrap_or(V.undefined));
                 }
                 Cell::Big(digits) => arena.set_half(at + o.bigint_length as usize, digits),
                 Cell::Native(_) | Cell::Pair(_) | Cell::Symbol => {}
@@ -378,12 +396,96 @@ impl<'a> Mirror<'a> {
         );
     }
 
+    /// Takes the slots that the code stored in the context `i`.
+    fn pull_context(&mut self, arena: &Arena, i: usize) {
+        let at = self.cells[i].0;
+        let low = arena.byte(at + LAYOUT.object.gc_state as usize) <= THRESHOLD;
+        let Cell::Context { slots, .. } = self.t.heap[i].clone() else {
+            unreachable!()
+        };
+        for (k, &old) in slots.iter().enumerate() {
+            let bits = arena.word(at + LAYOUT.context.slots as usize + 8 * k);
+            let v = self.back(arena, bits);
+            if v == old {
+                continue;
+            }
+            assert!(v != POISON, "a bad value in slot {k} of cell {i}");
+            let barrier = V.is_cell(v) && low;
+            assert!(!barrier, "slot {k} of cell {i} is new, with no barrier");
+            let Cell::Context { slots, .. } = &mut self.t.heap[i] else {
+                unreachable!()
+            };
+            slots[k] = v;
+        }
+    }
+
+    /// The room for the new objects: `count` of them.
+    pub fn room(arena: &Arena, heap: usize, count: usize) {
+        let l = &LAYOUT.tlab;
+        for at in (ROOM..ROOM + 16 * NEW).step_by(8) {
+            arena.set_word(at, V.undefined);
+            arena.set_word(Self::bit(at).0, 0);
+        }
+        arena.set_word(heap + l.cursor as usize, arena.base() + ROOM as u64);
+        let end = ROOM + count * NEW + 8;
+        arena.set_word(heap + l.limit as usize, arena.base() + end as u64);
+    }
+
+    /// The word and the bit that say that a cell is at `at`.
+    fn bit(at: usize) -> (usize, usize) {
+        let page = 1 << LAYOUT.tlab.page;
+        let word = at % page / 512;
+        let to = at - at % page + LAYOUT.tlab.bits as usize + 8 * word;
+        (to, at / 8 % 64)
+    }
+
+    /// Takes the new objects of the code.
+    fn pull_new(&mut self, arena: &Arena, heap: usize) {
+        let o = &LAYOUT.object;
+        let cursor = arena.word(heap + LAYOUT.tlab.cursor as usize);
+        let end = arena.offset(cursor);
+        while self.news < end {
+            let at = self.news;
+            self.news += NEW;
+            let (word, bit) = Self::bit(at);
+            assert_eq!(arena.word(word) >> bit & 0x3f, 1, "the bit of the cell");
+            assert_eq!(arena.byte(at + o.kind as usize), 20);
+            assert_eq!(arena.byte(at + 6), CAPACITY as u8);
+            assert!(arena.byte(at + o.gc_state as usize) > THRESHOLD);
+            assert_eq!(arena.word(at + o.slots as usize), V.undefined);
+            let id = arena.half(at + o.shape_id as usize);
+            let v = self.t.new_object(id, CAPACITY).expect("a good shape");
+            let i = self.t.heap.len() - 1;
+            assert_eq!(v, FIRST + 16 * i as u64);
+            self.by_place.insert(at, i);
+            self.cells.push((at, None));
+        }
+        assert_eq!(self.news, end);
+    }
+
+    /// The runtime makes a new object of the shape `id`.
+    pub fn new_object(&mut self, arena: &Arena, id: u32) -> u64 {
+        self.pull(arena);
+        let v = self.t.new_object(id, CAPACITY).expect("a good shape");
+        self.push(arena);
+        let v = self.out(arena, v);
+        // A new cell needs no barrier.
+        let state = arena.offset(v) + LAYOUT.object.gc_state as usize;
+        arena.set_byte(state, THRESHOLD + 1);
+        v
+    }
+
     /// Takes the elements and the fields that the code stored. It writes no other word of a cell.
     pub fn pull(&mut self, arena: &Arena) {
+        self.pull_new(arena, super::HEAP);
         let e = &LAYOUT.array;
         for i in 0..self.cells.len() {
             if let Cell::Object(_) = self.t.heap[i] {
                 self.pull_object(arena, i);
+                continue;
+            }
+            if let Cell::Context { .. } = self.t.heap[i] {
+                self.pull_context(arena, i);
                 continue;
             }
             let (at, data) = self.cells[i];
@@ -468,6 +570,7 @@ pub fn call<'a>(w: &mut World<'a>, code: &Code, t: &mut T0<'a>, args: &[u64]) ->
         locals: vec![V.undefined; m.t.f.register_count as usize],
     };
     w.arena.set_header();
+    Mirror::room(&w.arena, super::HEAP, w.room);
     m.push(&w.arena);
     w.set_slots(&Mirror::slots(&frame, |v| m.out(&w.arena, v)));
     w.mirror = Some(m);

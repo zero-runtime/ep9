@@ -31,6 +31,7 @@
 
 use ep9_masm::Label;
 
+use crate::ir::Inline;
 use crate::mach::{Gp, Mach, MachError, Machine, Place, RESUME, RtArg, Site, Src64, This};
 use crate::product::UnwindRow;
 use crate::request::{CompileRequest, Control, Part, Refusal};
@@ -67,6 +68,8 @@ pub struct Seams<'a> {
     overflow: Option<Label>,
     /// The ways to the callee, of the calls and of the constructs ([`Mach::site_way`]).
     sites: [Option<Label>; 2],
+    /// The shared end of the direct calls ([`Mach::direct_way`]).
+    direct: Option<Label>,
 }
 
 fn at(o: u32) -> Result<i32, Refusal> {
@@ -86,6 +89,7 @@ impl<'a> Seams<'a> {
             leave: None,
             overflow: None,
             sites: [None; 2],
+            direct: None,
         }
     }
 
@@ -112,6 +116,70 @@ impl<'a> Seams<'a> {
     pub fn function_word<M: Mach>(&self, m: &mut M, dst: Gp, offset: u32) -> Result<(), Refusal> {
         self.native_word(m, dst, self.req.layout.frame.function_info)?;
         Ok(m.load64(dst, Place::At(dst, at(offset)?))?)
+    }
+
+    /// `dst` = the word at `offset` of the FunctionInfo of the function `callee`.
+    pub fn word_of<M: Mach>(
+        &self,
+        m: &mut M,
+        dst: Gp,
+        callee: Gp,
+        offset: u32,
+    ) -> Result<(), Refusal> {
+        let native = self.native()?;
+        let info = at(self.req.layout.object.function_info)?;
+        m.load64(dst, Place::At(callee, info))?;
+        m.untag_native(dst, native)?;
+        Ok(m.load64(dst, Place::At(dst, at(offset)?))?)
+    }
+
+    /// The header of the inline frame `f` as a call writes it, but for the function, which is there. `below`:
+    /// the local that `r0` of its caller is. `t` and `u` are free. The bits of a native word are moved to and
+    /// back by the same step.
+    pub fn header<M: Mach>(
+        &self,
+        m: &mut M,
+        f: &Inline,
+        below: u32,
+        [t, u]: [Gp; 2],
+    ) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let native = self.native()?;
+        let place = |base: u32, word: i32| Ok::<_, Refusal>(Place::Frame(at(8 * base)? + word));
+        m.load64(t, place(f.base, l.frame.callee)?)?;
+        m.load64(u, Place::At(t, at(l.object.function_info)?))?;
+        m.store64(u, place(f.base, l.frame.function_info)?)?;
+        m.load64(u, Place::At(t, at(l.object.function_context)?))?;
+        m.store64(u, place(f.base, l.frame.context)?)?;
+        // The caller goes on behind its call.
+        m.load64(t, place(below, l.frame.function_info)?)?;
+        m.untag_native(t, native)?;
+        m.load64(t, Place::At(t, at(l.function.code)?))?;
+        m.add_imm(t, f.next)?;
+        m.untag_native(t, native)?;
+        m.store64(t, place(f.base, l.frame.return_pc)?)?;
+        m.mov(t, self.machine.vm_fp)?;
+        m.add_signed(t, at(8 * below)?)?;
+        m.untag_native(t, native)?;
+        m.store64(t, place(f.base, l.frame.caller_fp)?)?;
+        let int = |v: u32| l.values.int32(v as i32);
+        m.store_imm(int(f.argc), place(f.base, l.frame.argc)?)?;
+        m.store_imm(l.values.undefined, place(f.base, l.frame.new_target)?)?;
+        m.store_imm(int(0), place(f.base, l.frame.bytecode_offset)?)?;
+        Ok(m.store_imm(int(f.call), place(below, l.frame.bytecode_offset)?)?)
+    }
+
+    /// The data register has the feedback of the function of the frame again. `t` is free.
+    pub fn data<M: Mach>(&self, m: &mut M, t: Gp) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        self.native_word(m, t, l.frame.function_info)?;
+        Ok(m.load_data(Place::At(t, at(l.function.vector)?))?)
+    }
+
+    /// `dst` = the address of the FunctionInfo that is `by` bytes from the one of the frame.
+    pub fn other_info<M: Mach>(&self, m: &mut M, dst: Gp, by: i32) -> Result<(), Refusal> {
+        self.native_word(m, dst, self.req.layout.frame.function_info)?;
+        Ok(m.add_signed(dst, by)?)
     }
 
     /// The entry: text offset 0 up to the first block. `data`: the code reads the data register.
@@ -190,10 +258,35 @@ impl<'a> Seams<'a> {
         Ok(())
     }
 
-    /// The ways of [`Seams::site`].
+    /// The end of a direct call, whose frame is in place (rule L11 of `build/call.rs`). The spill area goes for its
+    /// time, as in [`Seams::site`].
+    pub fn direct<M: Mach>(
+        &mut self,
+        m: &mut M,
+        off: u32,
+        vector: Option<u32>,
+    ) -> Result<(), Refusal> {
+        m.spill_free(self.spills)?;
+        let way = *self.direct.get_or_insert_with(|| m.new_label());
+        m.direct_call(off, vector, way)?;
+        m.spill_alloc(self.spills)?;
+        Ok(())
+    }
+
+    /// `r`, the native word of a FunctionInfo, as its address.
+    pub fn address<M: Mach>(&self, m: &mut M, r: Gp) -> Result<(), Refusal> {
+        Ok(m.untag_native(r, self.native()?)?)
+    }
+
+    /// The ways of [`Seams::site`] and of [`Seams::direct`].
     pub fn site_ways<M: Mach>(&mut self, m: &mut M) -> Result<(), Refusal> {
         let l = self.req.layout;
         let [call, new] = std::mem::take(&mut self.sites);
+        if let Some(way) = self.direct.take() {
+            m.bind(way)?;
+            let words = [l.frame.caller_fp, l.frame.return_pc];
+            m.direct_way(self.native()?, words, l.function.direct_entry)?;
+        }
         if let Some(way) = call {
             m.bind(way)?;
             m.site_way(l.rt.call_site)?;

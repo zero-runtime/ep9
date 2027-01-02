@@ -23,7 +23,7 @@ abi: #[repr(transparent)] pub struct Local<'s, T = JsValue> { .. }
 abi: impl Cx<'_> :: pub fn unit_code_counts(&self) -> Vec<(&'static str, u64)>
 abi: impl Cx<'_> :: pub fn unit_function_digests(&VerifiedUnit) -> Vec<[u8; 16]>
 abi: impl Cx<'_> :: pub fn unit_function_flags(&ep9_bytecode::Function) -> u32
-abi: impl Cx<'_> :: pub unsafe fn unit_code(&VerifiedUnit, [u8; 32], &[u8], &[u8], bool, u64, &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>, Vec<u8>)]) -> Option<UnitCode>
+abi: impl Cx<'_> :: pub unsafe fn unit_code(&VerifiedUnit, [u8; 32], &[u8], &[u8], bool, u64, &[(u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>, Vec<u8>, Vec<u32>)]) -> Option<UnitCode>
 abi: impl UnitCode :: pub fn offer(self)
 abi: impl core::fmt::Debug for UnitCode
 abi: impl Downcast for FlatStr
@@ -494,6 +494,7 @@ embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn scopes(&self, usize) -> Vec
 embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn this(&self, usize) -> Local<'s>
 embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn write(&mut self, usize, usize, &str, impl Into<Local<'s>>) -> Result<(), WriteError>
 embed (not core): pub const ARRAY_ELEMENTS: u32
+embed (not core): pub const ARRAY_ITERATOR_NEXT: u16 =
 embed (not core): pub const ARRAY_LENGTH: i32
 embed (not core): pub const ARRAY_LENGTH: u32
 embed (not core): pub const BIGINT_CELL_LENGTH: u32
@@ -542,7 +543,9 @@ embed (not core): pub const FEEDBACK_VALUE: u32
 embed (not core): pub const FI_CODE: usize
 embed (not core): pub const FI_FEEDBACK: usize
 embed (not core): pub const FI_PARAMETER_COUNT: usize
+embed (not core): pub const FI_PUSH_BITS: usize
 embed (not core): pub const FI_REGISTER_COUNT: usize
+embed (not core): pub const FI_SIZE: usize
 embed (not core): pub const FI_SLOT_ENTRY: usize
 embed (not core): pub const FI_SLOT_KIND: usize
 embed (not core): pub const FP_ARGC: isize
@@ -560,6 +563,8 @@ embed (not core): pub const FUNCTION_CONTEXT: usize
 embed (not core): pub const FUNCTION_FIELDS: u32
 embed (not core): pub const FUNCTION_INFO: isize
 embed (not core): pub const FUNCTION_INFO: usize
+embed (not core): pub const FUNCTION_PROTOTYPE: u16
+embed (not core): pub const FUNCTION_PROTOTYPE: u32
 embed (not core): pub const FUSE_ENTRIES: u32
 embed (not core): pub const FUSE_ENTRY_SIZE: u32
 embed (not core): pub const FUSE_INTACT: u32
@@ -570,9 +575,14 @@ embed (not core): pub const HOLE: u32
 embed (not core): pub const HOLE: u64
 embed (not core): pub const IC_LAYOUT_VERSION: u32
 embed (not core): pub const IC_MEGA: u64
+embed (not core): pub const INLINE_ROOM: u32
 embed (not core): pub const INSTANCEOF_CELL: u32
 embed (not core): pub const INSTANCEOF_FIELD: u32
 embed (not core): pub const INSTANCEOF_SHAPE: u32
+embed (not core): pub const ITERATOR_GIVES: usize
+embed (not core): pub const ITERATOR_NEXT: u16
+embed (not core): pub const ITERATOR_NEXT: usize
+embed (not core): pub const ITERATOR_OBJECT: usize
 embed (not core): pub const KEYED_KINDS_SET_SHIFT: u32
 embed (not core): pub const KEYED_KINDS_SHIFT: u32
 embed (not core): pub const KEYED_NAME_BIT: u32
@@ -590,11 +600,14 @@ embed (not core): pub const KIND_OBJECT: u8
 embed (not core): pub const KIND_PROPS_INDEXED: u8
 embed (not core): pub const KIND_PROXY: u8
 embed (not core): pub const KIND_SHAPE: u8
+embed (not core): pub const KIND_SLOTS: u8
 embed (not core): pub const NATIVE_WORD_OFFSET: u64
+embed (not core): pub const NEW_OBJECT_HEADER: u32
 embed (not core): pub const NO_CODE: u8
 embed (not core): pub const OBJECT_FIELDS: u32
 embed (not core): pub const OBJECT_LAYOUT_VERSION: u32
 embed (not core): pub const OBJECT_SLOTS: u32
+embed (not core): pub const OPERATIONS: &[(u16, &str, &str)]
 embed (not core): pub const POLY_CASES: u32
 embed (not core): pub const POLY_CASE_SIZE: u32
 embed (not core): pub const POLY_COUNT: u32
@@ -604,6 +617,7 @@ embed (not core): pub const PROPS_INDEXED_COUNT: u32
 embed (not core): pub const PROPS_INDEXED_ENTRIES: u32
 embed (not core): pub const PROPS_INDEXED_ENTRY_SIZE: u32
 embed (not core): pub const PROPS_INDEXED_INDEX: u32
+embed (not core): pub const PUSH_T0: u8
 embed (not core): pub const RT_ADD: usize
 embed (not core): pub const RT_CALL_ANY: usize
 embed (not core): pub const RT_COMPARE: usize
@@ -611,6 +625,7 @@ embed (not core): pub const RT_DEOPT: usize
 embed (not core): pub const RT_GET_KEYED: usize
 embed (not core): pub const RT_INC: usize
 embed (not core): pub const RT_LOAD_GLOBAL: usize
+embed (not core): pub const RT_NEW_OBJECT: usize
 embed (not core): pub const RT_POLL: usize
 embed (not core): pub const RT_SET_KEYED: usize
 embed (not core): pub const RT_STACK_OVERFLOW: usize
@@ -1049,8 +1064,10 @@ embed (not core): pub const FI_VECTOR: usize
 embed (not core): pub const FLAGS_BYTE: u32
 embed (not core): pub const FLAG_ATOM_BIT: u32
 embed (not core): pub const HEAP_BARRIER_THRESHOLD: usize
+embed (not core): pub const HEAP_PAGE_LOG2: u32
 embed (not core): pub const HEAP_TLAB_CURSOR: usize
 embed (not core): pub const HEAP_TLAB_LIMIT: usize
+embed (not core): pub const HEAP_VO_BITS: usize
 embed (not core): pub const HOTNESS_MAX: u32
 embed (not core): pub const IC_HANDLER_ADD: i32
 embed (not core): pub const RT_INLINE_CAP: usize
@@ -1058,6 +1075,7 @@ embed (not core): pub struct Registered<'r> { .. }
 embed (not core): pub struct Round<'r> { .. }
 embed (not core): pub struct TierCx<'t> { .. }
 path: ep9_vm::tier = #[doc(hidden)] pub mod tier
+path: ep9_vm::tier::ARRAY_NEXT = opt::ARRAY_NEXT
 path: ep9_vm::tier::CodeUse = end::CodeUse
 path: ep9_vm::tier::ENDED = end::ENDED
 path: ep9_vm::tier::ENDS_MAX = end::ENDS_MAX
@@ -1139,6 +1157,7 @@ embed (not core): pub const REPS_NUMBER: u32
 embed (not core): pub const RT_ACCESS_PUSH: usize
 embed (not core): pub const RT_CONSTRUCT_FRAME: usize
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct LazyEvalHooks { one line per pub field }
+embed (not core): #[derive(Clone, Copy, Debug)] pub struct LiveNew<'t> { one line per pub field }
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct EvalNote<'a> { one line per pub field }
 embed (not core): EvalNote field 00: pub script: Option<u32>
 embed (not core): EvalNote field 01: pub context: Option<&'a EvalContext>
@@ -1154,6 +1173,13 @@ embed (not core): LazyEvalHooks field 03: pub release: Option<fn()>
 embed (not core): LazyEvalHooks field 04: pub thread_stack: Option<fn(low: usize)>
 embed (not core): LazyUnit field 00: pub unit: VerifiedUnit
 embed (not core): LazyUnit field 01: pub lazy: bool
+embed (not core): LiveNew field 00: pub slot: u32
+embed (not core): LiveNew field 01: pub callee: u32
+embed (not core): LiveNew field 02: pub body: FunctionRef<'t>
+embed (not core): LiveNew field 03: pub first: u32
+embed (not core): LiveNew field 04: pub capacity: u16
+embed (not core): LiveNew field 05: pub prototype: Option<u32>
+embed (not core): LiveNew field 06: pub initializer: Option<(u32, FunctionRef<'t>)>
 embed (not core): Place field 00: pub script: u32
 embed (not core): Place field 01: pub line: u32
 embed (not core): Place field 02: pub column: u32
@@ -1163,6 +1189,7 @@ path: ep9_vm::LazyCompileResult = compiler::LazyCompileResult
 path: ep9_vm::LazyEvalHooks = compiler::LazyEvalHooks
 path: ep9_vm::LazyUnit = compiler::LazyUnit
 embed (not core): pub fn named_step_counts() -> [[u64; 14]; 3]
+embed (not core): pub fn new_object_size(u16) -> Option<u16>
 embed (not core): pub const GC_STATE_BYTE: u32
 embed (not core): pub const KIND_STRING_LAST: u8
 embed (not core): pub const SMI_FIELD_HEAP_IN_OBJECT: i32
@@ -1229,6 +1256,7 @@ embed (not core): pub const GEN_RESUME_MODE: u32
 embed (not core): pub const GEN_STATE: u32
 embed (not core): pub const GEN_STATE_EXECUTING: i32
 embed (not core): pub const KIND_GENERATOR: u8
+embed (not core): pub const KIND_ITERATOR: u8
 embed (not core): pub const COMPARE_HINT_BOOLEAN: u32
 embed (not core): pub const COMPARE_HINT_OTHER: u32
 embed (not core): pub const COMPARE_HINT_SYMBOL: u32
@@ -1828,11 +1856,14 @@ embed (not core): LiveRow field 03: pub handler: u64
 embed (not core): LiveRow field 04: pub access: LiveAccess<'t>
 embed (not core): LiveRows field 00: pub cases: Vec<LiveRow<'t>>
 embed (not core): LiveRows field 01: pub calls: Vec<LiveTarget<'t>>
-embed (not core): LiveRows field 02: pub methods: Vec<(u64, LiveTarget<'t>)>
+embed (not core): LiveRows field 02: pub news: Vec<LiveNew<'t>>
+embed (not core): LiveRows field 03: pub methods: Vec<(u64, LiveTarget<'t>)>
+embed (not core): LiveRows field 04: pub iter_result: Option<u32>
 embed (not core): LiveTarget field 00: pub slot: u32
 embed (not core): LiveTarget field 01: pub callee: u32
 embed (not core): LiveTarget field 02: pub is: TargetIs<'t>
 embed (not core): RuntimeTableTail field 19: pub deopt_code: RtFn2
+embed (not core): RuntimeTableTail field 20: pub new_object: RtFn1
 embed (not core): impl ExecOptions :: pub const fn sample_code(self) -> ExecOptions
 embed (not core): impl LiveCells :: pub fn cells(&self) -> &[u64]
 embed (not core): impl Registered<'_> :: pub fn keep(mut self) -> CodeEntry
@@ -1864,6 +1895,7 @@ embed (not core): pub const RT_DEOPT_CODE: usize
 path: ep9_vm::tier::CellRoots = opt::CellRoots
 path: ep9_vm::tier::LiveAccess = opt::LiveAccess
 path: ep9_vm::tier::LiveCells = opt::LiveCells
+path: ep9_vm::tier::LiveNew = opt::LiveNew
 path: ep9_vm::tier::LiveRow = opt::LiveRow
 path: ep9_vm::tier::LiveRows = opt::LiveRows
 path: ep9_vm::tier::LiveTarget = opt::LiveTarget

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use common::check::{A, A::*, Right, Trained, trained, trained_live};
 use common::functions::{GOLDEN, KERNELS};
-use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH, METHODS};
+use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH, METHODS, NEWS};
 use common::programs::{
     FUNCTION, MORE, MORE_METHODS, MORE_OBJECTS, TRAIN, leaves, methods, objects, source,
     train_methods, train_objects,
@@ -248,7 +248,7 @@ fn the_property_functions() {
 #[test]
 fn the_functions_with_calls() {
     let mut seen = Seen::default();
-    for rows in [MATH, LEAVES, METHODS, ACCESSORS] {
+    for rows in [MATH, LEAVES, METHODS, ACCESSORS, NEWS] {
         for (src, train, more, _) in rows {
             trained_live(src, 1, train, |t| {
                 every_way(t, train, 1, &mut seen);

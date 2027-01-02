@@ -51,6 +51,8 @@ movsxd rax, ecx
 movsxd r11, r8d
 movabs rax, 0x1122334455667788
 movabs r11, 0xfffe000000000000
+bts rax, rcx
+bts r11, r8
 and eax, ecx
 or r8d, esi
 xor ecx, r9d

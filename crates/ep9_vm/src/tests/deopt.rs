@@ -9,9 +9,9 @@ use ep9_bytecode::Register;
 use ep9_value::Value;
 
 use crate::deopt::{
-    CodeMeta, DUMP_REGS, ExitClass, ExitReason, ExitState, ExitValue, FrameRecord, FrameShape, Loc,
-    Record, RecordTag, Repr, Resume, SideTable, Table, Target, form, rebuild, swap_returns,
-    walk_records,
+    CodeMeta, DUMP_REGS, ExitClass, ExitReason, ExitState, ExitValue, FrameRecord, FrameShape,
+    InlineFrame, Loc, Record, RecordTag, Repr, Resume, SideTable, Table, Target, form, rebuild,
+    swap_returns, walk_records,
 };
 use crate::frame::{HEADER, int32_bits, slot};
 
@@ -28,6 +28,7 @@ fn exit(pc: u32, bytecode: u32, counter: u32, values: Vec<ExitValue>) -> Record 
         counter,
         feedback: None,
         reason: ExitReason::Unknown,
+        inline: Vec::new(),
         values,
     }
 }
@@ -151,6 +152,139 @@ fn acc_value(tag: u8, payload: u8) -> Vec<u8> {
     vec![tag | form::ACC, payload]
 }
 
+/// An exit in the body of a callee in the body of a callee: the slots of both frames, each with its value or with
+/// undefined, and nothing else. A record that is no such exit is refused, and then nothing changes.
+#[test]
+fn an_exit_makes_the_inline_frames() {
+    let (one, two) = (
+        InlineFrame {
+            call: 4,
+            next: 9,
+            argc: 1,
+            params: 2,
+            registers: 3,
+        },
+        InlineFrame {
+            call: 2,
+            next: 5,
+            argc: 0,
+            params: 0,
+            registers: 1,
+        },
+    );
+    // Above 2 registers: 2 arguments, the receiver, the header, 3 registers; the receiver, the header, 1 register.
+    let head = HEADER as isize;
+    let first = 2 + 2 + 1 + head;
+    let second = first + 3 + 1 + head;
+    let at = |i: isize| Target::Reg(Register::local(i as u32));
+    let cell = 0x1000u64;
+    let regs: [u64; 31] = core::array::from_fn(|i| if i == 1 { cell } else { i as u64 });
+    let values = vec![
+        value(at(1), Repr::Int32, Loc::Reg(5)),
+        value(at(first + slot::CALLEE), Repr::Tagged, Loc::Reg(1)),
+        value(at(first + slot::PARAM0), Repr::Int32, Loc::Reg(6)),
+        value(at(first + 2), Repr::Tagged, Loc::Frame(0)),
+        value(at(second + slot::CALLEE), Repr::Tagged, Loc::Reg(1)),
+        value(at(second), Repr::Bool, Loc::Reg(7)),
+        value(Target::Acc, Repr::Int32, Loc::Reg(8)),
+    ];
+    let record = Record {
+        inline: vec![one, two],
+        ..exit(8, 33, 0, values)
+    };
+    let table = |record: Record| Table {
+        consts: vec![],
+        records: vec![record],
+    };
+    let good = table(record.clone());
+    assert_eq!(Table::decode(&good.encode()), Ok(good.clone()));
+    let shape = FrameShape {
+        registers: 2,
+        params: 0,
+    };
+    let state = ExitState {
+        regs: &regs,
+        native_fp: core::ptr::null(),
+    };
+    let fp = 16usize;
+    let old = |i: usize| Value::int32(1000 + i as i32).to_bits();
+    let fresh: Vec<u64> = (0..64).map(old).collect();
+    let run = |t: &Table| {
+        let mut mem = fresh.clone();
+        let fpp = mem.as_mut_ptr().wrapping_add(fp);
+        // SAFETY: `fpp` is the fp of a frame of 2 registers in `mem`, with 46 words above it; no stack value.
+        let r = unsafe { rebuild(t, &t.records[0], &state, fpp, shape) };
+        (r, mem)
+    };
+    let (r, mem) = run(&good);
+    let want = Resume {
+        bytecode: 33,
+        acc: int32_bits(8),
+        frames: vec![(first, one), (second, two)],
+    };
+    assert_eq!(r, Ok(want));
+    for (i, &got) in mem.iter().enumerate() {
+        let s = i as isize - fp as isize;
+        let want = match s {
+            1 => int32_bits(5),
+            s if s == first + slot::CALLEE || s == second + slot::CALLEE => cell,
+            s if s == first + slot::PARAM0 => int32_bits(6),
+            s if s == first + 2 => old(fp),
+            s if s == second => Value::TRUE.to_bits(),
+            s if (2..=second).contains(&s) => Value::UNDEFINED.to_bits(),
+            _ => old(i),
+        };
+        assert_eq!(got, want, "word {s}");
+    }
+    let mut bad = Vec::new();
+    // No function, a function that is no cell, a value for another header word, one past the last frame.
+    bad.push(
+        record
+            .values
+            .iter()
+            .copied()
+            .filter(|v| v.target != at(first + slot::CALLEE))
+            .collect(),
+    );
+    for (from, to) in [
+        (1, value(at(first + slot::CALLEE), Repr::Int32, Loc::Reg(1))),
+        (2, value(at(first + slot::ARGC), Repr::Int32, Loc::Reg(6))),
+        (2, value(at(second + 1), Repr::Int32, Loc::Reg(6))),
+    ] {
+        let mut values: Vec<ExitValue> = record.values.clone();
+        values[from] = to;
+        bad.push(values);
+    }
+    for values in bad {
+        let (r, mem) = run(&table(Record {
+            values,
+            ..record.clone()
+        }));
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(mem, fresh);
+    }
+    for f in [
+        InlineFrame { next: 4, ..one },
+        InlineFrame { argc: 3, ..one },
+        InlineFrame {
+            registers: 250,
+            ..one
+        },
+        InlineFrame {
+            registers: u32::MAX,
+            ..one
+        },
+    ] {
+        let bytes = table(Record {
+            inline: vec![f],
+            ..record.clone()
+        })
+        .encode();
+        let e = Table::decode(&bytes).unwrap_err();
+        assert!(e.contains("inline frame 0"), "{e}");
+    }
+}
+
 /// The H29 lists, filled to their last legal value: each built value decodes to its own name
 /// (a swap or a reuse fails), and the top of each field is refused: record tag 15, exit class
 /// 15, location tag 15, repr 7, reason `u32::MAX` (the reader's width). The next free value
@@ -210,9 +344,9 @@ fn the_lists_refuse_the_top_value_of_each_field() {
     );
     let e = decode(&one_record(0, &uleb(u64::from(u32::MAX) + 1), 0, &[])).unwrap_err();
     assert!(e.contains("too large"), "{e}");
-    // Inline frames: none is built.
-    let e = decode(&one_record(0, &[0], 1, &[])).unwrap_err();
-    assert!(e.contains("1 inline frames"), "{e}");
+    // Inline frames: at most 8.
+    let e = decode(&one_record(0, &[0], 9, &[])).unwrap_err();
+    assert!(e.contains("9 inline frames"), "{e}");
     // Location tags (bits 0-3): 0 reg, 1 stack, 2 const-index, 3 VM frame slot (payload 0 is
     // legal for each but const-index, which needs a const: the table below has none, so it is
     // refused for its index, not its tag).
@@ -381,7 +515,8 @@ fn the_rebuild_writes_the_frame_and_the_accumulator() {
         res,
         Ok(Resume {
             bytecode: 33,
-            acc: Value::TRUE.to_bits()
+            acc: Value::TRUE.to_bits(),
+            frames: Vec::new(),
         })
     );
     let got: Vec<u64> = (0..6).map(|i| word(&mem, fp, i)).collect();
@@ -623,7 +758,8 @@ fn a_call_record_resumes_after_the_call_with_its_result() {
         got,
         Resume {
             bytecode: 27,
-            acc: Value::int32(77).to_bits()
+            acc: Value::int32(77).to_bits(),
+            frames: Vec::new(),
         }
     );
     assert_eq!(word(&mem, fp, 0), int32_bits(5));

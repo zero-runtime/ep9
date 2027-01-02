@@ -42,6 +42,8 @@ fn number(g: &Graph, r: Register) -> usize {
 /// The registers that each safepoint may fill, by node.
 pub fn free_slots(g: &Graph, passed: &Passed, alloc: &Allocation) -> Vec<Vec<Register>> {
     let all = registers(g);
+    // The frames of bodies are above them. Nothing here fills a slot of those.
+    let width = all.len() + g.room as usize;
     let home = |set: &mut BitSet, l: Loc| {
         if let Loc::Home(r) = l {
             set.insert(number(g, r));
@@ -49,14 +51,14 @@ pub fn free_slots(g: &Graph, passed: &Passed, alloc: &Allocation) -> Vec<Vec<Reg
     };
     let moves = |set: &mut BitSet, list: &[Move]| list.iter().for_each(|m| home(set, m.from));
     let mut free = vec![Vec::new(); g.nodes.len()];
-    let mut at_start = vec![BitSet::new(all.len()); g.blocks.len()];
+    let mut at_start = vec![BitSet::new(width); g.blocks.len()];
     // The sets only grow, so this ends. The lists of the last round are the right ones.
     let mut changed = true;
     while changed {
         changed = false;
         for b in g.block_ids().collect::<Vec<BlockId>>().into_iter().rev() {
             let block = g.block(b);
-            let mut set = BitSet::new(all.len());
+            let mut set = BitSet::new(width);
             for s in &block.succs {
                 set.union_with(&at_start[s.index()]);
             }

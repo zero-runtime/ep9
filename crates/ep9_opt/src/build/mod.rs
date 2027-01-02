@@ -50,8 +50,10 @@ pub mod env;
 pub mod field;
 pub mod flow;
 pub mod global;
+pub mod iter;
 pub mod leaf;
 pub mod learn;
+mod make;
 pub mod memo;
 pub mod num;
 pub mod prop;
@@ -107,6 +109,12 @@ pub struct Builder<'a> {
     late: Vec<NodeId>,
     /// The loads of fields that had int32 values only (rule L9 of `prop.rs`), sorted.
     ints: Vec<NodeId>,
+    /// The last step of an iterator whose result object is not made.
+    iter: Option<iter::Iter>,
+    /// The object of the constructor whose body is built (`make.rs`).
+    made: Option<make::Made>,
+    /// Each way through the bodies around this one comes to it.
+    sure: bool,
 }
 
 /// What a family file did with an instruction.
@@ -210,7 +218,8 @@ pub const fn family(op: Opcode) -> Family {
         | O::JumpIfNotUndefined
         | O::JumpIfUndefinedOrNull
         | O::JumpIfToBooleanTrue
-        | O::JumpIfToBooleanFalse => Family::Cmp,
+        | O::JumpIfToBooleanFalse
+        | O::JumpIfJSReceiver => Family::Cmp,
         O::GetKeyedProperty | O::SetKeyedProperty => Family::Elem,
         O::GetNamedProperty
         | O::GetNamedPropertyStar
@@ -223,8 +232,10 @@ pub const fn family(op: Opcode) -> Family {
         | O::LdaImmutableCurrentContextSlot
         | O::LdaCurrentContextSlotStar
         | O::LdaContextSlotStar
+        | O::StaContextSlot
+        | O::StaCurrentContextSlot
         | O::ThrowReferenceErrorIfHole => Family::Ctx,
-        O::Jump | O::JumpLoop | O::Return => Family::Control,
+        O::Jump | O::JumpLoop | O::Return | O::SwitchOnSmi => Family::Control,
         _ => match crate::effects::row(op).fallback {
             crate::effects::Fallback::Call | crate::effects::Fallback::Leave => Family::Call,
             _ => Family::Step,
@@ -252,6 +263,12 @@ impl<'a> Builder<'a> {
     /// `None`: the slot had speculation exits, the snapshot has no record, a record says that the
     /// site exited, or the policy of the source is not to leave.
     pub fn fact(&self, slot: u32) -> Option<(&'a SlotFacts, Guard)> {
+        let guard = self.guard_at(slot)?;
+        Some((self.req.facts.get(self.req.function, slot)?, guard))
+    }
+
+    /// The guard of a check at `slot`, which may have no record; `None` as for [`Builder::fact`].
+    pub fn guard_at(&self, slot: u32) -> Option<Guard> {
         if self.req.exited.binary_search(&slot).is_ok() {
             return None;
         }
@@ -260,14 +277,13 @@ impl<'a> Builder<'a> {
         if self.req.guards.policy(source) != Policy::Deopt {
             return None;
         }
-        let meta = facts.meta(self.req.function, slot)?;
-        if meta.flags.contains(RecordFlags::EXITED) {
+        let meta = facts.meta(self.req.function, slot);
+        if meta.is_some_and(|m| m.flags.contains(RecordFlags::EXITED)) {
             return None;
         }
-        let fact = facts.get(self.req.function, slot)?;
         // Rule T9 of `leaf.rs`.
         let slot = self.body.as_ref().map_or(slot, |b| b.slot);
-        Some((fact, Guard::deopt(source, Some(slot))))
+        Some(Guard::deopt(source, Some(slot)))
     }
 
     /// The guard of a check that no feedback is behind; `None` when the policy is not to leave.
@@ -289,22 +305,35 @@ impl<'a> Builder<'a> {
 
     /// The state before the instruction, with the forms of rule B7.
     fn current_state(&self) -> Result<FrameState, Refusal> {
+        self.around(self.own_state()?)
+    }
+
+    /// The same for the function that the instruction is of, without the frames around a body.
+    fn own_state(&self) -> Result<FrameState, Refusal> {
         let mut state = self.env.state(self.cfg, self.at)?;
         for (_, v) in &mut state.regs {
             *v = self.state_form(*v);
         }
         state.acc = state.acc.map(|v| self.state_form(v));
+        // Rule I1 of `iter.rs`: nothing can have the object that is not made.
+        let not_made = |v: NodeId| self.g.node(v).op == Op::IterResult;
+        if state.acc.is_some_and(not_made) || state.regs.iter().any(|r| not_made(r.1)) {
+            return Err(Refusal::Bytecode(self.bc()));
+        }
         Ok(state)
     }
 
     /// The current context. That of a body is the one of its function (rule T4 of `leaf.rs`); `None` if no
     /// row names the function.
     pub fn context(&mut self) -> Option<NodeId> {
-        let op = match &self.body {
-            Some(body) => Op::ContextOf(body.callee?),
-            None => Op::FrameWord(FrameWord::Context),
-        };
-        Some(self.op(op, &[]))
+        Some(match self.body.as_ref().map(|b| b.callee) {
+            Some(callee) => match callee? {
+                leaf::Named::Cell(cell) => self.op(Op::ContextOf(cell), &[]),
+                leaf::Named::Value(v) => self.op(Op::FunctionContext, &[v]),
+                leaf::Named::New(cell, _) => self.op(Op::ContextOf(cell), &[]),
+            },
+            None => self.op(Op::FrameWord(FrameWord::Context), &[]),
+        })
     }
 
     // ---- registers ----
@@ -539,7 +568,8 @@ impl Builder<'_> {
                 Family::Global => global::build(self)?,
                 Family::Ctx => ctx::build(self)?,
                 Family::Control => self.control()?,
-                Family::Call | Family::Step => Done::Generic,
+                Family::Step => make::initializer(self)?,
+                Family::Call => Done::Generic,
             }
         };
         if done == Done::Typed {
@@ -547,8 +577,10 @@ impl Builder<'_> {
         }
         match x.fallback {
             Fallback::Call => call::build(self),
-            _ if self.body.is_some() => return self.end_of_path(),
-            Fallback::Leave => call::build(self),
+            _ if self.in_leaf() || self.in_body() && x.opcode == Opcode::Throw => {
+                return self.end_of_path();
+            }
+            Fallback::Leave | Fallback::Switch => call::build(self),
             _ => step::build(self),
         }
         .map(|_| ())
@@ -593,13 +625,25 @@ impl Builder<'_> {
                         }
                     }
                     Some(Constant::String(_) | Constant::BigInt(_)) => {
-                        self.op(Op::UnitConst(k), &[])
+                        match self.body.as_ref().map(|b| b.function) {
+                            None => self.op(Op::UnitConst(k), &[]),
+                            Some(Some(f)) if !self.in_leaf() => self.op(Op::ConstOf(k), &[f]),
+                            _ => return Ok(Done::Generic),
+                        }
                     }
                     _ => return Ok(Done::Generic),
                 }
             }
-            O::LdaCurrentFunction => self.op(Op::FrameWord(FrameWord::Callee), &[]),
-            O::LdaNewTarget => self.op(Op::FrameWord(FrameWord::NewTarget), &[]),
+            O::LdaCurrentFunction => match self.body.as_ref().and_then(|b| b.function) {
+                Some(v) => v,
+                _ => self.op(Op::FrameWord(FrameWord::Callee), &[]),
+            },
+            O::LdaNewTarget => match self.body.as_ref().and_then(|b| b.callee) {
+                Some(leaf::Named::New(_, v)) => v,
+                // A body with a frame is one of a call.
+                _ if self.in_body() && !self.in_leaf() => self.constant(values.undefined),
+                _ => self.op(Op::FrameWord(FrameWord::NewTarget), &[]),
+            },
             O::LdaCurrentContext => match self.context() {
                 Some(v) => v,
                 None => return Ok(Done::Generic),
@@ -626,6 +670,7 @@ impl Builder<'_> {
         let insn = self.insn()?;
         match insn.opcode {
             Opcode::Jump => self.jump(0)?,
+            Opcode::SwitchOnSmi => return self.switch(),
             Opcode::JumpLoop => {
                 let state = self.state()?;
                 let op = Op::Poll {

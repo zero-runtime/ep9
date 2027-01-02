@@ -226,6 +226,22 @@ pub(crate) const OPT_FIELD: &[(&str, &str)] = &[
     ("crates/ep9_opt/src/lower/seams.rs", "native"),
 ];
 
+/// The one place outside `layout.rs` that names the offset of a native word of a heap cell (H25, the cell offset of
+/// the optimizer): a check of a callee compares the FunctionInfo word of its cell, and a direct call copies the word
+/// into the frame of the callee and decodes it, to read the flags and the code entry of the function (`Seams::address`
+/// and `Seams::word_of` of `lower/seams.rs`). The text of the code does it; no Rust code reads a word with this
+/// offset. Another entry is an H25 change first (`tests::the_cell_offset_list_is_the_one_h25_site`).
+pub(crate) const CELL_OFFSET: &[(&str, &str)] = &[("crates/ep9_tier/src/t2_facts.rs", "layout")];
+
+/// The one form that passes there: the struct of the literal, its field, the path, and the type of the cast. So
+/// `function_info: layout::FUNCTION_INFO as u32` and nothing else.
+const CELL_OFFSET_INIT: (&str, &str, [&str; 2], &str) = (
+    "ObjectFacts",
+    "function_info",
+    ["layout", "FUNCTION_INFO"],
+    "u32",
+);
+
 /// The struct of the second feed.
 const OPT_FEED_STRUCT: &str = "FrameFacts";
 
@@ -371,6 +387,7 @@ const WHY_FEED: &str = "native-code feed";
 const WHY_FIELD_DEF: &str = "feed field definition";
 const WHY_READ: &str = "untag_native argument";
 const WHY_OPT: &str = "feed field of the optimizer";
+const WHY_CELL: &str = "cell offset for optimized code";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Finding {
@@ -483,6 +500,7 @@ fn unused_allows(scanned: &[String], report: &mut Report) {
         (DOUBLE_VALUE, WHY_DOUBLE, "DOUBLE_VALUE", "offset"),
         (NATIVE_FEED, WHY_FEED, "NATIVE_FEED", "offset feed"),
         (OPT_FIELD, WHY_OPT, "OPT_FIELD", "field"),
+        (CELL_OFFSET, WHY_CELL, "CELL_OFFSET", "cell offset"),
     ];
     for (list, why, name, what) in lists {
         for (file, item) in list {
@@ -600,6 +618,9 @@ struct Regions {
     /// anywhere in the file: by a `use`, `mod`, `extern crate`, struct, enum, union, trait or
     /// type alias, or as a generic type parameter ([`is_feed_binder`]).
     feed_binders: usize,
+    /// The values of the field inits that have the [`CELL_OFFSET_INIT`] form, in any function: the field rule
+    /// accepts them only in a [`CELL_OFFSET`] function.
+    cell_offsets: Vec<(Range, ())>,
     /// Macro calls outside test code: one in the feed function may expand to a `use` or a
     /// `mod` that takes the path.
     macros: Vec<(Range, ())>,
@@ -802,6 +823,15 @@ impl<'ast> Visit<'ast> for Regions {
                     self.feed_inits.push((value, field, path));
                 }
             }
+        }
+        if s.path
+            .segments
+            .last()
+            .is_some_and(|g| name_of(&g.ident) == CELL_OFFSET_INIT.0)
+        {
+            let inits = s.fields.iter().filter(|f| is_cell_offset(f));
+            self.cell_offsets
+                .extend(inits.map(|f| (range_of(f.expr.span()), ())));
         }
         visit::visit_expr_struct(self, s);
     }
@@ -1013,6 +1043,25 @@ fn feed_path(f: &syn::FieldValue) -> Option<FeedPath> {
         [c, rest @ ..] if plain && root && c == FEED_CRATE && *rest == tail => Some(FeedPath::Full),
         rest if plain && !root && *rest == tail => Some(FeedPath::Short),
         _ => None,
+    }
+}
+
+/// True for the field init of [`CELL_OFFSET_INIT`]: its whole value is the path of 2 segments and the cast.
+fn is_cell_offset(f: &syn::FieldValue) -> bool {
+    let (_, field, path, ty) = CELL_OFFSET_INIT;
+    if let syn::Member::Named(member) = &f.member
+        && let syn::Expr::Cast(c) = &f.expr
+        && let (syn::Expr::Path(p), syn::Type::Path(t)) = (&*c.expr, &*c.ty)
+    {
+        let names: Vec<String> = p.path.segments.iter().map(|s| name_of(&s.ident)).collect();
+        name_of(member) == field
+            && p.attrs.is_empty()
+            && p.qself.is_none()
+            && p.path.leading_colon.is_none()
+            && names == path
+            && t.path.is_ident(ty)
+    } else {
+        false
     }
 }
 
@@ -1396,6 +1445,13 @@ pub(crate) fn lint_source(rel: &str, src: &str, report: &mut Report) -> Result<(
                 // Codex R3 finding 3).
                 if layout && item.is_none() {
                     allowed("the layout export", item, report);
+                    continue;
+                }
+                if let Some(it) = &item
+                    && CELL_OFFSET.contains(&(rel, it.as_str()))
+                    && innermost(&rg.cell_offsets, at).is_some()
+                {
+                    allowed(WHY_CELL, item, report);
                     continue;
                 }
                 let ok = innermost(&rg.stmts, at)
@@ -2092,6 +2148,59 @@ mod other {
             ]
         );
         assert_eq!(super::OPT_FIELD.len(), 2);
+    }
+
+    /// The offset of a native word of a cell passes at one place in one form (H25, the cell offset of the
+    /// optimizer): another file, function, struct or field, another word, and each other use fail.
+    #[test]
+    fn the_cell_offset_passes_and_its_neighbours_fail() {
+        const T2: &str = "crates/ep9_tier/src/t2_facts.rs";
+        const INIT: &str = "function_info: layout::FUNCTION_INFO as u32,";
+        let good = "\
+use ep9_vm::layout;
+pub(crate) fn layout() -> ObjectFacts {
+    ObjectFacts {
+        function_context: layout::FUNCTION_CONTEXT as u32,
+        function_info: layout::FUNCTION_INFO as u32,
+    }
+}
+";
+        assert_eq!(lint(T2, good).0, []);
+        assert_eq!(
+            uses(T2, good),
+            ["5: `layout::FUNCTION_INFO` in layout (cell offset for optimized code)"]
+        );
+        let one = [(5, "field")];
+        assert_eq!(lint("crates/ep9_tier/src/facts.rs", good).0, one);
+        assert_eq!(lint("crates/ep9_opt/src/request.rs", good).0, one);
+        for (a, b) in [
+            ("fn layout()", "fn other()"),
+            ("    ObjectFacts {", "    FrameFacts {"),
+            (INIT, "function_context: layout::FUNCTION_INFO as u32,"),
+            (INIT, "function_info: layout::FEEDBACK_INFO as u32,"),
+            (INIT, "function_info: layout::FUNCTION_INFO as u64,"),
+            (INIT, "function_info: (layout::FUNCTION_INFO + 8) as u32,"),
+            (INIT, "function_info: rd(c, layout::FUNCTION_INFO) as u32,"),
+            (INIT, "function_info: { rd(c, layout::FUNCTION_INFO) },"),
+        ] {
+            let src = good.replacen(a, b, 1);
+            assert_ne!(src, good, "{a}");
+            assert_eq!(lint(T2, &src).0, one, "{b}");
+        }
+        let read = good.replace(
+            "    ObjectFacts {",
+            "    let w = rd(c, layout::FUNCTION_INFO);\n    ObjectFacts {",
+        );
+        assert_eq!(lint(T2, &read).0, [(3, "field")]);
+    }
+
+    /// Another entry is an H25 change first, then this test.
+    #[test]
+    fn the_cell_offset_list_is_the_one_h25_site() {
+        assert_eq!(
+            super::CELL_OFFSET,
+            [("crates/ep9_tier/src/t2_facts.rs", "layout")]
+        );
     }
 
     /// A feed entry of a scanned file that no field init uses is a finding (`allow`).

@@ -418,8 +418,21 @@ fn continues(rest: &str) -> bool {
 // ---- the native part (A3) ------------------------------------------------------------------------
 
 /// One row of [`NativePart`], as `ep9_vm::Cx::unit_code` takes it: function, digest, kind,
-/// lowering, tag, entry, length, CPU bits, the words of its loops ([`functions::loop_words`]), its deopt table.
-type Row = (u32, [u8; 16], u8, u8, u8, u32, u32, u64, Vec<u32>, Vec<u8>);
+/// lowering, tag, entry, length, CPU bits, the words of its loops ([`functions::loop_words`]), its deopt table,
+/// the words of its links.
+type Row = (
+    u32,
+    [u8; 16],
+    u8,
+    u8,
+    u8,
+    u32,
+    u32,
+    u64,
+    Vec<u32>,
+    Vec<u8>,
+    Vec<u32>,
+);
 
 /// The native part of a unit whose checks all passed ([`Opened::Native`]): its text, its unwind
 /// section and its function table. It borrows the bytes that were checked, so they cannot change
@@ -508,6 +521,7 @@ fn native_part<'a>(
                 v.cpu_required,
                 functions::loop_words(&v.loops),
                 deopt,
+                v.links.clone(),
             ));
         }
     }

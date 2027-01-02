@@ -3201,6 +3201,14 @@ pub(crate) fn used_info(rt: &Runtime) -> Option<String> {
     Some(used.name.to_string())
 }
 
+/// The builtin with the encoding `bits` ([`BuiltinId::bits`]), if this isolate has it.
+pub(crate) fn id_of(rt: &Runtime, bits: u16) -> Option<BuiltinId> {
+    let tables = core::iter::once(&crate::natives::VM_TABLE).chain(rt.builtins.table());
+    let all = tables.flat_map(|t| t.modules.iter());
+    all.flat_map(|m| (0..m.defs.len()).map(|d| m.id(d as u16)))
+        .find(|id| id.bits() == bits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

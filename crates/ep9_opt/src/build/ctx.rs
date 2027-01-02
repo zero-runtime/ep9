@@ -48,6 +48,13 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         O::LdaCurrentContextSlot | O::LdaImmutableCurrentContextSlot => {
             (None, insn.unsigned(0), 0, None)
         }
+        O::StaCurrentContextSlot => (None, insn.unsigned(0), 0, None),
+        O::StaContextSlot => (
+            Some(insn.register(0)),
+            insn.unsigned(1),
+            insn.unsigned(2),
+            None,
+        ),
         O::LdaCurrentContextSlotStar => (None, insn.unsigned(0), 0, Some(insn.register(1))),
         O::LdaContextSlot | O::LdaImmutableContextSlot => (
             Some(insn.register(0)),
@@ -78,6 +85,23 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
             None => return Ok(Done::Generic),
         },
     };
+    if matches!(insn.opcode, O::StaContextSlot | O::StaCurrentContextSlot) {
+        // A store of a leaf waits for the end of the body (rule T2 of `leaf.rs`), and this one has a check.
+        if b.in_leaf() {
+            return Ok(Done::Generic);
+        }
+        let v = b.acc()?;
+        let v = b.form(v);
+        let op = Op::StoreContextSlot {
+            depth,
+            index,
+            barrier: b.may_be_cell(v),
+        };
+        let (block, bc, state) = (b.block, b.bc(), b.state()?);
+        let n = b.g.push_guard(block, bc, op, &[context, v], state, guard);
+        b.memo.store(&b.g, n);
+        return Ok(Done::Typed);
+    }
     let v = b.check(Op::LoadContextSlot { depth, index }, &[context], guard)?;
     if let Some(r) = star {
         b.set(r, v)?;

@@ -23,10 +23,11 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
     let x = b.cfg.insns[b.at];
     let bad = Refusal::Bytecode(x.offset);
     let insn = b.insn()?;
-    let writes = effects::writes(&insn);
+    let writes = b.named_run(effects::writes(&insn)).ok_or(bad)?;
     let op = match x.fallback {
         Fallback::Step(entry) => Op::Step { entry, writes },
-        Fallback::Branch(entry) => Op::StepBranch { entry },
+        // The two ends of it are offsets of the function of the frame.
+        Fallback::Branch(entry) if !b.in_body() => Op::StepBranch { entry },
         _ => return Err(bad),
     };
     let n = b.safepoint(op)?;
@@ -37,10 +38,11 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
         b.link(1)?;
         return Ok(Done::Typed);
     }
-    for r in writes.iter() {
+    for r in effects::writes(&insn).iter() {
         // A step never ends the function, so there is a next instruction.
         if b.cfg.insns.len() > b.at + 1 && b.cfg.is_live(b.at + 1, r) {
-            let v = b.g.push(b.block, x.offset, Op::SlotLoad(r), &[]);
+            let (bc, slot) = (b.bc(), b.named(r).ok_or(bad)?);
+            let v = b.g.push(b.block, bc, Op::SlotLoad(slot), &[]);
             b.set(r, v)?;
         } else {
             b.env.clear(b.cfg, r);

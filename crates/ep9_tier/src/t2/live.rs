@@ -10,9 +10,10 @@
 use std::collections::VecDeque;
 
 use ep9_facts::FactSnapshot;
-use ep9_opt::build::leaf::{DEEP, MOST as LENGTH};
+use ep9_opt::build::leaf::{DEEP, MOST_FRAMED as LENGTH};
 use ep9_opt::request::{
-    Callee, Inlinee, LiveAccess, LiveCall, LiveCase, LiveHolder, LiveIds, LiveMethod, MathFn,
+    Callee, Inlinee, LiveAccess, LiveCall, LiveCase, LiveDirect, LiveHolder, LiveIds, LiveMethod,
+    LiveNew, LivePrototype, MathFn, Signature,
 };
 use ep9_vm::layout;
 use ep9_vm::tier::{self, FunctionRef, LiveCells, LiveRows, TargetIs, TierCx};
@@ -22,7 +23,7 @@ const MOST: usize = 32;
 
 /// One function of a compile: the first is its own, the others are the inlinees.
 pub(super) struct Part<'t> {
-    f: FunctionRef<'t>,
+    pub(super) f: FunctionRef<'t>,
     pub(super) facts: FactSnapshot,
     pub(super) exited: Vec<u32>,
     pub(super) live: LiveIds,
@@ -41,18 +42,28 @@ impl Part<'_> {
             flags: self.f.flags(),
             facts: &self.facts,
             exited: &self.exited,
-            live: &self.live,
+            live: Some(&self.live),
+            has_vector: self.f.has_vector(),
         }
     }
 }
 
 /// True if the body of `f` can be a leaf: `ep9_opt` looks closer.
 fn small(f: FunctionRef<'_>) -> bool {
-    let never = layout::FI_FLAG_GENERATOR
-        | layout::FI_FLAG_ASYNC
-        | layout::FI_FLAG_ASYNC_GENERATOR
-        | layout::FI_FLAG_CLASS_CONSTRUCTOR;
+    let never = layout::FI_FLAG_GENERATOR | layout::FI_FLAG_ASYNC | layout::FI_FLAG_ASYNC_GENERATOR;
     f.flags() & never == 0 && f.handlers().is_empty() && f.instructions().nth(LENGTH).is_none()
+}
+
+/// What a frame of `f` needs, if it is a function of bytecode.
+fn signature(f: &TargetIs<'_>) -> Option<Signature> {
+    let TargetIs::Function(f) = f else {
+        return None;
+    };
+    Some(Signature {
+        parameter_count: f.parameter_count(),
+        register_count: f.register_count(),
+        flags: f.flags(),
+    })
 }
 
 /// The functions that wait for their rows: each with a cell that is a closure of it, and how deep it is.
@@ -82,6 +93,7 @@ impl<'t> Bodies<'t> {
                 Some(Callee::Math(f.1))
             }
             TargetIs::Builtin("number", "parseInt") => Some(Callee::ParseInt),
+            TargetIs::Builtin(_, "%ArrayIteratorPrototype%.next") => Some(Callee::ArrayNext),
             TargetIs::Builtin(..) => None,
             TargetIs::Function(f) => self.index(f, closure, deep).map(Callee::Body),
         }
@@ -112,7 +124,10 @@ impl<'t> Bodies<'t> {
                 A::Global { lexical } => LiveAccess::Global { lexical },
             })
         };
-        let mut ids = LiveIds::default();
+        let mut ids = LiveIds {
+            iter_result: rows.iter_result,
+            ..LiveIds::default()
+        };
         for r in rows.cases {
             // A row that is not there makes its site generic.
             let Some(access) = access(self, r.access) else {
@@ -126,14 +141,50 @@ impl<'t> Bodies<'t> {
                 access,
             });
         }
+        for c in &rows.calls {
+            if let Some(is) = signature(&c.is) {
+                let (slot, callee) = (c.slot, c.callee);
+                ids.direct.push(LiveDirect { slot, callee, is });
+            }
+        }
         for c in rows.calls {
             if let Some(is) = self.callee(c.is, c.callee, deep) {
                 let (slot, callee) = (c.slot, c.callee);
                 ids.calls.push(LiveCall { slot, callee, is });
             }
         }
+        for n in rows.news {
+            let Some(body) = self.index(n.body, n.callee, deep) else {
+                continue;
+            };
+            let initializer = match n.initializer {
+                None => None,
+                // The body of the constructor is no leaf then.
+                Some((cell, f)) => match self.index(f, cell, deep + 1) {
+                    Some(i) => Some((Some(cell), i)),
+                    None => continue,
+                },
+            };
+            let Some(size) = layout::new_object_size(n.capacity) else {
+                continue;
+            };
+            ids.news.push(LiveNew {
+                slot: n.slot,
+                callee: n.callee,
+                body,
+                first: n.first,
+                capacity: n.capacity,
+                size,
+                prototype: n.prototype.map(|value| LivePrototype {
+                    offset: layout::FUNCTION_PROTOTYPE,
+                    value,
+                }),
+                initializer,
+            });
+        }
         for (handler, m) in rows.methods {
-            if let Some(is) = self.callee(m.is, m.callee, deep) {
+            let is = self.callee(m.is, m.callee, deep);
+            if let Some(is) = is.or_else(|| signature(&m.is).map(Callee::Large)) {
                 ids.methods.push(LiveMethod {
                     holder: m.slot,
                     handler,

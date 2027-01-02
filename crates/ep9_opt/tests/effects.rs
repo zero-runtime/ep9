@@ -16,6 +16,7 @@ fn fallback(op: Opcode) -> String {
         Fallback::Branch(e) => format!("branch {}", e.name()),
         Fallback::Call => "call".into(),
         Fallback::Leave => "leave".into(),
+        Fallback::Switch => "switch".into(),
         Fallback::Refuse => "refuse".into(),
         Fallback::Prefix => "prefix".into(),
     }
@@ -121,6 +122,7 @@ fn the_generic_form_fits_the_flow() {
                 assert!(simple, "{}", info.name);
             }
             Fallback::Prefix => assert!(has(OpcodeFlags::PREFIX)),
+            Fallback::Switch => assert!(has(OpcodeFlags::SWITCH)),
             Fallback::Leave | Fallback::Refuse => {}
         }
         if has(OpcodeFlags::GENERATOR) {
@@ -135,6 +137,7 @@ fn the_generic_form_fits_the_flow() {
             ),
             Fallback::Call => assert_eq!(family(op), Family::Call),
             Fallback::Leave => assert_eq!(family(op), Family::Call, "{}", info.name),
+            Fallback::Switch => assert_eq!(family(op), Family::Control),
             _ => {}
         }
     }

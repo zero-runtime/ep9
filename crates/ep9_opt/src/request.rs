@@ -158,8 +158,8 @@ impl TestControls {
     };
 }
 
-/// The run-local side of the facts, as plain numbers: ids that are valid in one isolate only. The code
-/// has them in it, so they are for [`Target::Jit`] only.
+/// The run-local side of the facts, as plain numbers: ids that are valid in one isolate only. The code of
+/// [`Target::Jit`] has them in it. For a unit they are links (rule I9).
 ///
 /// ```text
 ///  the IC entry of a slot                    rows of `cases`                          `holders`
@@ -178,6 +178,7 @@ impl TestControls {
 /// | I6 | A row that does not agree with the case of the fact makes its site generic |
 /// | I7 | The code knows a callee, and the pair of an accessor, by the address of its cell. So the cell is one of `holders`, and rule I2 keeps it alive: no other function can get its address |
 /// | I8 | A row of `methods` says what the field had when the caller read it. JS can store another function there, and no rule of the code counts on the row: it compares the callee of the call with the cell |
+/// | I9 | **A unit has names in place of ids.** For [`Target::Unit`] each ShapeId and each cell index is the number of a link: a value word behind the slots of the FEEDBACK cell of the function ([`FeedbackFacts`]). The code reads the link where the code of the JIT has the number. Who loads the unit puts a shape or a cell there only when each row that names the link is true for it, and one shape is in one link only (rule K6 of `ir/keep.rs`). A link with nothing in it has a word that equals no ShapeId and no Value; in the link of a cell it is the address of a cell whose word at `validity_state` does not say valid |
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveIds {
     /// One row for each live shape of an IC entry, sorted by slot. Two rows can name one case of the
@@ -191,6 +192,36 @@ pub struct LiveIds {
     /// The functions that the fields of the prototype holders have, sorted by holder: for a site that calls
     /// a method of objects with more than one prototype (rule I8).
     pub methods: Vec<LiveMethod>,
+    /// One row for each call site that always calls one function of bytecode, sorted by slot: also one that is too
+    /// large for the graph.
+    pub direct: Vec<LiveDirect>,
+    /// The ShapeId of the result objects of the builtin iterators, if one of the calls is
+    /// [`Callee::ArrayNext`]: `value` is their first field and `done` the second one.
+    pub iter_result: Option<u32>,
+    /// One row for each `Construct` site with one constructor whose objects the graph can make, sorted by slot.
+    pub news: Vec<LiveNew>,
+}
+
+/// What the frame of a call needs of the function (rule L11 of `build/call.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Signature {
+    /// Its parameters.
+    pub parameter_count: u32,
+    /// Its registers.
+    pub register_count: u32,
+    /// The flag bits of its FunctionInfo.
+    pub flags: u32,
+}
+
+/// The one function of bytecode that a call site calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LiveDirect {
+    /// The feedback slot.
+    pub slot: u32,
+    /// The function: an index of [`LiveIds::holders`].
+    pub callee: u32,
+    /// What its frame needs.
+    pub is: Signature,
 }
 
 /// The function that a field of a prototype holder has.
@@ -200,7 +231,7 @@ pub struct LiveMethod {
     pub holder: u32,
     /// The field: the handler of the load, as in [`LiveCase::handler`].
     pub handler: u64,
-    /// The function: an index of [`LiveIds::holders`].
+    /// The function: an index of [`LiveIds::holders`]; for a unit its number in the unit.
     pub callee: u32,
     /// What it is.
     pub is: Callee,
@@ -224,8 +255,12 @@ pub enum Callee {
     Math(MathFn),
     /// The function `parseInt`, by its `BuiltinId` too.
     ParseInt,
+    /// The function `next` of the iterators of an Array, by its `BuiltinId`.
+    ArrayNext,
     /// A JS function: an index of [`CompileRequest::inlinees`].
     Body(u32),
+    /// One that is in no body, because it is too large: only a row of [`LiveIds::methods`] has this.
+    Large(Signature),
 }
 
 /// The functions of `Math` that the graph has nodes for: the closed list of H36.
@@ -306,7 +341,9 @@ pub struct Inlinee<'a> {
     /// Its feedback slots with a speculation exit, sorted.
     pub exited: &'a [u32],
     /// Its rows (rule L2).
-    pub live: &'a LiveIds,
+    pub live: Option<&'a LiveIds>,
+    /// True if it has its feedback vector: it ran often enough. One that has it keeps it.
+    pub has_vector: bool,
 }
 
 /// One live shape of an IC entry.
@@ -376,6 +413,36 @@ pub enum LiveAccess {
     },
 }
 
+/// The one constructor of a `Construct` site, and what its objects are at the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveNew {
+    /// The feedback slot.
+    pub slot: u32,
+    /// The function: an index of [`LiveIds::holders`]. It is a base constructor with bytecode.
+    pub callee: u32,
+    /// Its body: an index of [`CompileRequest::inlinees`].
+    pub body: u32,
+    /// The ShapeId of a new object of it: an ordinary object with no property.
+    pub first: u32,
+    /// The fields inside such an object.
+    pub capacity: u16,
+    /// The bytes of its cell.
+    pub size: u16,
+    /// Where the value of its `prototype` is; `None` if that never changes.
+    pub prototype: Option<LivePrototype>,
+    /// The field initializer of a class: its cell, if it is known, and its body as `body`. `None`: it has none.
+    pub initializer: Option<(Option<u32>, u32)>,
+}
+
+/// The `prototype` of a constructor that can get another one ([`Op::CheckPrototype`](crate::ir::Op)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LivePrototype {
+    /// The offset of the field in the SLOTS cell of the constructor.
+    pub offset: u32,
+    /// The object that the field must have: an index of [`LiveIds::holders`].
+    pub value: u32,
+}
+
 /// One cell of [`LiveIds`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LiveHolder {
@@ -400,6 +467,18 @@ impl LiveIds {
         let from = self.methods.partition_point(|m| m.holder < holder);
         let to = self.methods.partition_point(|m| m.holder <= holder);
         self.methods.get(from..to).unwrap_or(&[])
+    }
+
+    /// The one function of bytecode that the call site at `slot` calls.
+    pub fn direct(&self, slot: u32) -> Option<&LiveDirect> {
+        let i = self.direct.binary_search_by_key(&slot, |c| c.slot).ok()?;
+        self.direct.get(i)
+    }
+
+    /// The constructor of the site at `slot`.
+    pub fn constructor(&self, slot: u32) -> Option<&LiveNew> {
+        let i = self.news.binary_search_by_key(&slot, |c| c.slot).ok()?;
+        self.news.get(i)
     }
 
     /// The one callee of the call site at `slot`.
@@ -441,11 +520,13 @@ pub struct CompileRequest<'a> {
     pub facts: &'a FactSnapshot,
     /// The feedback slots with a speculation exit, sorted: no guard there.
     pub exited: &'a [u32],
-    /// The run-local ids; none for unit text. Without them a named load is typed by its IC cell, and
-    /// a named store and a global are generic.
+    /// The run-local ids; for a unit the numbers of links. Without them a named load is typed by its IC cell,
+    /// and a named store and a global are generic.
     pub live: Option<&'a LiveIds>,
     /// The functions that the rows of `live` name as callees, getters and setters.
     pub inlinees: &'a [Inlinee<'a>],
+    /// The functions of the unit, by id, for text that has no live ids; empty: none is known.
+    pub signatures: &'a [Signature],
     /// The CPU.
     pub arch: Arch,
     /// The control form.
@@ -555,12 +636,10 @@ pub fn check(req: &CompileRequest<'_>) -> Result<(), Refusal> {
     }
     let deopt = |p: Policy| p != Policy::SlowPath;
     let g = &req.guards;
-    // Unit text names nothing of one run: no shape id, no cell, no body that such an id chose.
+    // Unit text names nothing of one run: its live ids are links (rule I9 of `LiveIds`).
     let mode = match req.target {
         Target::Jit => req.lowering == Lowering::Jit,
-        Target::Unit { .. } => {
-            req.lowering != Lowering::Jit && req.live.is_none() && req.inlinees.is_empty()
-        }
+        Target::Unit { .. } => req.lowering != Lowering::Jit,
     };
     if !mode || !(deopt(g.runtime) && deopt(g.profiled) && deopt(g.hinted)) {
         return Err(Refusal::Mode);
@@ -599,6 +678,8 @@ facts! {
         budget: u32 = "layout::CX_BUDGET",
         /// The lowest native stack pointer.
         native_limit: u32 = "layout::CX_NATIVE_LIMIT",
+        /// The end of the last VM frame at most.
+        stack_limit: u32 = "layout::CX_STACK_LIMIT",
         /// The VM frame that a table call published.
         out_fp: u32 = "layout::CX_OUT_FP",
         /// The bytecode address that a table call published.
@@ -628,6 +709,8 @@ facts! {
         return_pc: i32 = "layout::FP_RETURN_PC",
         /// The function that runs.
         callee: i32 = "layout::FP_CALLEE",
+        /// The argument count.
+        argc: i32 = "layout::FP_ARGC",
         /// The FunctionInfo word: a native word, so `Mach::untag_native` makes its address.
         function_info: i32 = "layout::FP_FUNCTION_INFO",
         /// `new.target`.
@@ -666,6 +749,16 @@ facts! {
         flag_class_constructor: u32 = "layout::FI_FLAG_CLASS_CONSTRUCTOR",
         /// The flag bit of a strict function: it gets its receiver as it is.
         flag_strict: u32 = "layout::FI_FLAG_STRICT",
+        /// The bytes of a FunctionInfo. Those of a unit are 1 array, in the order of the function ids.
+        size: u32 = "layout::FI_SIZE",
+        /// The entry of the code in the dispatch slot.
+        slot_entry: u32 = "layout::FI_SLOT_ENTRY",
+        /// The byte with the bit [`push_t0`](FunctionFacts::push_t0).
+        push: u32 = "layout::FI_PUSH_BITS",
+        /// Set if the function has no code of form T.
+        push_t0: u8 = "layout::PUSH_T0",
+        /// The distance from the entry of code of form T to the entry of a call.
+        direct_entry: u32 = "layout::DIRECT_ENTRY",
     }
 }
 
@@ -699,6 +792,8 @@ facts! {
         call_site: u32 = "layout::RT_CALL_SITE",
         /// Form T: the construct of a site of T1 text. 0 with `call_site`.
         construct_site: u32 = "layout::RT_CONSTRUCT_SITE",
+        /// `(cx, fp, off, ShapeId) -> the cell`: a new ordinary object with `undefined` in each field.
+        new_object: u32 = "layout::RT_NEW_OBJECT",
     }
 }
 
@@ -751,6 +846,8 @@ facts! {
         fields: u32 = "layout::OBJECT_FIELDS",
         /// The offset of field 0 in a SLOTS cell: the first field above the in-object capacity.
         slots_data: u32 = "layout::SLOTS_DATA",
+        /// The kind byte of a SLOTS cell. An object in dictionary mode has a cell of another kind there.
+        slots_kind: u8 = "layout::KIND_SLOTS",
         /// The offset of the capacity of a SLOTS cell (an int32 Value).
         slots_capacity: u32 = "layout::SLOTS_CAPACITY",
         /// The last kind byte of a string cell; the first one is 1.
@@ -760,6 +857,18 @@ facts! {
         first_object: u8 = "layout::KIND_OBJECT",
         /// The offset of the context of a function cell (a Value).
         function_context: u32 = "layout::FUNCTION_CONTEXT",
+        /// The offset of the FunctionInfo word of a function cell. The frame has the same word.
+        function_info: u32 = "layout::FUNCTION_INFO",
+        /// The kind byte of a function cell.
+        function_kind: u8 = "layout::KIND_FUNCTION",
+        /// The kind byte of an ITERATOR cell.
+        iterator_kind: u8 = "layout::KIND_ITERATOR",
+        /// The offset of the object that it goes over.
+        iterator_object: u32 = "layout::ITERATOR_OBJECT",
+        /// The offset of the next index (an int32 Value).
+        iterator_next: u32 = "layout::ITERATOR_NEXT",
+        /// The offset of what it gives (an int32 Value); 0: values.
+        iterator_gives: u32 = "layout::ITERATOR_GIVES",
         /// The offset of the length of a string cell (32 bits).
         string_length: u32 = "layout::STRING_CELL_LENGTH",
         /// The kind byte of a BigInt cell.
@@ -773,6 +882,23 @@ facts! {
         validity_valid: u64 = "layout::VALIDITY_VALID",
         /// The offset of the global lexical record in a REALM cell.
         realm_lexical: u32 = "layout::REALM_GLOBAL_LEXICAL",
+    }
+}
+
+facts! {
+    /// The room for new cells, and word 0 of a new object.
+    pub struct TlabFacts {
+        /// The offset of the address of the next cell, from the heap word of the isolate.
+        cursor: u32 = "layout::HEAP_TLAB_CURSOR",
+        /// The offset of the end of the room.
+        limit: u32 = "layout::HEAP_TLAB_LIMIT",
+        /// The binary logarithm of the size of a page. A page is at a multiple of its size.
+        page: u32 = "layout::HEAP_PAGE_LOG2",
+        /// The offset in a page of the bits of its cells: 1 bit for 8 bytes.
+        bits: u32 = "layout::HEAP_VO_BITS",
+        /// The high half of word 0 of a new ordinary object with no field inside. Their number is in its top 16
+        /// bits.
+        header: u32 = "layout::NEW_OBJECT_HEADER",
     }
 }
 
@@ -861,6 +987,9 @@ facts! {
         site_low_bits: u32 = "layout::CALL_SITE_LOW_BITS",
         /// The words of the frame of the construct stub, which is below that of the constructor.
         construct_stub: u32 = "layout::CONSTRUCT_FRAME_STUB",
+        /// The most words that the frames of bodies may have above the registers of a function (`build/leaf.rs`, rule
+        /// T12): the VM stack has that room past its limit, and the exit entry makes such frames. 0: no such frame.
+        inline_room: u32 = "layout::INLINE_ROOM",
     }
 }
 
@@ -880,6 +1009,8 @@ pub struct OptLayout {
     pub values: ValueBits,
     /// Objects and shapes.
     pub object: ObjectFacts,
+    /// New cells.
+    pub tlab: TlabFacts,
     /// Arrays.
     pub array: ArrayFacts,
     /// Contexts.
@@ -898,7 +1029,7 @@ pub type SourceGroup = (&'static str, &'static [(&'static str, &'static str)]);
 
 impl OptLayout {
     /// Every group with the VM source of each field.
-    pub const fn sources() -> [SourceGroup; 10] {
+    pub const fn sources() -> [SourceGroup; 11] {
         [
             ("cx", CxFacts::SOURCES),
             ("frame", FrameFacts::SOURCES),
@@ -906,6 +1037,7 @@ impl OptLayout {
             ("rt", RtFacts::SOURCES),
             ("values", ValueBits::SOURCES),
             ("object", ObjectFacts::SOURCES),
+            ("tlab", TlabFacts::SOURCES),
             ("array", ArrayFacts::SOURCES),
             ("context", ContextFacts::SOURCES),
             ("feedback", FeedbackFacts::SOURCES),

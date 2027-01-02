@@ -38,7 +38,7 @@ pub use bits::{
 };
 pub use codec::{HEADER_SIZE, offsets};
 pub use facts::{
-    Access, CallFacts, CheckedShapes, CloneCase, CloneFacts, ClosureFacts, FunctionRef,
+    Access, CallFacts, CheckedShapes, CloneCase, CloneFacts, ClosureFacts, FieldPlace, FunctionRef,
     GlobalFacts, KeyRef, KeyedFacts, LiteralFacts, LoopFacts, MAX_CASES, Payload, PropertyCase,
     PropertyFacts, ProtoRef, ShapeDesc, SlotFacts, TargetFacts, UnitHash,
 };
@@ -56,7 +56,8 @@ pub use text::{schema_format_text, schema_text};
 /// |---|---|
 /// | 1 | FactSnapshot v0 (H16 v0 slot kinds, M0 week 4) |
 /// | 2 | The one month-6 bump (M6-P0; M6-PLAN-D10, V10-D58): per-record flags (H29-Q5 exit flag, MODES-D15 "ran" bit at the MODES-D17 sites) and the H30-Q1 confidence byte; `ShapeDesc` elements kind and per-key rep/const hints (M6-PLAN-D8); the keyed hint (bits 4-9) and kinds set (M6-PLAN-D4); `ElementsKind` in the VM order; `ObjectKind` arguments and typed array (M6-PLAN-D5); the open lists (MC-w23-8) |
-pub const FACT_SCHEMA_VERSION: u32 = 2;
+/// | 3 | The place of the field of a prototype and of a global binding ([`FieldPlace`]) |
+pub const FACT_SCHEMA_VERSION: u32 = 3;
 
 /// The first 8 bytes of an encoded snapshot: `"\x89EP9FS\r\n"` (PNG style, like the unit and
 /// CompiledUnit magics).

@@ -29,7 +29,7 @@
 use ep9_bytecode::Opcode;
 use ep9_facts::{Access, FieldRep, ObjectKind, PropertyCase, PropertyFacts, SlotFacts};
 
-use super::{Builder, Done, field, leaf};
+use super::{Builder, Done, field, leaf, make};
 use crate::ir::{Case, FieldAt, Get, Guard, IdSet, NodeId, Op, Repr, Ty};
 use crate::request::{LiveAccess, LiveCase, OptLayout, Refusal};
 
@@ -98,34 +98,36 @@ pub(super) fn field_of(layout: &OptLayout, handler: u64) -> Option<(FieldAt, Fit
 /// Rule L1. The rows of the slot, if they are the cases of `facts`.
 fn rows<'a>(b: &Builder<'a>, slot: u32, facts: &PropertyFacts) -> Option<&'a [LiveCase]> {
     let rows = b.req.live?.of(slot);
-    let layout = b.req.layout;
-    let agrees = |row: &LiveCase| {
-        let Some(case) = facts.cases.get(row.case as usize) else {
-            return false;
-        };
-        let shape = &case.receiver;
-        let (at, takes) = field_of(layout, row.handler).unzip();
-        let same = |capacity: u16, field: u16| {
-            at.is_some()
-                && field::place(layout, shape.kind, capacity, field).is_none_or(|p| Some(p) == at)
-        };
-        match (&case.access, row.access) {
-            (Access::OwnField { field }, LiveAccess::Own) => same(shape.capacity, *field),
-            (Access::ProtoField { .. }, LiveAccess::Proto { .. }) => at.is_some(),
-            (Access::Missing { .. }, LiveAccess::Missing { .. }) => true,
-            (Access::AddField { to, field }, LiveAccess::Add { .. }) => {
-                let hint = to.fields.get(usize::from(*field));
-                let rep = hint.and_then(|h| Fits::of(h.rep));
-                // Rule L7.
-                let narrow = matches!((rep, takes), (Some(r), Some(t)) if r.both(t) == Some(t));
-                shape.kind == ObjectKind::Ordinary && same(to.capacity, *field) && narrow
-            }
-            _ => false,
-        }
-    };
+    let agrees = |row: &LiveCase| agrees(b.req.layout, facts, row);
     let every = (0..facts.cases.len()).all(|i| rows.iter().any(|r| r.case as usize == i));
     let good = (1..=MOST).contains(&rows.len()) && every && rows.iter().all(agrees);
     good.then_some(rows)
+}
+
+/// Rule L1 for one row.
+pub(super) fn agrees(layout: &OptLayout, facts: &PropertyFacts, row: &LiveCase) -> bool {
+    let Some(case) = facts.cases.get(row.case as usize) else {
+        return false;
+    };
+    let shape = &case.receiver;
+    let (at, takes) = field_of(layout, row.handler).unzip();
+    let same = |capacity: u16, field: u16| {
+        at.is_some()
+            && field::place(layout, shape.kind, capacity, field).is_none_or(|p| Some(p) == at)
+    };
+    match (&case.access, row.access) {
+        (Access::OwnField { field }, LiveAccess::Own) => same(shape.capacity, *field),
+        (Access::ProtoField { .. }, LiveAccess::Proto { .. }) => at.is_some(),
+        (Access::Missing { .. }, LiveAccess::Missing { .. }) => true,
+        (Access::AddField { to, field }, LiveAccess::Add { .. }) => {
+            let hint = to.fields.get(usize::from(*field));
+            let rep = hint.and_then(|h| Fits::of(h.rep));
+            // Rule L7.
+            let narrow = matches!((rep, takes), (Some(r), Some(t)) if r.both(t) == Some(t));
+            shape.kind == ObjectKind::Ordinary && same(to.capacity, *field) && narrow
+        }
+        _ => false,
+    }
 }
 
 /// The value of the load of slot `slot` from `object`; `None`: generic.
@@ -136,6 +138,9 @@ pub(super) fn load(
     object: NodeId,
     guard: Guard,
 ) -> Result<Option<NodeId>, Refusal> {
+    if b.is_made(object) {
+        return make::load(b, slot, facts, guard);
+    }
     if let Some(v) = accessor(b, slot, facts, object, None, guard)? {
         return Ok(Some(v));
     }
@@ -244,7 +249,7 @@ fn accessor(
     if !leaf::is(b, body, function) || b.ty(object).disjoint(Ty::RECEIVER) {
         return Ok(None);
     }
-    let Some(plan) = leaf::plan(b, body) else {
+    let Some(plan) = leaf::plan(b, body, false) else {
         return Ok(None);
     };
     b.attempt(|b| {
@@ -292,6 +297,11 @@ pub(super) fn store(b: &mut Builder<'_>) -> Result<Done, Refusal> {
     };
     let object = b.reg(insn.register(0))?;
     let value = b.acc()?;
+    if b.is_made(object) {
+        let did = make::store(b, slot, facts, value, guard)?;
+        b.env.acc = None;
+        return Ok(if did { Done::Typed } else { Done::Generic });
+    }
     if set && accessor(b, slot, facts, object, Some(value), guard)?.is_some() {
         b.env.acc = None;
         return Ok(Done::Typed);
@@ -408,13 +418,18 @@ impl Builder<'_> {
     }
 
     /// The cell `holder` while the validity cell `cell` is valid.
-    fn valid(&mut self, cell: u32, holder: u32, guard: Guard) -> Result<NodeId, Refusal> {
+    pub(super) fn valid(
+        &mut self,
+        cell: u32,
+        holder: u32,
+        guard: Guard,
+    ) -> Result<NodeId, Refusal> {
         self.g.asked.chains += 1;
         self.check(Op::CheckValid { cell, holder }, &[], guard)
     }
 
     /// Rule L5: false if `v` fits for certain not.
-    fn can_fit(&self, v: NodeId, fits: Fits) -> bool {
+    pub(super) fn can_fit(&self, v: NodeId, fits: Fits) -> bool {
         let ty = self.ty(self.form(v));
         match fits {
             Fits::Any => true,
@@ -469,7 +484,7 @@ impl Builder<'_> {
     ) -> Result<(), Refusal> {
         let barrier = self.may_be_cell(value);
         let op = Op::StoreField { at, barrier };
-        if self.body.is_some() && !barrier {
+        if self.in_leaf() && !barrier {
             self.store_late(op, object, value);
             return Ok(());
         }

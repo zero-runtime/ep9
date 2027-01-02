@@ -18,6 +18,7 @@
 //! | C2 | A throw in a try range goes to the innermost handler. So its live registers, and its context register, are live before **each** instruction of the range. The accumulator is not: it gets the exception |
 //! | C3 | A block that only a handler or the code after a leave reaches is not compiled ([`BcBlock::compiled`]). A handler always runs in T0 |
 //! | C4 | A leave ends its block, and has no successor. `TestControls::leave_at` makes a leave of any instruction |
+//! | C6 | The successors of a `SwitchOnSmi` are the next instruction, then its cases. One with more than [`MOST_CASES`] is a leave |
 //! | C5 | Only `JumpLoop` goes back, and its target dominates it; any other flow is `Refusal::Bytecode` |
 //!
 //! Code for a frame that is in a loop already ([`CompileRequest::osr`]): the header of loop 2 below, in loop 1.
@@ -43,6 +44,9 @@ use ep9_bytecode::{Constant, Instruction, Instructions, Opcode, OpcodeFlags, Reg
 use crate::effects::{self, Fallback, FrameReads};
 use crate::ir::analysis::{BitSet, dominates, dominators};
 use crate::request::{CompileRequest, Refusal};
+
+/// The most cases of a switch in the compiled code (rule C6).
+pub const MOST_CASES: usize = 8;
 
 /// One instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +179,7 @@ pub fn build(req: &CompileRequest<'_>) -> Result<Cfg, Refusal> {
         at = insn.next_offset();
         let bad = Refusal::Bytecode(insn.offset);
         let row = effects::row(insn.opcode);
-        let fallback = match row.fallback {
+        let mut fallback = match row.fallback {
             Fallback::Refuse => return Err(Refusal::MappedArguments),
             _ if req.tests.leave_at == Some(insn.offset) => Fallback::Leave,
             f => f,
@@ -220,6 +224,9 @@ pub fn build(req: &CompileRequest<'_>) -> Result<Cfg, Refusal> {
                 return Err(bad);
             };
             let targets = t.iter().map(|&d| insn.offset.saturating_add(d)).collect();
+            if t.len() > MOST_CASES {
+                fallback = Fallback::Leave;
+            }
             tables.push((insns.len(), targets));
         }
         insns.push(Insn {
@@ -239,6 +246,7 @@ pub fn build(req: &CompileRequest<'_>) -> Result<Cfg, Refusal> {
     let ends = |x: &Insn| {
         x.target.is_some()
             || x.opcode.info().flags.contains(OpcodeFlags::TERMINATOR)
+            || x.fallback == Fallback::Switch
             || x.fallback == Fallback::Leave
     };
     let mut leaders = BTreeSet::from([0u32]);
@@ -290,16 +298,16 @@ pub fn build(req: &CompileRequest<'_>) -> Result<Cfg, Refusal> {
             }
             out.push(block_of(t).ok_or(Refusal::Bytecode(x.offset))?);
         }
-        succs.push(if x.fallback == Fallback::Leave {
-            Vec::new()
-        } else {
-            out.clone()
-        });
         if let Ok(k) = tables.binary_search_by_key(&last, |t| t.0) {
             for &t in &tables[k].1 {
                 out.push(block_of(t).ok_or(Refusal::Bytecode(x.offset))?);
             }
         }
+        succs.push(if x.fallback == Fallback::Leave {
+            Vec::new()
+        } else {
+            out.clone()
+        });
         flow.push(out);
     }
 

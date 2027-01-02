@@ -71,6 +71,15 @@ fn no_barrier(g: &mut Graph, n: NodeId) -> bool {
     let value = |g: &Graph| node.ins.get(1).map(|&v| (g.node(v).repr, g.node(v).ty));
     let new = match op {
         Op::StoreField { at, barrier: true } => Op::StoreField { at, barrier: false },
+        Op::StoreContextSlot {
+            depth,
+            index,
+            barrier: true,
+        } => Op::StoreContextSlot {
+            depth,
+            index,
+            barrier: false,
+        },
         Op::StoreCases {
             cases,
             barrier: true,
@@ -99,6 +108,17 @@ fn visit(g: &Graph, memo: &mut Memo, n: NodeId) -> Option<NodeId> {
     let op = node.op;
     match op {
         Op::Phi | Op::Param(_) | Op::SlotLoad(_) => return None,
+        // Two new objects are two. Each has its shape from the start.
+        Op::NewObject { shape, .. } => {
+            memo.add_shape(g, n, shape, n);
+            return None;
+        }
+        Op::InitField { at } => {
+            if let [object, value] = node.ins[..] {
+                memo.add(g, at.load(), &[object], value);
+            }
+            return None;
+        }
         Op::CallAny => {
             let state = g.frame_of(n);
             // The accumulator is no home: `new.target` of a construct is gone after it.
@@ -106,6 +126,7 @@ fn visit(g: &Graph, memo: &mut Memo, n: NodeId) -> Option<NodeId> {
                 .into_iter()
                 .flat_map(|s| s.regs.iter().map(|&(_, v)| g.js(v)))
                 .collect();
+            // The result of a guard of a constant is no constant node, so it needs a home too.
             memo.call(|v| g.const_node(v) || homes.contains(&g.js(v)));
             return None;
         }

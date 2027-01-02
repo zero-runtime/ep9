@@ -137,7 +137,7 @@
 0x87 JumpIfUndefinedOrNull | none | read | - | - |
 0x88 JumpIfJSReceiver | branch step1 | read | - | - |
 0x89 JumpIfForInDone | branch step1 | - | index, cache_length | - |
-0x8a SwitchOnSmi | leave | read | - | - |
+0x8a SwitchOnSmi | switch | read | - | - |
 0x8b ForInEnumerate | step step1 | write | receiver | - |
 0x8c ForInPrepare | step step1 | read, lost | - | cache 3 |
 0x8d ForInNext | step step1 | write | receiver, index, cache 2 | - |

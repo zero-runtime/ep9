@@ -8,7 +8,8 @@
 //!  a record that is picked   gone | the record of another slot of its kind | each field of it at random:
 //!    states, value types and hints; cases with another access, another field, another shape (a key less, two
 //!    keys in the other order, another kind of field, prototype, elements or capacity); callees that are other
-//!    functions of the unit or other built-ins; counts; exit flags
+//!    functions of the unit or other built-ins; places of fields and what they held; counts; exit
+//!    flags
 //! ```
 //!
 //! It prints how many records of each kind it changed.
@@ -94,6 +95,16 @@ impl World {
         }
     }
 
+    /// A place that a field of a small object can have, or none.
+    fn place(&self, r: &mut Random) -> FieldPlace {
+        let word = r.below(9) as u16;
+        r.pick(&[
+            FieldPlace::Unknown,
+            FieldPlace::Inside(word),
+            FieldPlace::Outside(word),
+        ])
+    }
+
     fn proto(&self, r: &mut Random) -> ProtoRef {
         match r.below(4) {
             0 => ProtoRef::Null,
@@ -150,6 +161,8 @@ impl World {
             3 => Access::ProtoField {
                 depth: depth + 1,
                 field,
+                place: self.place(r),
+                holds: r.one_in(2).then(|| self.function(r)),
             },
             4 => Access::Missing { depth },
             5 => Access::Getter {
@@ -185,6 +198,14 @@ impl World {
         for c in &mut p.cases {
             if r.one_in(2) {
                 c.receiver = self.shape(r, &c.receiver);
+            }
+            if let Access::ProtoField { place, holds, .. } = &mut c.access
+                && r.one_in(2)
+            {
+                match r.one_in(2) {
+                    true => *place = self.place(r),
+                    false => *holds = Some(self.function(r)),
+                }
             }
             if r.one_in(2) {
                 c.access = self.access(r, &c.receiver);
@@ -239,6 +260,9 @@ impl World {
             | SlotFacts::LoadGlobalInsideTypeof(g)
             | SlotFacts::StoreGlobal(g) => {
                 g.bindings = BindingSet::from_bits_truncate(r.bits() as u8);
+                if r.one_in(2) {
+                    g.place = self.place(r);
+                }
                 g.values = TypeSet::from_bits_truncate(r.bits() as u16);
             }
             SlotFacts::BinaryOp(b) => *b = BinaryHint::from_bits_truncate(r.bits() as u8),

@@ -3527,6 +3527,7 @@ fn g_part(looped: bool) -> crate::unit_hot::Offer {
         cpu: 0,
         loops: Box::default(),
         deopt: Box::default(),
+        links: Box::default(),
     };
     let source = (header.source_len, *header.source_hash.get());
     // SAFETY: the text at offset 0 is the frame stub (it runs the bytecode of `g`), and `stub_unwind`

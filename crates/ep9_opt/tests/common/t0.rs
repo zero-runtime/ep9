@@ -15,11 +15,11 @@
 //! The functions of the script are globals, and it runs them too, each with its own feedback. A function
 //! `get_x` or `set_x` is also the getter or the setter of the property `x` of the first prototype.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ep9_bytecode::{
     Constant, FeedbackSlotKind, Function, FunctionFlags, FunctionKind, Instructions, Oddball,
-    Opcode, Register, UnitString, VerifiedUnit, decode_at,
+    Opcode, Register, RuntimeId, UnitString, VerifiedUnit, decode_at,
 };
 use ep9_facts::*;
 use ep9_opt::effects::for_each_read;
@@ -77,6 +77,10 @@ pub enum Native {
     Redefine,
     /// `retune()`: `Math.floor` is `Math.ceil`, and `Math.max` is `id`.
     Retune,
+    /// `reform(f)`: the function `f` gets a new object as its `prototype`.
+    Reform,
+    /// `slow(f)`: the function `f` is in dictionary mode.
+    Slow,
     /// `relink()`: each method of the script on the first prototype is the next one. No shape changes.
     Relink,
     /// A function of `Math`.
@@ -143,11 +147,13 @@ impl Cell {
 }
 
 /// The names of the functions of the world that came later: they have the last cells.
-const MORE: [(&str, Native); 4] = [
+const MORE: [(&str, Native); 6] = [
     ("redefine", Native::Redefine),
     ("retune", Native::Retune),
     ("relink", Native::Relink),
     ("parseInt", Native::ParseInt),
+    ("reform", Native::Reform),
+    ("slow", Native::Slow),
 ];
 /// The most calls in each other.
 const DEEP: u32 = 30;
@@ -198,6 +204,13 @@ pub struct T0<'a> {
     pub known: u64,
     /// The pairs of the accessors, by their names.
     pub pairs: BTreeMap<String, u64>,
+    /// The `prototype` of each constructor of the script: a function whose name starts with a capital. A
+    /// function `P_sum` is the method `sum` on that of `P`.
+    pub prototypes: BTreeMap<u64, u64>,
+    /// The functions in dictionary mode.
+    pub slow: BTreeSet<u64>,
+    /// The function that runs, and its new.target.
+    callee: [u64; 2],
     /// The cells; the Value of cell i is `0x1010 + 16 i`.
     pub heap: Vec<Cell>,
     /// The current context.
@@ -239,6 +252,9 @@ impl<'a> T0<'a> {
             outer: 0,
             known: 0,
             pairs: BTreeMap::new(),
+            prototypes: BTreeMap::new(),
+            slow: BTreeSet::new(),
+            callee: [V.undefined; 2],
             heap: Vec::new(),
             context: 0,
             seen: BTreeMap::new(),
@@ -318,6 +334,18 @@ impl<'a> T0<'a> {
             }
             let v = self.add(Cell::Function(i as u32));
             self.append(global, &name, v);
+            if name.starts_with(char::is_uppercase) {
+                match name.split_once('_') {
+                    None => {
+                        let proto = self.add(own(self.protos[0], &[]));
+                        self.prototypes.insert(v, proto);
+                    }
+                    Some((of, method)) => {
+                        let of = self.function(of).expect("the constructor comes first");
+                        self.append(self.prototypes[&of], method, v);
+                    }
+                }
+            }
             // Only a script with a method for it has the third prototype.
             if name.starts_with("top_") && self.protos[2] == 0 {
                 self.protos[2] = self.add(own(V.null, &[]));
@@ -425,8 +453,16 @@ impl<'a> T0<'a> {
     }
 
     /// `v` as text in an object or an array, which can have itself in it: a cell of these two kinds is its
-    /// number among those of its kind, because a repeated instruction can make one more string.
-    fn show_in(&self, v: u64) -> String {
+    /// number among those of its kind, because a repeated instruction can make one more string. In a script with
+    /// constructors it is what it holds, up to a depth: a graph makes no object that nobody can see.
+    fn show_in(&self, v: u64, depth: u32) -> String {
+        if !self.prototypes.is_empty() {
+            return if depth == 4 {
+                "..".to_string()
+            } else {
+                self.show_at(v, depth + 1)
+            };
+        }
         let count = |kind: fn(&Cell) -> bool| {
             let before = &self.heap[..((v - 0x1010) / 16) as usize];
             before.iter().filter(|c| kind(c)).count()
@@ -442,6 +478,10 @@ impl<'a> T0<'a> {
 
     /// `v` with what it holds, as text: two runs with equal texts have the same result.
     pub fn show(&self, v: u64) -> String {
+        self.show_at(v, 0)
+    }
+
+    fn show_at(&self, v: u64, depth: u32) -> String {
         if let Some(d) = V.as_number(v) {
             return if d == 0.0 && d.is_sign_negative() {
                 "-0".to_string()
@@ -489,7 +529,7 @@ impl<'a> T0<'a> {
                     } else {
                         format!(" ({:?})", k.how)
                     };
-                    let v = self.show_in(v);
+                    let v = self.show_in(v, depth);
                     f.push(format!("{}{how}: {v}", k.name));
                 }
                 format!("{{{}}}", f.join(", "))
@@ -497,7 +537,7 @@ impl<'a> T0<'a> {
             Some(Cell::Array { kind, items, .. }) => {
                 let i: Vec<_> = items
                     .iter()
-                    .map(|v| v.map_or("-".to_string(), |v| self.show_in(v)))
+                    .map(|v| v.map_or("-".to_string(), |v| self.show_in(v, depth)))
                     .collect();
                 format!("{kind:?}[{}]", i.join(", "))
             }
@@ -657,6 +697,64 @@ impl<'a> T0<'a> {
         }
     }
 
+    /// True if the function `i` is the constructor of a class.
+    pub fn is_class(&self, i: u32) -> bool {
+        self.unit.unit().functions[i as usize].kind == FunctionKind::ClassConstructor
+    }
+
+    /// The field initializer of the class `i`: the front end puts it before the constructor.
+    pub fn initializer(&self, i: u32) -> Option<u32> {
+        let functions = &self.unit.unit().functions;
+        let init = i.checked_sub(1).filter(|_| self.is_class(i))?;
+        let kind = functions[init as usize].kind;
+        (kind == FunctionKind::ClassFieldsInitializer).then_some(init)
+    }
+
+    /// `new callee(..args)`.
+    fn construct(&mut self, slot: u32, callee: u64, args: &[u64]) -> Result<u64, u64> {
+        let seen = self.tables.calls.entry(self.base + slot).or_default();
+        if !seen.contains(&callee) {
+            seen.push(callee);
+        }
+        let (Some(&proto), Some(&Cell::Function(i))) =
+            (self.prototypes.get(&callee), self.cell(callee))
+        else {
+            return Err(self.error("no constructor"));
+        };
+        if self.depth == DEEP {
+            return Err(self.error("too many calls"));
+        }
+        let this = self.object(proto, &[]);
+        let v = self.run_function(i, [callee, callee], this, args)?;
+        let object = V.is_cell(v) && self.is_object(v) == Some(true);
+        Ok(if object { v } else { this })
+    }
+
+    /// Runs the function `i` in a frame of its own.
+    fn run_function(
+        &mut self,
+        i: u32,
+        callee: [u64; 2],
+        receiver: u64,
+        args: &[u64],
+    ) -> Result<u64, u64> {
+        let f = &self.unit.unit().functions[i as usize];
+        let old = (self.f, self.base, self.context, self.depth, self.callee);
+        let args = std::mem::replace(&mut self.args, args.to_vec());
+        (self.f, self.base, self.context) = (f, base(self.function, i), self.outer);
+        self.callee = callee;
+        self.depth += 1;
+        let mut frame = Slots {
+            receiver,
+            params: self.params(&self.args),
+            locals: vec![V.undefined; f.register_count as usize],
+        };
+        let end = self.rest(0, V.undefined, &mut frame);
+        (self.f, self.base, self.context, self.depth, self.callee) = old;
+        self.args = args;
+        end
+    }
+
     /// A call of any value.
     fn call_value(&mut self, callee: u64, this: u64, args: &[u64]) -> Result<u64, u64> {
         let Some(&Cell::Function(i)) = self.cell(callee) else {
@@ -680,19 +778,7 @@ impl<'a> T0<'a> {
         } else {
             this
         };
-        let old = (self.f, self.base, self.context, self.depth);
-        let args = std::mem::replace(&mut self.args, args.to_vec());
-        (self.f, self.base, self.context) = (f, base(self.function, i), self.outer);
-        self.depth += 1;
-        let mut frame = Slots {
-            receiver,
-            params: self.params(&self.args),
-            locals: vec![V.undefined; f.register_count as usize],
-        };
-        let end = self.rest(0, V.undefined, &mut frame);
-        (self.f, self.base, self.context, self.depth) = old;
-        self.args = args;
-        end
+        self.run_function(i, [callee, V.undefined], receiver, args)
     }
 
     /// The call of the site `slot`.
@@ -1116,6 +1202,19 @@ impl<'a> T0<'a> {
                 }
                 Ok(V.undefined)
             }
+            Native::Reform => {
+                if self.prototypes.contains_key(&first) {
+                    let near = self.protos[0];
+                    let proto = self.object(near, &[("other", V.int32(1))]);
+                    self.object_mut(proto).expect("an object").own = true;
+                    self.prototypes.insert(first, proto);
+                }
+                Ok(V.undefined)
+            }
+            Native::Slow => {
+                self.slow.insert(first);
+                Ok(V.undefined)
+            }
             Native::Relink => {
                 let near = self.protos[0];
                 let values = self.object_at(near).expect("an object").values.clone();
@@ -1515,7 +1614,27 @@ impl<'a> T0<'a> {
                 };
                 self.call_at(insn.unsigned(3), reg(frame, 0), this, args)?
             }
-            O::LdaNewTarget => V.undefined,
+            O::LdaNewTarget => self.callee[1],
+            O::LdaCurrentFunction => self.callee[0],
+            O::Construct => {
+                assert_eq!(acc, reg(frame, 0), "a plain `new`");
+                let first = insn.register(1).to_operand();
+                let args: Vec<u64> = (0..insn.unsigned(2) as i32)
+                    .map(|i| get(frame, Register::from_operand(first + i)))
+                    .collect();
+                self.construct(insn.unsigned(3), acc, &args)?
+            }
+            O::CallRuntime if insn.unsigned(0) == RuntimeId::RunClassFieldsInitializer as u32 => {
+                let first = insn.register(1).to_operand();
+                let this = get(frame, Register::from_operand(first + 1));
+                let Some(&Cell::Function(i)) = self.cell(reg(frame, 1)) else {
+                    panic!("no class");
+                };
+                if let Some(init) = self.initializer(i) {
+                    self.run_function(init, [V.undefined; 2], this, &[])?;
+                }
+                V.undefined
+            }
             O::CreateMappedArguments | O::CreateUnmappedArguments => {
                 let args = self.args.clone();
                 self.array(ElementsKind::PackedElements, &args)
@@ -1705,6 +1824,15 @@ impl Host for T0<'_> {
         )
     }
 
+    fn shape_in(&mut self, function: u32, v: u64, word: u32, handler: u64) -> Option<bool> {
+        let slot = base(self.function, function) * (LAYOUT.feedback.slot_size / 8);
+        self.shape(v, slot + word, handler)
+    }
+
+    fn is_function(&mut self, v: u64, function: u32) -> Option<bool> {
+        Some(matches!(self.cell(v), Some(&Cell::Function(f)) if f == function))
+    }
+
     fn array(&mut self, v: u64) -> Option<Option<ArrayInfo>> {
         Some(match self.cell(v) {
             Some(Cell::Array { kind, frozen, .. }) => Some(ArrayInfo {
@@ -1838,8 +1966,60 @@ impl Host for T0<'_> {
         Some(self.slot_of(context, depth, index).copied())
     }
 
+    fn set_context_slot(
+        &mut self,
+        context: u64,
+        (depth, index): (u32, u32),
+        value: u64,
+        barrier: bool,
+    ) -> Option<Stored> {
+        if !barrier && V.is_cell(value) {
+            return None;
+        }
+        // Some cells need the barrier.
+        let slow = V.is_cell(value) && index.is_multiple_of(2);
+        Some(match self.slot_of(context, depth, index) {
+            None => Stored::Leaves,
+            Some(_) if slow => Stored::Slow,
+            Some(slot) => {
+                *slot = value;
+                Stored::Done
+            }
+        })
+    }
+
+    fn new_object(&mut self, shape: u32, capacity: u16) -> Option<u64> {
+        let Shape::Object { proto, keys, .. } = self.shape_at(shape).clone() else {
+            return None;
+        };
+        assert!(capacity == CAPACITY && keys.len() <= usize::from(CAPACITY));
+        let mut o = Object::new(proto, &[]);
+        for k in keys {
+            o.push(&k.name, k.how, V.undefined);
+        }
+        let v = self.add(Cell::Object(o));
+        (self.shape_id(v) == Some(shape)).then_some(v)
+    }
+
+    fn init_field(&mut self, object: u64, at: FieldAt, value: u64) -> Option<()> {
+        let o = self.object_mut(object)?;
+        let field = o.values.get_mut(number(at))?;
+        (*field == V.undefined).then(|| *field = value)
+    }
+
+    fn prototype(&mut self, function: u64, offset: u32) -> Option<Option<u64>> {
+        assert_eq!(offset, LAYOUT.object.slots_data);
+        let slow = self.slow.contains(&function);
+        let have = *self.prototypes.get(&function)?;
+        Some((!slow).then_some(have))
+    }
+
     fn frame_word(&mut self, word: FrameWord) -> Option<u64> {
-        (word == FrameWord::Context).then_some(self.context)
+        match word {
+            FrameWord::Context => Some(self.context),
+            FrameWord::NewTarget => Some(self.callee[1]),
+            _ => None,
+        }
     }
 
     fn context_of(&mut self, v: u64) -> Option<u64> {

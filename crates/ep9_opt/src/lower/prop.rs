@@ -2,10 +2,14 @@
 //!
 //! ```text
 //!  CheckShapes o      o is a cell ; the 32 bits at +shape_id are one of the ids
-//!  CheckIs o          t = cell (HeapConst) ; o is t
-//!  CheckValid         t = cell (HeapConst) ; its state word says valid ; out = holder (HeapConst)
+//!  CheckIs o          t = cell (HeapConst or a link) ; o is t
+//!  CheckValid         t = cell (HeapConst or a link) ; its state word says valid ; out = holder (HeapConst)
 //!  LoadCases o        for each case: its ids, else the next case ; [its cell is valid] ; the load
 //!  StoreField o, v    [v is a cell: does the store need the barrier? then the slow arm] ; the store
+//!  NewObject          room in the TLAB, else the VM makes it ; its bit in the page ; word 0
+//!  InitField o, v     the store, with no barrier
+//!  CheckKnown         the link has a shape
+//!  CheckPrototype f   its SLOTS cell is no property table ; the first word in it is the live cell
 //!  AddField o, v      the barrier of o ; [out of line: room in SLOTS, the barrier of SLOTS] ;
 //!                     the value ; the ShapeId
 //! ```
@@ -13,21 +17,68 @@
 //! | Rule | Text |
 //! |---|---|
 //! | Q1 | Every test comes before the first write. So the slow arm of a store starts with the state of before the store, and `step1` runs the whole instruction |
-//! | Q2 | The barrier is that of T1: the state byte of the cell that is written, against the threshold of the heap. A new shape is a cell in its object, so [`Op::AddField`](crate::ir::Op::AddField) tests the object also for a number |
+//! | Q2 | The barrier is that of T1: the state byte of the cell that is written, against the threshold of the heap. A new shape is a cell in its object, so [`Op::AddField`] tests the object also for a number |
 //! | Q3 | The value is there before the shape says so |
 //! | Q4 | After `step1` added a field, the shape is compared with the one that the graph counts on. If it is another one, T0 goes on at the next instruction through a stub of its own (`exit.rs`) |
+//! | Q6 | A new object is a cell in the room of the TLAB, whose words are all `undefined` already. Its word 0 comes with its shape, and its bit in the page says that a cell starts there. A GC sees it only at a later safepoint |
 //! | Q5 | A capacity is an int32 Value: its low half is the number |
 
 use ep9_masm::Label;
 
-use crate::ir::{CaseList, Cond, FieldAt, Get, IdSet, NodeId, RealmCell, Repr, Ty};
-use crate::mach::{Gp, Mach, Place, Src, Src64};
+use crate::ir::{CaseList, Cond, FieldAt, Get, IdSet, NodeId, Op, RealmCell, Repr, Ty};
+use crate::mach::{Gp, Mach, Place, Room, RtArg, Src, Src64};
 use crate::regalloc::Loc;
-use crate::request::Refusal;
+use crate::request::{CompileRequest, Refusal, Target};
 
 use super::exit::ExitSite;
 use super::memory::Arm;
 use super::{Lower, near};
+
+/// Where the links of a unit are ([`LiveIds`](crate::request::LiveIds), rule I9): the value words of the slots
+/// behind those of the function.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Links {
+    first: u32,
+    each: u32,
+}
+
+impl Links {
+    pub(super) fn of(req: &CompileRequest<'_>) -> Option<Links> {
+        req.live?;
+        let f = &req.layout.feedback;
+        let slots = u32::try_from(req.slot_kinds.len()).ok()?;
+        (req.target != Target::Jit).then(|| Links {
+            first: (slots * f.slot_size + f.value) / 8,
+            each: f.slot_size / 8,
+        })
+    }
+
+    /// The feedback word of the link `k`.
+    fn word(self, k: u32) -> Result<u32, Refusal> {
+        let word = k
+            .checked_mul(self.each)
+            .and_then(|w| w.checked_add(self.first));
+        word.ok_or(Refusal::Emit)
+    }
+}
+
+/// True if the code of `op` reads a link in a unit.
+pub(super) const fn has_link(op: Op) -> bool {
+    matches!(
+        op,
+        Op::CheckShapes(_)
+            | Op::CheckValid { .. }
+            | Op::CheckIs(_)
+            | Op::Is(_)
+            | Op::ContextOf(_)
+            | Op::LoadCases(_)
+            | Op::StoreCases { .. }
+            | Op::AddField { .. }
+            | Op::NewObject { .. }
+            | Op::CheckKnown(_)
+            | Op::CheckPrototype { .. }
+    )
+}
 
 impl<M: Mach> Lower<'_, M> {
     pub(super) fn realm(&mut self, dst: Gp, cell: RealmCell) -> Result<(), Refusal> {
@@ -55,7 +106,46 @@ impl<M: Mach> Lower<'_, M> {
     /// To `out` if the cell `a` has none of the shapes `ids`.
     fn has_shape(&mut self, a: Gp, ids: IdSet, out: Label) -> Result<(), Refusal> {
         let at = near(a, self.l.object.shape_id)?;
-        Ok(self.m.br_none32(at, self.g.ids_of(ids), out)?)
+        let g = self.g;
+        self.none_of(at, g.ids_of(ids), out)
+    }
+
+    // ---- links: the live ids of a unit ----
+
+    /// To `out` if the ShapeId at `at` is none of `ids`.
+    fn none_of(&mut self, at: Place, ids: &[u32], out: Label) -> Result<(), Refusal> {
+        let Some(links) = self.links else {
+            return Ok(self.m.br_none32(at, ids, out)?);
+        };
+        self.used.extend(ids);
+        let words = ids.iter().map(|&id| links.word(id));
+        let words: Vec<u32> = words.collect::<Result<_, _>>()?;
+        Ok(self.m.br_none_ic(at, &words, out)?)
+    }
+
+    /// `dst` = the live cell `index`.
+    pub(super) fn live_cell(&mut self, dst: Gp, index: u32) -> Result<(), Refusal> {
+        match self.links {
+            None => self.m.heap_const(dst, index)?,
+            Some(links) => {
+                self.used.insert(index);
+                self.m.load_ic(dst, links.word(index)?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The ShapeId at `at` = `id`. It may change `u`.
+    fn put_shape(&mut self, id: u32, at: Place, u: Gp) -> Result<(), Refusal> {
+        match self.links {
+            None => self.m.store32_imm(id, at)?,
+            Some(links) => {
+                self.used.insert(id);
+                self.m.load_ic(u, links.word(id)?)?;
+                self.m.store32(u, at)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn check_shapes(&mut self, n: NodeId, ids: IdSet) -> Result<(), Refusal> {
@@ -68,7 +158,7 @@ impl<M: Mach> Lower<'_, M> {
     /// To `exit` if the validity cell `cell` is not valid. It changes `t`.
     fn is_valid(&mut self, cell: u32, t: Gp, exit: Label) -> Result<(), Refusal> {
         let o = self.l.object;
-        self.m.heap_const(t, cell)?;
+        self.live_cell(t, cell)?;
         let state = near(t, o.validity_state)?;
         Ok(self.m.br_none32(state, &[o.validity_valid as u32], exit)?)
     }
@@ -82,7 +172,7 @@ impl<M: Mach> Lower<'_, M> {
         self.is_valid(cell, t, exit)?;
         if holder != cell {
             let dst = self.out(n)?;
-            self.m.heap_const(dst, holder)?;
+            self.live_cell(dst, holder)?;
         }
         Ok(())
     }
@@ -91,7 +181,7 @@ impl<M: Mach> Lower<'_, M> {
     pub(super) fn check_is(&mut self, n: NodeId, cell: u32) -> Result<(), Refusal> {
         let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
         let t = self.temp(n)?;
-        self.m.heap_const(t, cell)?;
+        self.live_cell(t, cell)?;
         self.m.br_eq64(a, Src64::Reg(t), false, exit)?;
         Ok(self.m.mov(dst, a)?)
     }
@@ -102,6 +192,19 @@ impl<M: Mach> Lower<'_, M> {
         let o = self.l.object;
         self.m
             .br_byte_above(near(a, o.kind)?, o.string_last, true, exit)?;
+        Ok(self.m.mov(dst, a)?)
+    }
+
+    /// The kind of the cell, and what the iterator gives.
+    pub(super) fn check_iter(&mut self, n: NodeId) -> Result<(), Refusal> {
+        let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+        self.cell_test(n, a, exit)?;
+        let (o, (t, _)) = (self.l.object, self.temps(n)?);
+        self.m
+            .br_byte(near(a, o.kind)?, o.iterator_kind, false, exit)?;
+        self.m.load64(t, near(a, o.iterator_gives)?)?;
+        let values = Src64::Imm(self.l.values.int32(0));
+        self.m.br_eq64(t, values, false, exit)?;
         Ok(self.m.mov(dst, a)?)
     }
 
@@ -185,7 +288,7 @@ impl<M: Mach> Lower<'_, M> {
                 Get::Own(at) => self.load_field(dst, a, at)?,
                 Get::Holder { holder, cell, at } => {
                     self.is_valid(cell, t, exit)?;
-                    self.m.heap_const(t, holder)?;
+                    self.live_cell(t, holder)?;
                     self.load_field(dst, t, at)?;
                 }
                 Get::Missing { cell } => {
@@ -229,7 +332,12 @@ impl<M: Mach> Lower<'_, M> {
     }
 
     /// The barrier test of a store of the value of `n` into `host`, if the value is a cell.
-    fn value_barrier(&mut self, n: NodeId, host: Gp, slow: Label) -> Result<(), Refusal> {
+    pub(super) fn value_barrier(
+        &mut self,
+        n: NodeId,
+        host: Gp,
+        slow: Label,
+    ) -> Result<(), Refusal> {
         let (v, form, loc) = self.new_value(n)?;
         // A constant is no cell (rule G2 of the graph).
         let (Repr::Tagged, Loc::Gp(r)) = (form, loc) else {
@@ -248,7 +356,7 @@ impl<M: Mach> Lower<'_, M> {
     }
 
     /// `[to]` = the value of `n` as a Value. It changes `u`.
-    fn write(&mut self, n: NodeId, to: Place, u: Gp) -> Result<(), Refusal> {
+    pub(super) fn write(&mut self, n: NodeId, to: Place, u: Gp) -> Result<(), Refusal> {
         let (v, form, loc) = self.new_value(n)?;
         match (form, loc) {
             (_, Loc::Const) => {
@@ -342,7 +450,7 @@ impl<M: Mach> Lower<'_, M> {
         }
         self.write(n, place, u)?;
         let shape = near(a, self.l.object.shape_id)?;
-        self.m.store32_imm(id, shape)?;
+        self.put_shape(id, shape, u)?;
         Ok(self.m.bind(back)?)
     }
 
@@ -357,13 +465,115 @@ impl<M: Mach> Lower<'_, M> {
             .ok_or(Refusal::Emit)?;
         let from = self.slot(*r);
         let label = self.m.new_label();
-        self.lost.push(ExitSite { guard: n, label });
+        if state.inline.is_some() {
+            self.cold.push(super::Cold::Lost { label, n });
+        } else {
+            self.lost.push(ExitSite { guard: n, label });
+        }
         if self.req.tests.lose_add {
             return Ok(self.m.jmp(label)?);
         }
         let acc = self.machine.acc;
         self.m.load64(acc, from)?;
         let shape = near(acc, self.l.object.shape_id)?;
-        Ok(self.m.br_none32(shape, &[to], label)?)
+        self.none_of(shape, &[to], label)
+    }
+
+    // ---- new objects ----
+
+    /// Q6. The high half of word 0 of a new object.
+    fn header(&self, capacity: u16) -> u32 {
+        self.l.tlab.header | u32::from(capacity) << 16
+    }
+
+    pub(super) fn new_object(
+        &mut self,
+        n: NodeId,
+        shape: IdSet,
+        capacity: u16,
+        size: u16,
+    ) -> Result<(), Refusal> {
+        let &[id] = self.g.ids_of(shape) else {
+            return Err(Refusal::Emit);
+        };
+        let (dst, temps) = (self.out(n)?, self.temps(n)?);
+        let back = self.m.new_label();
+        let slow = self.arm(Arm::New { n, shape: id, back });
+        let l = self.l;
+        let room = Room {
+            heap: l.cx.heap,
+            cursor: l.tlab.cursor,
+            limit: l.tlab.limit,
+            page: l.tlab.page,
+            bits: l.tlab.bits,
+            size: u32::from(size),
+        };
+        self.m.alloc_cell(&room, dst, temps, slow)?;
+        self.put_shape(id, near(dst, l.object.shape_id)?, temps.0)?;
+        let high = near(dst, l.object.shape_id + 4)?;
+        self.m.store32_imm(self.header(capacity), high)?;
+        Ok(self.m.bind(back)?)
+    }
+
+    /// The cold part: `new_object(shape)` of the VM, with the frame of before the instruction. It runs no JS, but
+    /// it may be a GC.
+    pub(super) fn new_slow(&mut self, n: NodeId, shape: u32) -> Result<(), Refusal> {
+        let (dst, acc) = (self.out(n)?, self.machine.acc);
+        self.moves(&self.alloc(n).saves)?;
+        self.sync(n)?;
+        let arg = match self.links {
+            None => RtArg::Imm(u64::from(shape)),
+            Some(links) => {
+                self.m.load_ic(acc, links.word(shape)?)?;
+                RtArg::Reg(acc)
+            }
+        };
+        // The GC scans the stack up to the frame that is published, so in a body it is the innermost one.
+        self.enter_frames(n, &[acc])?;
+        self.m.call_rt(self.l.rt.new_object, self.off(n), arg)?;
+        self.leave_frames(n)?;
+        // No value that lives over the node is in the register of the result.
+        self.poison_registers(n)?;
+        self.m.mov(dst, acc)?;
+        for m in &self.alloc(n).saves {
+            self.move_value(m.value, m.to, m.from)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn init_field(&mut self, n: NodeId, at: FieldAt) -> Result<(), Refusal> {
+        let (a, u) = (self.gp(n, 0)?, self.temp(n)?);
+        let FieldAt::Inside(offset) = at else {
+            return Err(Refusal::Emit);
+        };
+        self.write(n, near(a, offset)?, u)
+    }
+
+    pub(super) fn check_prototype(
+        &mut self,
+        n: NodeId,
+        offset: u32,
+        value: u32,
+    ) -> Result<(), Refusal> {
+        let (a, exit, (t, u)) = (self.gp(n, 0)?, self.exit(n)?, self.temps(n)?);
+        let o = self.l.object;
+        self.m.load64(t, near(a, o.slots)?)?;
+        self.m.check_cell(t, exit)?;
+        self.m
+            .br_byte(near(t, o.kind)?, o.slots_kind, false, exit)?;
+        self.m.load64(t, near(t, offset)?)?;
+        self.live_cell(u, value)?;
+        Ok(self.m.br_eq64(t, Src64::Reg(u), false, exit)?)
+    }
+
+    pub(super) fn check_known(&mut self, n: NodeId, id: u32) -> Result<(), Refusal> {
+        let (t, exit) = (self.temp(n)?, self.exit(n)?);
+        let Some(links) = self.links else {
+            return Ok(());
+        };
+        self.used.insert(id);
+        self.m.load_ic(t, links.word(id)?)?;
+        let none = Src64::Imm(self.l.values.undefined);
+        Ok(self.m.br_eq64(t, none, true, exit)?)
     }
 }

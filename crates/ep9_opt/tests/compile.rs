@@ -47,7 +47,7 @@ fn every_refusal() {
         assert_eq!(no(&|r| r.lowering = Lowering::Jitless), Refusal::Mode);
         assert_eq!(no(&|r| r.lowering = Lowering::Hybrid), Refusal::Mode);
         assert_eq!(no(&|r| r.target = Target::Unit { slot: 0 }), Refusal::Mode);
-        // Unit text has no id of one run.
+        // The live ids of a unit are links.
         let live = LiveIds::default();
         let unit = CompileRequest {
             target: Target::Unit { slot: 0 },
@@ -56,7 +56,7 @@ fn every_refusal() {
             live: Some(&live),
             ..*req
         };
-        assert_eq!(compile(&unit).err(), Some(Refusal::Mode));
+        assert_ne!(compile(&unit).err(), Some(Refusal::Mode));
         let slow = CompileRequest {
             guards: GuardTable::JITLESS,
             live: None,
@@ -220,6 +220,7 @@ fn the_bytes_of_a_deopt_table() {
                 bytecode: 300,
                 slot: Some(0),
                 reason: 0,
+                inline: vec![],
                 values: vec![
                     value(Some(r(0)), Repr::Float64, At::Stack(64)),
                     value(Some(r(1)), Repr::Int32, At::Dump(2)),
@@ -249,6 +250,7 @@ fn what_the_deopt_table_refuses() {
         bytecode: 0,
         slot: None,
         reason: 1,
+        inline: vec![],
         values,
     };
     assert_eq!(write(&[]), Ok(vec![0, 0]));

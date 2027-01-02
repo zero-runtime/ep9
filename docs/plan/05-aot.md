@@ -251,10 +251,10 @@ Join rules: [01-front-end](./01-front-end.md). Build and sync: [08-repo](./08-re
 
 **Rules**
 - Zero text relocations. The writer rejects HeapConst. An xtask check enforces this; wasmtime refuses text relocations too [R14].
-- IR heap refs (RootRef, IntrinsicRef, ShapeRef, CellRef, UnitConst; H30) lower to link-table loads, RW cells or unit constants (H34).
+- IR heap refs (RootRef, IntrinsicRef, ShapeRef, CellRef, UnitConst; H30) lower to link-table loads, RW cells or unit constants (H34). [2027-01-01, lane opt-calls:] As built, ShapeRef and CellRef are links in the FEEDBACK cell of the function, filled at an exit (H08:23; row OPT-CALLS).
 - AOT code reaches the isolate through a reserved isolate register. It reaches its isolate's RW data through a reserved unit-data register (x27 / r14; H35-Q9), not pc-relative: the text is one copy per process, the RW data one copy per isolate.
 - Link cells and IC cells are GOT-like. Link cells resolve at load. IC cells fill at first execution. GC rules for them: [03-gc](./03-gc.md).
-- ShapeId immediates appear only for snapshot root shapes (H8). Other shape guards compare the object's ShapeId with an RW cell, like Static Hermes {clazz, slot} entries [R14][R17].
+- ShapeId immediates appear only for snapshot root shapes (H8). Other shape guards compare the object's ShapeId with an RW cell, like Static Hermes {clazz, slot} entries [R14][R17]. [2027-01-01, lane opt-calls:] The word is a link behind the feedback slots, and there is no RW cell (row OPT-CALLS).
 - Realm values come through IntrinsicRef: a load from the current realm's intrinsics table by stable index (H13), never a raw pointer. Text is shared per process; RW data is per isolate (H22).
 - Source is always included: 80 test262 files test Function.prototype.toString [R14] (H5). The .o form uses static registration.
 

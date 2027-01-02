@@ -9,7 +9,7 @@ use ep9_baseline::ops::{UnwindReg, UnwindRow};
 use ep9_opt::OptLayout;
 use ep9_opt::request::{
     ArrayFacts, ContextFacts, CxFacts, FeedbackFacts, FrameFacts, FunctionFacts, ObjectFacts,
-    RtFacts, RuntimeFacts, ValueBits,
+    RtFacts, RuntimeFacts, TlabFacts, ValueBits,
 };
 use ep9_vm::Value;
 use ep9_vm::layout;
@@ -68,6 +68,7 @@ pub(crate) fn layout() -> OptLayout {
         cx: CxFacts {
             budget: layout::CX_BUDGET as u32,
             native_limit: layout::CX_NATIVE_LIMIT as u32,
+            stack_limit: layout::CX_STACK_LIMIT as u32,
             out_fp: layout::CX_OUT_FP as u32,
             out_pc: layout::CX_OUT_PC as u32,
             out_acc: layout::CX_OUT_ACC as u32,
@@ -81,6 +82,7 @@ pub(crate) fn layout() -> OptLayout {
             caller_fp: layout::FP_CALLER_FP as i32,
             return_pc: layout::FP_RETURN_PC as i32,
             callee: layout::FP_CALLEE as i32,
+            argc: layout::FP_ARGC as i32,
             function_info: layout::FP_FUNCTION_INFO as i32,
             new_target: layout::FP_NEW_TARGET as i32,
             context: layout::FP_CONTEXT as i32,
@@ -98,6 +100,11 @@ pub(crate) fn layout() -> OptLayout {
             flag_async_generator: layout::FI_FLAG_ASYNC_GENERATOR,
             flag_class_constructor: layout::FI_FLAG_CLASS_CONSTRUCTOR,
             flag_strict: layout::FI_FLAG_STRICT,
+            size: layout::FI_SIZE as u32,
+            slot_entry: layout::FI_SLOT_ENTRY as u32,
+            push: layout::FI_PUSH_BITS as u32,
+            push_t0: layout::PUSH_T0,
+            direct_entry: layout::DIRECT_ENTRY,
         },
         rt: RtFacts {
             call_any: rt(layout::RT_CALL_ANY),
@@ -112,6 +119,7 @@ pub(crate) fn layout() -> OptLayout {
             deopt_code: rt(layout::RT_DEOPT_CODE),
             call_site: rt(layout::RT_CALL_SITE),
             construct_site: rt(layout::RT_CONSTRUCT_SITE),
+            new_object: rt(layout::RT_NEW_OBJECT),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -137,16 +145,30 @@ pub(crate) fn layout() -> OptLayout {
             frozen: layout::SHAPE_FLAG_FROZEN,
             fields: layout::OBJECT_FIELDS,
             slots_data: layout::SLOTS_DATA,
+            slots_kind: layout::KIND_SLOTS,
             slots_capacity: layout::SLOTS_CAPACITY,
             string_last: layout::KIND_STRING_LAST,
             first_object: layout::KIND_OBJECT,
             function_context: layout::FUNCTION_CONTEXT as u32,
+            function_info: layout::FUNCTION_INFO as u32,
+            function_kind: layout::KIND_FUNCTION,
+            iterator_kind: layout::KIND_ITERATOR,
+            iterator_object: layout::ITERATOR_OBJECT as u32,
+            iterator_next: layout::ITERATOR_NEXT as u32,
+            iterator_gives: layout::ITERATOR_GIVES as u32,
             string_length: layout::STRING_CELL_LENGTH,
             bigint: layout::KIND_BIGINT,
             bigint_length: layout::BIGINT_CELL_LENGTH,
             validity_state: layout::VALIDITY_STATE,
             validity_valid: layout::VALIDITY_VALID,
             realm_lexical: layout::REALM_GLOBAL_LEXICAL,
+        },
+        tlab: TlabFacts {
+            cursor: layout::HEAP_TLAB_CURSOR as u32,
+            limit: layout::HEAP_TLAB_LIMIT as u32,
+            page: layout::HEAP_PAGE_LOG2,
+            bits: layout::HEAP_VO_BITS as u32,
+            header: layout::NEW_OBJECT_HEADER,
         },
         array: ArrayFacts {
             kind: layout::KIND_ARRAY,
@@ -185,6 +207,7 @@ pub(crate) fn layout() -> OptLayout {
             site_argc_shift: layout::CALL_SITE_ARGC_SHIFT,
             site_low_bits: layout::CALL_SITE_LOW_BITS,
             construct_stub: layout::CONSTRUCT_FRAME_STUB as u32,
+            inline_room: layout::INLINE_ROOM,
         },
         construct_text: layout::construct_text(),
     }

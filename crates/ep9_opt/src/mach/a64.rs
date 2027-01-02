@@ -26,8 +26,8 @@ use ep9_masm::{Arch, Assembler, CodeDesc, Form, Label, Target};
 
 use super::enc_a64 as n;
 use super::{
-    Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, RtArg, Src, Src64, This,
-    ValueBits, bool_base, halves,
+    Bits, Fp, Gp, Mach, MachError, MachResult, Machine, Needs, Out, Place, Room, RtArg, Src, Src64,
+    This, ValueBits, bool_base, halves,
 };
 use crate::ir::{Cond, FloatFn, FloatOp, Int32Op, Op, Repr};
 use crate::product::{UnwindReg, UnwindRow};
@@ -86,6 +86,7 @@ pub static MACHINE: Machine = Machine {
     info: Gp(11),
     back: Gp(15),
     vm_fp: VM_FP,
+    call: [Gp(13), Gp(10), Gp(11), Gp(9), Gp(12)],
     spill_bias: 384,
     needs,
 };
@@ -99,7 +100,22 @@ fn needs(op: &Op) -> Needs {
         | Op::LoadContextSlot { .. }
         | Op::StoreField { .. }
         | Op::StoreCases { .. }
+        | Op::StoreContextSlot { .. }
         | Op::AddField { .. } => Needs {
+            gp_temps: 2,
+            ..Needs::NONE
+        },
+        // New objects.
+        Op::NewObject { .. } | Op::CheckPrototype { .. } => Needs {
+            gp_temps: 2,
+            ..Needs::NONE
+        },
+        Op::InitField { .. } | Op::CheckKnown(_) => Needs {
+            gp_temps: 1,
+            ..Needs::NONE
+        },
+        // Calls of functions that the unit names.
+        Op::CheckTarget(_) | Op::IsTarget(_) | Op::CheckIter => Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
@@ -818,6 +834,11 @@ impl Mach for A64 {
         self.put(n::str_w(src, rn, o))
     }
 
+    fn store32(&mut self, src: Gp, p: Place) -> MachResult {
+        let (rn, o) = self.scaled(p, 4)?;
+        self.put(n::str_w(src, rn, o))
+    }
+
     fn heap_const(&mut self, dst: Gp, index: u32) -> MachResult {
         let label = match self.cells.iter().find(|c| c.0 == index) {
             Some(c) => c.1,
@@ -851,6 +872,42 @@ impl Mach for A64 {
         Ok(())
     }
 
+    fn budget_inc(&mut self, budget: u32) -> MachResult {
+        self.mem(true, X17, XCX, i64::from(budget))?;
+        self.put(e::add_imm(X17, X17, 1, false))?;
+        self.mem(false, X17, XCX, i64::from(budget))
+    }
+    fn br_above(&mut self, a: Gp, p: Place, to: Label) -> MachResult {
+        let (rn, o) = self.base(p)?;
+        self.mem(true, X16, rn, o)?;
+        self.put(e::cmp(x(a)?, X16, Shift::NONE))?;
+        self.b(Flag::Hi, to)
+    }
+    fn direct_call(&mut self, _off: u32, vector: Option<u32>, way: Label) -> MachResult {
+        self.imm64(Gp(0), self.v.undefined)?;
+        self.asm
+            .a64(e::bl(0)?, Form::A64Branch26, Target::Local(way))?;
+        self.marker(vector)
+    }
+    fn direct_way(&mut self, native: u64, [fp, pc]: [i32; 2], direct: u32) -> MachResult {
+        let [_, place, _, t, entry] = MACHINE.call;
+        if pc != fp + 8 {
+            return Err(MachError::Range);
+        }
+        self.logic(EOR, x(t)?, XFP, native, X17)?;
+        self.logic(EOR, X17, X30, native, X16)?;
+        // 1 store pair: the return loads both with 1 load pair (`push_site` of the VM).
+        self.put(e::stp(
+            x(t)?,
+            X17,
+            x(place)?,
+            i64::from(fp),
+            PairMode::Offset,
+        ))?;
+        self.mov(VM_FP, place)?;
+        self.add_imm(entry, direct)?;
+        self.put(e::br(x(entry)?))
+    }
     fn untag_native(&mut self, r: Gp, offset: u64) -> MachResult {
         self.logic(EOR, x(r)?, x(r)?, offset, X17)
     }
@@ -1208,6 +1265,21 @@ impl Mach for A64 {
         self.bind(good)
     }
 
+    fn br_none_ic(&mut self, p: Place, any: &[u32], out: Label) -> MachResult {
+        let (last, first) = any.split_last().ok_or(MachError::Range)?;
+        self.load32(G16, p)?;
+        let good = self.new_label();
+        for &w in first {
+            self.load_ic(G17, w)?;
+            self.cmp32(G16, Src::Reg(G17))?;
+            self.b(Flag::Eq, good)?;
+        }
+        self.load_ic(G17, *last)?;
+        self.cmp32(G16, Src::Reg(G17))?;
+        self.b(Flag::Ne, out)?;
+        self.bind(good)
+    }
+
     fn br_number(&mut self, v: Gp, when: bool, to: Label) -> MachResult {
         // The sum of [`Mach::check_number`]: it has a carry for each number.
         self.tag()?;
@@ -1294,6 +1366,19 @@ impl Mach for A64 {
 
     // ---- address ----
 
+    fn add_signed(&mut self, r: Gp, by: i32) -> MachResult {
+        if by >= 0 {
+            return if by == 0 {
+                Ok(())
+            } else {
+                self.add_imm(r, by as u32)
+            };
+        }
+        self.imm(X17, i64::from(by) as u64)?;
+        let r = x(r)?;
+        self.put(e::add(r, r, X17, Shift::NONE))
+    }
+
     fn add_imm(&mut self, r: Gp, imm: u32) -> MachResult {
         let r = x(r)?;
         if imm <= 0xfff {
@@ -1336,6 +1421,30 @@ impl Mach for A64 {
         self.put(e::subs_imm(X17, X17, 1, false))?;
         self.mem(false, X17, XCX, i64::from(budget))?;
         self.b(Flag::Le, poll)
+    }
+
+    fn alloc_cell(&mut self, room: &Room, dst: Gp, temps: (Gp, Gp), slow: Label) -> MachResult {
+        let (rd, t, u) = (x(dst)?, x(temps.0)?, x(temps.1)?);
+        self.put(e::ldr(X17, XCX, i64::from(room.heap)))?;
+        self.put(e::ldr(t, X17, i64::from(room.cursor)))?;
+        self.put(e::ldr(u, X17, i64::from(room.limit)))?;
+        self.put(e::add_imm(X16, t, room.size, false))?;
+        self.put(e::cmp(X16, u, Shift::NONE))?;
+        self.b(Flag::Hi, slow)?;
+        self.put(e::str(X16, X17, i64::from(room.cursor)))?;
+        self.put(e::mov(rd, t))?;
+        // The word of its bit: 64 bits stand for 512 bytes.
+        let inside = (1u64 << room.page) - 1;
+        self.put(e::and_imm(t, rd, !inside))?;
+        self.put(e::lsr_imm(u, rd, 9))?;
+        self.put(e::and_imm(u, u, inside >> 9))?;
+        self.put(e::add(t, t, u, Shift::Lsl(3)))?;
+        self.put(e::ldr(X16, t, i64::from(room.bits)))?;
+        self.put(e::lsr_imm(u, rd, 3))?;
+        self.imm(X17, 1)?;
+        self.put(n::lslv(G17, G17, temps.1))?;
+        self.put(e::orr(X16, X16, X17, Shift::NONE))?;
+        self.put(e::str(X16, t, i64::from(room.bits)))
     }
 
     fn barrier(

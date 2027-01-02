@@ -6,12 +6,12 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::LAYOUT;
-use common::check::{A, A::*, Trained, trained_live};
-use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH, METHODS, Row};
+use common::check::{A, A::*, Trained, trained, trained_live};
+use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH, METHODS, NEWS, Row};
 use common::t0::Out;
 use ep9_opt::build::leaf::{MOST, MOST_IN_ALL, TRIES};
 use ep9_opt::ir::{Graph, Op};
-use ep9_opt::request::{Callee, CompileRequest, Inlinee, LiveAccess, LiveIds};
+use ep9_opt::request::{Callee, CompileRequest, Control, Inlinee, LiveAccess, LiveIds};
 use ep9_opt::{build, cfg};
 
 /// The calls and the generic steps of a graph.
@@ -64,6 +64,12 @@ fn small_functions() {
     all(LEAVES);
 }
 
+/// `new` with no call: `build/make.rs`.
+#[test]
+fn new_objects() {
+    all(NEWS);
+}
+
 #[test]
 fn methods() {
     all(METHODS);
@@ -72,6 +78,24 @@ fn methods() {
 #[test]
 fn getters_and_setters() {
     all(ACCESSORS);
+}
+
+/// Rule L10: with no live ids, as in a unit, a function has its body in the graph by its number.
+#[test]
+fn bodies_of_a_unit() {
+    let mut with = 0;
+    for (src, train, more, _) in [LEAVES, METHODS].into_iter().flatten() {
+        trained(src, 1, train, |t| {
+            let (g, _) = t.graph();
+            with += usize::from(!g.bodies.is_empty());
+            let by_cell = |op| matches!(op, Op::CheckIs(_) | Op::Is(_) | Op::ContextOf(_));
+            assert!(!g.order().any(|n| by_cell(g.node(n).op)), "{src}\n{g}");
+            the_slots(&g, src);
+            t.check(train);
+            t.check(more);
+        });
+    }
+    assert!(with > 20, "{with} programs have a body");
 }
 
 /// Rules B4, B8, L8 and T11: the graph does not leave for what T0 did in the training, but for a run that ends
@@ -372,6 +396,92 @@ fn which_functions_are_leaves() {
         seen.contains(&MOST) && seen.contains(&(MOST + 1)),
         "{seen:?}"
     );
+}
+
+/// The state of a body with a frame has an offset of its own function: it is no state of the loop behind the call,
+/// whatever offset that one has (rule V8 of `ir/verify.rs`).
+#[test]
+fn a_body_with_a_frame_ahead_of_a_loop() {
+    let mut layout = LAYOUT;
+    layout.runtime.inline_room = 64;
+    layout.rt.call_site = 26;
+    let train: &[&[A]] = &[&[N(5.0)]];
+    let (mut same, mut frames) = (0, 0);
+    for pad in 0..24 {
+        let src = format!(
+            "function f(n) {{ {} let s = g(n); for (let i = 0; i < n; i++) s = s + i; return s; }} function g(a) {{ let p = new P(a); let b = a * 2; let q = new P(b); return a + b; }} class P {{ x; constructor(x) {{ this.x = x; }} }}",
+            "n = n + 1;".repeat(pad)
+        );
+        trained_live(&src, 1, train, |t| {
+            t.with(
+                |_| (),
+                |req| {
+                    let mut list = req.inlinees.to_vec();
+                    let mut live = list[0].live.cloned().expect("live ids");
+                    live.news.clear();
+                    list[0].live = Some(&live);
+                    let req = CompileRequest {
+                        inlinees: &list,
+                        control: Control::Threaded,
+                        layout: &layout,
+                        ..*req
+                    };
+                    let cfg = cfg::build(&req).expect("blocks");
+                    let mut g = build::build(&req, &cfg).expect("a graph");
+                    frames += g.inlines.len();
+                    let at: BTreeSet<u32> = (g.order().filter_map(|n| g.frame_of(n)))
+                        .filter(|s| s.inline.is_some())
+                        .map(|s| s.bc)
+                        .collect();
+                    let is = |b: &ep9_opt::ir::Block| b.preds.len() > 1 && at.contains(&b.bc);
+                    same += g.blocks.iter().filter(|b| is(b)).count();
+                    let done = ep9_opt::pass::run(&mut g, &req);
+                    assert!(done.is_ok(), "{pad}: {:?}\n{g}", done.err());
+                },
+            );
+        });
+    }
+    assert!(frames >= 24 && same > 0, "{frames} frames, {same} loops");
+}
+
+/// Rule L12 of `build/call.rs`: a construct that is a call stays in a body only if the function of the body has
+/// its feedback vector.
+#[test]
+fn a_construct_in_a_body_reads_the_feedback_of_its_function() {
+    let src = "function f(x) { return g(x) + 1; } function g(a) { let p = new P(a); return a; } class P { x; constructor(x) { this.x = x; } }";
+    let train: &[&[A]] = &[&[N(5.0)]];
+    trained_live(src, 1, train, |t| {
+        let mut layout = LAYOUT;
+        layout.runtime.inline_room = 64;
+        layout.rt.call_site = 26;
+        let frames = |has_vector: bool, rows: bool| {
+            t.with(
+                |_| (),
+                |req| {
+                    let mut list = req.inlinees.to_vec();
+                    let mut live = list[0].live.cloned().expect("live ids");
+                    if !rows {
+                        live.news.clear();
+                    }
+                    list[0].live = Some(&live);
+                    list[0].has_vector = has_vector;
+                    let req = CompileRequest {
+                        inlinees: &list,
+                        control: Control::Threaded,
+                        layout: &layout,
+                        ..*req
+                    };
+                    let cfg = cfg::build(&req).expect("blocks");
+                    let g = build::build(&req, &cfg).expect("a graph");
+                    (g.inlines.len(), g.bodies.len())
+                },
+            )
+        };
+        assert_eq!(frames(true, false), (1, 0));
+        assert_eq!(frames(false, false), (0, 0));
+        // The text makes the object (`g`, `P` and its fields): nothing reads the vector.
+        assert_eq!(frames(false, true), (0, 3));
+    });
 }
 
 /// The number of the instructions of `leaf`.

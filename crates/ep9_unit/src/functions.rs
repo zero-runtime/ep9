@@ -22,12 +22,15 @@
 //!                    24 fuse_count u16
 //!                    26 reserved u16 = 0   28 osr u32 (rodata offset of its loops; 0: none)
 //!                    32 cpu_required u64 (H35-Q5 bits)   40 resume u32 = 0 (resume map: later)
-//!                    44 reserved u32 = 0
+//!                    44 links u32 (rodata offset of its links; 0: none)
 //!  loops    := u32 length in words, loop*   (the loop headers where a frame of the interpreter can go
-//!                       on in the code, strictly ascending; in the order of the variants, no gap)
+//!                       on in the code, strictly ascending; in the order of the variants, no gap; the links of
+//!                       a variant follow its loops)
 //!  loop     := u32 bytecode offset of the header, u32 offset in the code of the function,
 //!              u32 needs (bit 31: the receiver is a cell; bits 0 to 15: the count of contexts),
 //!              context*
+//!  links    := u32 length in words, u32 word*   (what the links of optimized code are: `ep9_vm`,
+//!              `unit_links.rs`, which reads the words)
 //!  context  := i32 register operand of the first one (i32::MIN: the current context of the frame),
 //!              u32 hops out from there, u32 slots that it has at least
 //! ```
@@ -205,6 +208,9 @@ pub struct Variant {
     pub cpu_required: u64,
     /// Where a loop of the interpreter comes in, by [`LoopEntry::off`].
     pub loops: Vec<LoopEntry>,
+    /// The words of the links of optimized code; empty for a code with none. The codes of the loops of a function
+    /// read the links of the code of the whole function, and have none of their own here.
+    pub links: Vec<u32>,
 }
 
 /// One function of the table.
@@ -238,11 +244,12 @@ pub enum BadTable {
     Text,
     /// A metadata or fuse-list range outside rodata.
     Rodata,
-    /// The loops of a variant are not behind the ones before them, or not in the form of [`loop_words`].
+    /// The loops or the links of a variant are not behind the ones before them, or the loops are not in the form
+    /// of [`loop_words`].
     Loops,
 }
 
-/// The byte size of a table with `entries` entries and `variants` variants, without the loops.
+/// The byte size of a table with `entries` entries and `variants` variants, without the loops and the links.
 pub const fn table_size(entries: usize, variants: usize) -> usize {
     FT_HEADER_SIZE + entries * FT_ENTRY_SIZE + variants * FT_VARIANT_SIZE
 }
@@ -268,18 +275,20 @@ pub fn encode(entries: &[Entry]) -> Vec<u8> {
         b.extend_from_slice(&e.digest);
         first += e.variants.len() as u32;
     }
-    let mut loops: Vec<u32> = Vec::new();
-    let first_loops = table_size(entries.len(), nv);
+    let mut lists: Vec<u32> = Vec::new();
+    let first_list = table_size(entries.len(), nv);
+    let mut list = |words: &[u32]| {
+        if words.is_empty() {
+            return 0;
+        }
+        let at = first_list + 4 * lists.len();
+        lists.push(words.len() as u32);
+        lists.extend(words);
+        at as u32
+    };
     for v in entries.iter().flat_map(|e| &e.variants) {
-        let words = loop_words(&v.loops);
-        let osr = if words.is_empty() {
-            0
-        } else {
-            let at = first_loops + 4 * loops.len();
-            loops.push(words.len() as u32);
-            loops.extend(words);
-            at as u32
-        };
+        let osr = list(&loop_words(&v.loops));
+        let links = list(&v.links);
         b.extend_from_slice(&[v.kind.code(), v.lowering, v.tag, 0]);
         for x in [v.entry, v.text_len, v.meta, v.meta_len, v.fuse_refs] {
             put_u32(&mut b, x);
@@ -288,9 +297,10 @@ pub fn encode(entries: &[Entry]) -> Vec<u8> {
         b.extend_from_slice(&[0; 2]);
         put_u32(&mut b, osr);
         b.extend_from_slice(&v.cpu_required.to_le_bytes());
-        b.extend_from_slice(&[0; 8]);
+        put_u32(&mut b, 0);
+        put_u32(&mut b, links);
     }
-    for w in loops {
+    for w in lists {
         put_u32(&mut b, w);
     }
     b
@@ -321,7 +331,7 @@ pub fn decode(rodata: &[u8], text_len: usize) -> Result<(Vec<Entry>, usize), Bad
     let in_rodata = |at: u32, len: u64| u64::from(at) + len <= rodata.len() as u64;
     let mut entries: Vec<Entry> = Vec::with_capacity(ne);
     let mut first = 0usize;
-    // The end of the loops so far.
+    // The end of the lists so far.
     let mut end = size;
     for i in 0..ne {
         let e = &rodata[FT_HEADER_SIZE + i * FT_ENTRY_SIZE..][..FT_ENTRY_SIZE];
@@ -342,7 +352,7 @@ pub fn decode(rodata: &[u8], text_len: usize) -> Result<(Vec<Entry>, usize), Bad
             let v = &rodata[at..at + FT_VARIANT_SIZE];
             let kind = VariantKind::from_code(v[0]).ok_or(BadTable::Kind)?;
             let reserved =
-                v[3] != 0 || v[26..28].iter().any(|&x| x != 0) || v[40..].iter().any(|&x| x != 0);
+                v[3] != 0 || v[26..28].iter().any(|&x| x != 0) || v[40..44].iter().any(|&x| x != 0);
             if reserved {
                 return Err(BadTable::Reserved);
             }
@@ -358,6 +368,7 @@ pub fn decode(rodata: &[u8], text_len: usize) -> Result<(Vec<Entry>, usize), Bad
                 fuse_count: u16::from_le_bytes([v[24], v[25]]),
                 cpu_required: le_u64(v, 32),
                 loops: Vec::new(),
+                links: Vec::new(),
             };
             if var.text_len == 0 || u64::from(var.entry) + u64::from(var.text_len) > text_len as u64
             {
@@ -376,20 +387,25 @@ pub fn decode(rodata: &[u8], text_len: usize) -> Result<(Vec<Entry>, usize), Bad
             if var.fuse_count == 0 && var.fuse_refs != 0 {
                 return Err(BadTable::Reserved);
             }
-            let osr = le_u32(v, 28);
-            if osr != 0 {
-                if osr as usize != end || !in_rodata(osr, 4) {
+            // The words of the list at `at`, which is the next one.
+            let mut list = |at: u32| {
+                if at == 0 {
+                    return Ok(Vec::new());
+                }
+                if at as usize != end || !in_rodata(at, 4) {
                     return Err(BadTable::Loops);
                 }
                 let len = u64::from(le_u32(rodata, end)) * 4;
-                if len == 0 || !in_rodata(osr, 4 + len) {
+                if len == 0 || !in_rodata(at, 4 + len) {
                     return Err(BadTable::Loops);
                 }
                 let (words, _) = rodata[end + 4..][..len as usize].as_chunks::<4>();
-                let words: Vec<u32> = words.iter().map(|w| u32::from_le_bytes(*w)).collect();
-                var.loops = loops_of(&words, var.text_len).ok_or(BadTable::Loops)?;
                 end += 4 + len as usize;
-            }
+                Ok(words.iter().map(|w| u32::from_le_bytes(*w)).collect())
+            };
+            let loops: Vec<u32> = list(le_u32(v, 28))?;
+            var.loops = loops_of(&loops, var.text_len).ok_or(BadTable::Loops)?;
+            var.links = list(le_u32(v, 44))?;
             variants.push(var);
         }
         let mut digest = [0; 16];

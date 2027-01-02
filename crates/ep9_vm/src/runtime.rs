@@ -219,7 +219,9 @@ impl Shared {
             } else {
                 top
             };
-            debug_assert!(end.addr() >= base.addr() && end.addr() <= self.stack.limit().addr());
+            // T2 code asks for the end of the stack once for a function and the bodies in it.
+            let most = self.stack.limit().addr() + 8 * crate::layout::INLINE_ROOM as usize;
+            debug_assert!(end.addr() >= base.addr() && end.addr() <= most);
             let n = (end.addr() - base.addr()) / 8;
             for i in 0..n {
                 // SAFETY: [base, end) lies inside the stack allocation; every slot below the top

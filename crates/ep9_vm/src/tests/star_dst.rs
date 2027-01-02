@@ -1363,7 +1363,12 @@ fn first_cases() -> [(&'static str, u64, Option<Access>); 5] {
         (
             "oProto",
             int(4),
-            Some(Access::ProtoField { depth: 1, field: 0 }),
+            Some(Access::ProtoField {
+                depth: 1,
+                field: 0,
+                place: ep9_facts::FieldPlace::Inside((crate::object::obj::FIXED / 8) as u16),
+                holds: None,
+            }),
         ),
         ("oMiss", UNDEFINED, Some(Access::Missing { depth: 1 })),
         ("oProxy", int(42), None),

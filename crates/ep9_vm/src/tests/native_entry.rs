@@ -1697,6 +1697,7 @@ fn all_entries(t: &RuntimeTable) -> Vec<(&'static str, usize, usize, usize)> {
         e!(placed_site, RT_PLACED_SITE),
         e!(access_site, RT_ACCESS_SITE),
         e!(deopt_code, RT_DEOPT_CODE),
+        e!(new_object, RT_NEW_OBJECT),
     ]);
     all
 }

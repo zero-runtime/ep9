@@ -622,6 +622,8 @@ const VM_FACTS: &[(&str, &str)] = &[
     ("steps.rs", "use ep9_vm::layout;"),
     ("native.rs", "Cx::unit_function_digests"),
     ("native.rs", "Cx::unit_function_flags"),
+    ("links.rs", "use ep9_vm::{Cx, layout};"),
+    ("links.rs", "Cx::unit_function_flags"),
     ("opt.rs", "use ep9_vm::Cx;"),
     ("opt.rs", "Cx::unit_function_flags"),
 ];
@@ -666,11 +668,11 @@ fn inv_i9_strings_stay_out() {
                 let end = call.find('(').unwrap_or(call.len());
                 assert!(allowed(&call[..end]), "src/{name}:{}: {call}", i + 1);
             }
-            if name == "opt.rs" && code.contains("ep9_opt::compile(") {
-                continue;
-            }
+            // `ep9_opt::compile` takes bytecode.
+            let of_bytecode = |at: usize| name == "opt.rs" && code[..at].ends_with("ep9_opt::");
             compile_calls.extend(
                 code.match_indices("compile(")
+                    .filter(|&(at, _)| !of_bytecode(at))
                     .map(|(at, _)| format!("src/{name}:{}:{}", i + 1, &code[..at])),
             );
         }

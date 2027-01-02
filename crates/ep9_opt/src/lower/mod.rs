@@ -26,6 +26,7 @@
 //! | W8 | The stores of one safepoint are parallel, like moves (rule K7): a store must not write a slot that a later one still reads as a [`Loc::Home`]. [`moves::order`] orders them, and breaks a cycle (two locals that change places) with one more native slot. An exit record has no order: its reader reads every value before it writes one |
 //! | W9 | The accumulator of a slow arm is read below the stores of rule W1. If its only place is the slot of a register that gets another value there, it goes to a native slot first |
 
+mod call;
 pub mod deopt_meta;
 pub mod exit;
 mod memory;
@@ -33,6 +34,8 @@ pub mod moves;
 mod poison;
 mod prop;
 pub mod seams;
+
+use std::collections::BTreeSet;
 
 use ep9_bytecode::Register;
 use ep9_masm::{Arch, Label};
@@ -50,6 +53,7 @@ use crate::request::{CompileRequest, OptLayout, Refusal};
 use exit::ExitSite;
 use memory::Arm;
 use moves::{Step, needs_slot, order};
+use prop::Links;
 use seams::{Seams, Way};
 
 /// The code of `g`: the form of `req.arch` and one generic function over it. The caller fills
@@ -81,6 +85,15 @@ enum Cold {
         n: NodeId,
         back: Label,
     },
+    /// The direct call `n` goes the way of the other calls: from `spent` it gives its budget unit back first.
+    Site {
+        slow: Label,
+        spent: Label,
+        back: Label,
+        n: NodeId,
+    },
+    /// The added field in a body with a frame whose step gave another shape: T0 goes on in that frame.
+    Lost { label: Label, n: NodeId },
     /// An arm of a load or a store.
     Memory { label: Label, arm: Arm },
 }
@@ -111,6 +124,10 @@ struct Lower<'a, M> {
     old_acc: Place,
     /// The code reads the data register.
     data: bool,
+    /// The feedback word of link 0: the live ids of the request are links ([`LiveIds`](crate::request::LiveIds), rule I9).
+    links: Option<Links>,
+    /// The links that the code reads.
+    used: BTreeSet<u32>,
 }
 
 impl<'a, M: Mach> Lower<'a, M> {
@@ -160,11 +177,15 @@ impl<'a, M: Mach> Lower<'a, M> {
             cold: Vec::new(),
             old_acc: Place::Spill(alloc.spills + cycles),
             data: false,
+            links: Links::of(req),
+            used: BTreeSet::new(),
         };
         this.m.bind(text)?;
         let shapes = |n| matches!(g.node(n).op, Op::CheckShape { .. });
         // The text of a construct reads its slot.
-        let data = g.order().any(shapes) || g.sites.iter().any(|s| s.1.new.is_some());
+        let data = g.order().any(shapes)
+            || g.sites.iter().any(|s| s.1.new.is_some())
+            || (this.links.is_some() && g.order().any(|n| prop::has_link(g.node(n).op)));
         this.data = data;
         this.seams.enter(&mut this.m, data)?;
         for b in g.block_ids() {
@@ -196,6 +217,7 @@ impl<'a, M: Mach> Lower<'a, M> {
             osr: req.osr.zip(this.seams.way_in).into_iter().collect(),
             exits: this.sites.len() as u32,
             spills: alloc.spills + extra,
+            links: this.used.union(&g.counted).copied().collect(),
             stats: Default::default(),
             desc: this.m.finish()?,
         })
@@ -471,6 +493,7 @@ impl<'a, M: Mach> Lower<'a, M> {
                 | Op::IsNullish
                 | Op::RefEqual
                 | Op::Is(_)
+                | Op::IsTarget(_)
                 | Op::BoolNot
         );
         if !test {
@@ -535,9 +558,10 @@ impl<'a, M: Mach> Lower<'a, M> {
             }
             Op::Is(cell) => {
                 let (a, t) = (self.gp(c, 0)?, self.temp(c)?);
-                self.m.heap_const(t, cell)?;
+                self.live_cell(t, cell)?;
                 self.m.br_eq64(a, Src64::Reg(t), when, to)?;
             }
+            Op::IsTarget(function) => self.br_target(c, function, when, to)?,
             Op::BoolNot => {
                 let a = self.gp(c, 0)?;
                 self.m.br_bool(a, !when, to)?;
@@ -599,9 +623,25 @@ impl<'a, M: Mach> Lower<'a, M> {
             }
             Op::ContextOf(cell) => {
                 let dst = self.out(n)?;
-                self.m.heap_const(dst, cell)?;
+                self.live_cell(dst, cell)?;
                 self.m
                     .load64(dst, near(dst, self.l.object.function_context)?)?;
+            }
+            // Calls of functions that the unit names.
+            Op::FunctionContext => self.function_context(n)?,
+            Op::ConstOf(i) => self.const_of(n, i)?,
+            Op::CheckTarget(function) => self.check_target(n, function)?,
+            Op::CheckIter => self.check_iter(n)?,
+            // No node takes it (`build/iter.rs`).
+            Op::IterResult => {}
+            Op::IsTarget(_) => {
+                let (dst, no, done) = (self.out(n)?, self.m.new_label(), self.m.new_label());
+                self.br_test(n, false, no)?;
+                self.m.imm32(dst, 1)?;
+                self.m.jmp(done)?;
+                self.m.bind(no)?;
+                self.m.imm32(dst, 0)?;
+                self.m.bind(done)?;
             }
             Op::UnitConst(i) => {
                 let dst = self.out(n)?;
@@ -713,7 +753,7 @@ impl<'a, M: Mach> Lower<'a, M> {
             }
             Op::Is(cell) => {
                 let (dst, a, t) = (self.out(n)?, self.gp(n, 0)?, self.temp(n)?);
-                self.m.heap_const(t, cell)?;
+                self.live_cell(t, cell)?;
                 self.m.set_eq64(dst, a, Src64::Reg(t))?;
             }
             Op::BoolNot => {
@@ -756,6 +796,11 @@ impl<'a, M: Mach> Lower<'a, M> {
             Op::LoadElement { .. } => self.load_element(n)?,
             Op::StoreElement { .. } => self.store_element(n)?,
             Op::LoadContextSlot { depth, index } => self.context_slot(n, depth, index)?,
+            Op::StoreContextSlot {
+                depth,
+                index,
+                barrier,
+            } => self.store_context(n, depth, index, barrier)?,
             Op::StringLength => {
                 let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
                 self.m.load32(dst, near(a, self.l.object.string_length)?)?;
@@ -767,6 +812,16 @@ impl<'a, M: Mach> Lower<'a, M> {
                 from: _, to, at, ..
             } => self.add_field(n, to, at)?,
 
+            // New objects.
+            Op::NewObject {
+                shape,
+                size,
+                capacity,
+            } => self.new_object(n, shape, capacity, size)?,
+            Op::InitField { at } => self.init_field(n, at)?,
+            Op::CheckKnown(id) => self.check_known(n, id)?,
+            Op::CheckPrototype { offset, value } => self.check_prototype(n, offset, value)?,
+
             Op::Step { entry, .. } => {
                 self.step_call(n, entry)?;
                 let label = self.m.new_label();
@@ -774,13 +829,22 @@ impl<'a, M: Mach> Lower<'a, M> {
                     .br_eq64(self.machine.acc, Src64::Imm(0), true, label)?;
                 self.cold.push(Cold::Zero {
                     label,
-                    off: node.bc,
+                    off: self.off(n),
                 });
+                self.leave_frames(n)?;
             }
             Op::CallAny if let Some(site) = self.g.site(n) => {
                 self.sync(n)?;
                 self.site_call(n, site)?;
                 self.poison_registers(n)?;
+                if self.up(n)? != 0 {
+                    self.leave_frames(n)?;
+                    if self.data {
+                        let mut free = self.machine.gp.iter().filter(|&&r| r != self.machine.acc);
+                        let t = *free.next().ok_or(Refusal::Emit)?;
+                        self.seams.data(&mut self.m, t)?;
+                    }
+                }
             }
             Op::CallAny => {
                 self.sync(n)?;
@@ -789,15 +853,18 @@ impl<'a, M: Mach> Lower<'a, M> {
                     true => RtArg::Imm(v.undefined),
                     false => RtArg::Reg(self.gp(n, 0)?),
                 };
-                self.m.call_rt(self.l.rt.call_any, node.bc, arg)?;
+                let used = self.used(n)?;
+                self.enter_frames(n, &used)?;
+                self.m.call_rt(self.l.rt.call_any, self.off(n), arg)?;
                 self.poison_registers(n)?;
                 let label = self.m.new_label();
                 self.m
                     .br_eq64(self.machine.acc, Src64::Imm(0), true, label)?;
                 self.cold.push(Cold::Throw {
                     label,
-                    off: node.bc,
+                    off: self.off(n),
                 });
+                self.leave_frames(n)?;
             }
             Op::Poll { .. } if self.req.tests.no_poll => {}
             Op::Poll { .. } => {
@@ -827,8 +894,28 @@ impl<'a, M: Mach> Lower<'a, M> {
 
     /// The call of rule L9 of `build/call.rs`. Its operands are in the frame.
     fn site_call(&mut self, n: NodeId, site: &Site) -> Result<(), Refusal> {
+        let used = self.used(n)?;
+        self.enter_frames(n, &used)?;
+        let inline = self.g.frame_of(n).and_then(|s| s.inline);
+        let inline = inline.and_then(|i| self.g.inlines.get(i as usize));
+        // The text of a construct reads the feedback of the function that calls.
+        if inline.is_some() && site.new.is_some() {
+            let mut free = self.machine.gp.iter().filter(|r| !used.contains(r));
+            let t = *free.next().ok_or(Refusal::Emit)?;
+            self.seams.data(&mut self.m, t)?;
+        }
+        // The registers of the frame that calls.
+        let registers = inline.map_or(self.g.register_count, |f| f.registers);
+        if let Some(d) = &site.direct {
+            return self.direct_call(n, site, d, registers);
+        }
+        self.site_way(n, site, registers)
+    }
+
+    /// The call of `site` by the shared text, in the frame that the frame register names.
+    fn site_way(&mut self, n: NodeId, site: &Site, registers: u32) -> Result<(), Refusal> {
         let (l, argc) = (self.l, site.args.len() as u32);
-        let mut above = self.g.register_count + argc + 1 + l.frame.header_words;
+        let mut above = registers + argc + 1 + l.frame.header_words;
         let mut limit = argc << l.runtime.site_argc_shift | l.runtime.site_low_bits;
         let this = match (site.new, site.this) {
             (Some(slot), _) => {
@@ -841,6 +928,7 @@ impl<'a, M: Mach> Lower<'a, M> {
             (None, None) => This::Bits(l.values.undefined),
         };
         let args: Vec<i32> = site.args.iter().map(|&r| l.frame.slot(r)).collect();
+        let off = self.off(n);
         self.seams.site(
             &mut self.m,
             &mach::Site {
@@ -850,7 +938,7 @@ impl<'a, M: Mach> Lower<'a, M> {
                 this,
                 args: &args,
                 limit,
-                off: self.g.node(n).bc,
+                off,
                 vector: self.data.then_some(l.function.vector),
             },
         )
@@ -869,7 +957,9 @@ impl<'a, M: Mach> Lower<'a, M> {
             StepEntry::Number => self.l.rt.family_number,
             StepEntry::Access => self.l.rt.family_access,
         };
-        self.m.call_rt(entry, self.g.node(n).bc, arg)?;
+        let used = self.used(n)?;
+        self.enter_frames(n, &used)?;
+        self.m.call_rt(entry, self.off(n), arg)?;
         self.poison_registers(n)
     }
 
@@ -912,16 +1002,45 @@ impl<'a, M: Mach> Lower<'a, M> {
                 self.moves(&self.alloc(n).saves)?;
                 self.sync(n)?;
                 let arg = RtArg::Imm(u64::from(slot) | self.l.runtime.poll_bit);
-                self.m.call_rt(self.l.rt.poll_loop, node.bc, arg)?;
+                self.enter_frames(n, &[])?;
+                self.m.call_rt(self.l.rt.poll_loop, self.off(n), arg)?;
                 let threw = self.m.new_label();
                 self.m
                     .br_eq64(self.machine.acc, Src64::Imm(0), true, threw)?;
                 self.cold.push(Cold::Throw {
                     label: threw,
-                    off: node.bc,
+                    off: self.off(n),
                 });
+                self.leave_frames(n)?;
                 self.restore(n)?;
                 Ok(self.m.jmp(back)?)
+            }
+            Cold::Site {
+                slow,
+                spent,
+                back,
+                n,
+            } => {
+                let site = self.g.site(n).ok_or(Refusal::Emit)?;
+                let inline = self.g.frame_of(n).and_then(|s| s.inline);
+                let inline = inline.and_then(|i| self.g.inlines.get(i as usize));
+                let registers = inline.map_or(self.g.register_count, |f| f.registers);
+                self.m.bind(spent)?;
+                self.m.budget_inc(self.l.cx.budget)?;
+                self.m.bind(slow)?;
+                self.site_way(n, site, registers)?;
+                Ok(self.m.jmp(back)?)
+            }
+            Cold::Lost { label, n } => {
+                self.m.bind(label)?;
+                let Op::AddField { next, .. } = self.g.node(n).op else {
+                    return Err(Refusal::Emit);
+                };
+                // The step is done, and the frames are whole.
+                let up = self.up(n)?;
+                self.m.add_signed(self.machine.vm_fp, up)?;
+                self.m.imm64(self.machine.acc, self.l.values.undefined)?;
+                self.seams.out(&mut self.m, Way::At(next))
             }
             Cold::Memory { label, arm } => {
                 self.m.bind(label)?;

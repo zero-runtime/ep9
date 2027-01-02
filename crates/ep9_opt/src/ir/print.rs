@@ -17,7 +17,7 @@ use core::fmt;
 use ep9_facts::FunctionRef;
 
 use super::analysis::Analysis;
-use super::{Get, Graph, NodeId, Op, Repr};
+use super::{CellRef, Get, Graph, NodeId, Op, Repr};
 
 impl fmt::Display for Graph {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -68,8 +68,12 @@ impl fmt::Display for Graph {
                 FunctionRef::Builtin(id) => writeln!(f, "@{bc} is builtin {id:#x}")?,
             }
         }
-        for (i, w) in self.cells.iter().enumerate() {
-            writeln!(f, "c{i} word {w}")?;
+        for i in 0..self.cells.len() {
+            match self.word(CellRef::at(i)) {
+                Some((Some(of), w)) => writeln!(f, "c{i} word {w} of function {of}")?,
+                Some((None, w)) => writeln!(f, "c{i} word {w}")?,
+                None => writeln!(f, "c{i} no word")?,
+            }
         }
         for (i, s) in self.shapes.iter().enumerate() {
             write!(f, "s{i} {}", s.desc.kind.name())?;

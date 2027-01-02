@@ -719,7 +719,7 @@ records 9
   f0 slot 0 Call flags={}: count=0 uninitialized [] result={}
   f0 slot 1 BinaryOp flags={}: {int32}
   f0 slot 2 CompareOp flags={}: {int32}
-  f0 slot 3 LoadGlobal flags={}: bindings={data-property} values={}
+  f0 slot 3 LoadGlobal flags={}: bindings={data-property} at=slots+14 values={}
   f0 slot 5 LoadNamed flags={}: monomorphic [s1 own-field 0] values={}
   f0 slot 6 StoreNamed flags={}: monomorphic [s0 add-field s1 0] values={}
   f0 slot 11 JumpLoop flags={}: back-edges=1

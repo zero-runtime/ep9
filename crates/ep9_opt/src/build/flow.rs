@@ -17,19 +17,20 @@
 //! | W3 | A merge makes a phi only where two edges have different JS values. A loop header gets a phi for each live register that an instruction between the header and its last back edge writes |
 //! | W4 | A phi takes the narrowest form of the value that the edge knows. The phi of a merge gets the form that holds all of them ([`repr::join`]) |
 //! | W6 | The blocks of a body (`leaf.rs`) are made in the middle of the work, so they come after all others. At the end each of them gets its place right after the block of its call: every edge but a back edge goes to a later block again. A body in a body has its blocks between the first ones and the last one of the outer body, so a call can have more than one range |
+//! | W7 | A `SwitchOnSmi` (each `finally`, and so each `for..of`) on an int32 is a chain of compares, in the order of its cases. On a constant it is a jump, and a case that no path reaches has no code: this is the way out of a `for..of` that has no `break` and no `return` |
 //! | W7 | The stores of a body that wait (rule T2 of `leaf.rs`) go over an edge with the memo. Where another path comes in too, they go into the block of the edge |
 //! | W5 | The form and the type of a loop phi are not known before the body is built: it is `Tagged`, and until [`Graph::settle`] its type is `TOP`. `learn.rs` can give it a form for a second round, with a check of its first value above the loop |
 
 use crate::cfg::Cfg;
 use crate::effects::{self, Fallback};
-use crate::ir::{BlockId, FrameState, Graph, JsValue, NodeId, Op, RegRange, Repr, Trust, Ty};
+use crate::ir::{BlockId, Cond, FrameState, Graph, JsValue, NodeId, Op, RegRange, Repr, Trust, Ty};
 use crate::pass::{forms, repr};
 use crate::request::{CompileRequest, Refusal};
 
-use super::Builder;
 use super::env::Env;
 use super::learn::Hint;
 use super::memo::Memo;
+use super::{Builder, Done};
 
 /// An edge into a block: what holds at its end.
 #[derive(Debug)]
@@ -80,7 +81,7 @@ pub struct Flow {
     /// By bytecode block.
     places: Vec<Place>,
     /// The bytecode block that is built.
-    at: usize,
+    pub(super) at: usize,
     /// What each instruction writes.
     writes: Vec<RegRange>,
 }
@@ -197,6 +198,9 @@ impl<'a> Builder<'a> {
             work: Default::default(),
             late: Vec::new(),
             ints: Vec::new(),
+            iter: None,
+            made: None,
+            sure: true,
         })
     }
 
@@ -450,6 +454,41 @@ impl<'a> Builder<'a> {
         self.ended = true;
         self.link(yes)?;
         self.link(no)
+    }
+
+    /// Rule W7: the switch of the bytecode block on the accumulator. Successor 0 is the next instruction, and
+    /// the others are the cases.
+    pub(super) fn switch(&mut self) -> Result<Done, Refusal> {
+        let insn = self.insn()?;
+        let cases = self.cfg.blocks[self.flow.at].succs.len().saturating_sub(1);
+        let v = self.acc()?;
+        let Some(v) = self.known_int32(v) else {
+            return Ok(Done::Generic);
+        };
+        let base = i64::from(insn.signed(1));
+        if let Some(bits) = self.g.const_value(v) {
+            let k = usize::try_from(i64::from(bits as u32 as i32) - base).ok();
+            let k = k.filter(|&k| k < cases);
+            self.jump(k.map_or(0, |k| k + 1))?;
+            return Ok(Done::Typed);
+        }
+        let (from, first) = (self.block, self.g.blocks.len() as u32);
+        let bc = self.bc();
+        for k in 0..cases {
+            let Ok(case) = i32::try_from(base + k as i64) else {
+                break;
+            };
+            let case = self.int(case);
+            let is = self.op(Op::CompareInt32(Cond::Eq), &[v, case]);
+            self.g.push(self.block, bc, Op::Branch, &[is]);
+            self.link(k + 1)?;
+            let next = self.add_block(bc);
+            self.g.add_edge(self.block, next);
+            self.block = next;
+        }
+        self.jump(0)?;
+        self.after.push((from, first..self.g.blocks.len() as u32));
+        Ok(Done::Typed)
     }
 
     /// The edge from the block, which has its terminator, to successor `k` of the bytecode block.

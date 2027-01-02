@@ -914,7 +914,7 @@ impl Gen {
         let all = self.env.iter().flatten().chain(&self.params);
         let homes: Vec<JsValue> = all.map(|&v| js(v)).collect();
         self.open
-            .retain(|&v| g.const_value(v).is_some() || homes.contains(&js(v)));
+            .retain(|&v| g.const_node(v) || homes.contains(&js(v)));
     }
 
     fn in_loop(&self) -> bool {

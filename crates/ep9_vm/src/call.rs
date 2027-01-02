@@ -1893,7 +1893,7 @@ unsafe fn forward_frame_in(
     arg: impl Fn(*mut u64, u32) -> u64 + Copy,
 ) -> Option<(*mut u64, *const u8)> {
     use crate::builtins::IntrinsicId;
-    if cx.budget <= 1 || ANY_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+    if cx.budget <= 1 || any_fast_paths_off() {
         return None;
     }
     let apply = callee == realm_intrinsic(cx, IntrinsicId::FunctionPrototypeApply)?;
@@ -2119,69 +2119,63 @@ fn realm_intrinsic(cx: &Cx, id: crate::builtins::IntrinsicId) -> Option<u64> {
 // `Isolate`. While no isolate has turned them off, the test is one relaxed load.
 
 /// True while some isolate of the process has its human fast paths off.
+#[cfg(not(test))]
 static ANY_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The `Runtime::id` of every isolate whose human fast paths are off.
+#[cfg(not(test))]
 static OFF: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
 
-/// The result of `f`, which runs once, when the fast paths of every isolate are on: no isolate can turn them off
-/// before `f` ends. (Another test may have them off for its isolate: this waits.) `f` changes no switch, and the
-/// isolate of the caller has them on. A call in `f` is fine.
+// The tests of this crate run side by side in one process, and some count the calls that a fast path takes. So
+// here each thread has its own switch: an isolate stays on its thread, and no test sees the switch of another.
+#[cfg(test)]
+thread_local! {
+    static ANY_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    static OFF: core::cell::RefCell<Vec<u64>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// The result of `f` on the list of the isolates that have them off.
+fn with_off<R>(f: impl FnOnce(&mut Vec<u64>) -> R) -> R {
+    #[cfg(not(test))]
+    return f(&mut OFF
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner));
+    #[cfg(test)]
+    OFF.with(|off| f(&mut off.borrow_mut()))
+}
+
+/// The result of `f`, for a test that counts fast paths: no isolate of this test has them off.
 #[cfg(test)]
 pub(crate) fn with_all_fast_paths_on<R>(f: impl FnOnce() -> R) -> R {
-    thread_local! {
-        static HELD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-    }
-    /// Also after a panic of `f`: a later test can run on this thread.
-    struct Held;
-    impl Drop for Held {
-        fn drop(&mut self) {
-            HELD.with(|h| h.set(false));
-        }
-    }
-    if HELD.with(|h| h.get()) {
-        return f();
-    }
-    loop {
-        let off = OFF
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if off.is_empty() {
-            HELD.with(|h| h.set(true));
-            let _held = Held;
-            return f();
-        }
-        drop(off);
-        std::thread::yield_now();
-    }
+    assert!(!any_fast_paths_off());
+    f()
 }
 
 /// Whether the human fast paths of `rt`'s isolate are on (the default). Not a GC point.
 #[inline(always)]
 pub(crate) fn human_fast_paths(rt: &Runtime) -> bool {
-    !ANY_OFF.load(std::sync::atomic::Ordering::Relaxed) || !is_off(rt)
+    !any_fast_paths_off() || !is_off(rt)
 }
 
 #[cold]
 #[inline(never)]
 fn is_off(rt: &Runtime) -> bool {
-    OFF.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains(&rt.id)
+    with_off(|off| off.contains(&rt.id))
 }
 
 /// Turns the human fast paths of `rt`'s isolate on or off (`abi::Cx::set_human_fast_paths`).
 /// Not a GC point.
 pub(crate) fn set_human_fast_paths(rt: &Runtime, on: bool) {
-    let mut off = OFF
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    off.retain(|&id| id != rt.id);
-    if !on {
-        off.push(rt.id);
-    }
-    ANY_OFF.store(!off.is_empty(), std::sync::atomic::Ordering::Relaxed);
-    drop(off);
+    with_off(|off| {
+        off.retain(|&id| id != rt.id);
+        if !on {
+            off.push(rt.id);
+        }
+        #[cfg(not(test))]
+        ANY_OFF.store(!off.is_empty(), std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        ANY_OFF.set(!off.is_empty());
+    });
     rt.jobs.renew_direct(rt);
 }
 
@@ -2515,7 +2509,8 @@ impl crate::frame::VmStack {
     /// a callee in T0 and from Rust, and up to 3 from form T code, which writes its own ones behind its DE.
     /// Any other text that writes words right above the registers before a size test (the value of a store,
     /// for a setter) has its room here too: these slots, and not the ones of `GUARD`, are for writes of T1 text.
-    pub(crate) const SITE_ROOM: usize = 256 + HEADER;
+    /// The frames of bodies in optimized text come before them, with no size test of their own.
+    pub(crate) const SITE_ROOM: usize = crate::layout::INLINE_ROOM as usize + 256 + HEADER;
 
     /// All slots past the end that the stack allocates.
     pub(crate) const PAST_END: usize = Self::GUARD + Self::SITE_ROOM;
@@ -2822,7 +2817,10 @@ unsafe fn dispatch_resumed(cx: &mut Cx, fi: &FunctionInfo, fp: *mut u64) -> u64 
 /// [`human_fast_paths`]). Not a GC point.
 #[inline(always)]
 pub(crate) fn any_fast_paths_off() -> bool {
-    ANY_OFF.load(std::sync::atomic::Ordering::Relaxed)
+    #[cfg(not(test))]
+    return ANY_OFF.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    ANY_OFF.get()
 }
 
 /// `max(argc, params)`: the number of argument slots of a new frame of T0.

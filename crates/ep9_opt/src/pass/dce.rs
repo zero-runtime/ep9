@@ -9,6 +9,7 @@
 //! | D1 | A guard stays, also with no use: the instruction that it stands for can throw or run JS when the check fails ([`crate::ir::Op::removable`]) |
 //! | D2 | A state that names a box takes the value in the box: the exit and the sync box it again with no allocation. So a box that only states use goes away |
 //! | D3 | The entry state of a loop header keeps nothing alive: it loses the registers whose values go away (rule G7 of the graph) |
+//! | D4 | The first value of a field of a new object is there as long as the object is ([`Op::InitField`]). So an object that only they use goes away with them |
 
 use crate::ir::analysis::BitSet;
 use crate::ir::{Graph, NodeId, Op};
@@ -28,12 +29,32 @@ pub fn run(g: &mut Graph) -> usize {
     for n in &work {
         marked.insert(n.index());
     }
-    while let Some(n) = work.pop() {
-        let uses: Vec<NodeId> = g.uses(n).collect();
-        for v in uses {
-            if marked.insert(v.index()) {
-                work.push(v);
+    let first = |g: &Graph, n: &NodeId| matches!(g.node(*n).op, Op::InitField { .. });
+    let mut fields: Vec<NodeId> = g.order().filter(|n| first(g, n)).collect();
+    loop {
+        while let Some(n) = work.pop() {
+            let uses: Vec<NodeId> = g.uses(n).collect();
+            for v in uses {
+                if marked.insert(v.index()) {
+                    work.push(v);
+                }
             }
+        }
+        // Rule D4.
+        fields.retain(|&n| {
+            let has = g
+                .node(n)
+                .ins
+                .first()
+                .is_some_and(|o| marked.contains(o.index()));
+            if has {
+                marked.insert(n.index());
+                work.push(n);
+            }
+            !has
+        });
+        if work.is_empty() {
+            break;
         }
     }
     let mut gone = 0;

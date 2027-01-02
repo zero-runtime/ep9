@@ -21,7 +21,7 @@ use ep9_opt::ir::eval::Options;
 use ep9_opt::ir::verify::verify_all;
 use ep9_opt::pass::sync::SyncPlan;
 use ep9_opt::pass::{self, Passed};
-use ep9_opt::request::{Inlinee, TestControls};
+use ep9_opt::request::{Inlinee, Target, TestControls};
 use ep9_opt::{CompileRequest, Refusal, build, cfg};
 
 use super::t0::{Cell, Out, T0};
@@ -227,7 +227,8 @@ impl<'a> Trained<'a> {
                     flags: flags(f),
                     facts: &facts.facts,
                     exited: &self.inside,
-                    live,
+                    live: self.live.then_some(live),
+                    has_vector: true,
                 }
             })
             .collect();
@@ -236,6 +237,10 @@ impl<'a> Trained<'a> {
         req.force = true;
         req.live = self.live.then_some(&facts.ids);
         req.inlinees = &inlinees;
+        if !self.live && !inlinees.is_empty() {
+            // A unit names the function of a body by its number.
+            req.target = Target::Unit { slot: 0 };
+        }
         change(&mut req);
         f(&req)
     }
@@ -299,8 +304,13 @@ impl<'a> Trained<'a> {
         let mut t = self.t0.fresh();
         t.tables.holds = self.t0.facts().holds;
         let args = values(args, &mut t);
+        let first = t.heap.len();
         let out = run(&mut t, &args);
         let mut cells = t.world();
+        if !t.prototypes.is_empty() {
+            // A new object that nobody can see may not be there.
+            cells.truncate(first);
+        }
         cells.retain(|s| !s.starts_with('"'));
         (out, t.log, cells)
     }

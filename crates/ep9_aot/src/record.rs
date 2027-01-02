@@ -11,8 +11,8 @@ use std::sync::Arc;
 use ep9_bytecode::ABI_VERSION;
 use ep9_facts::{
     Access, BinaryHint, BindingSet, CallFacts, CheckedShapes, CompareHint, ElementsKind,
-    ElementsKindSet, FactHeader, FactSnapshot, FactSource, FunctionRef, GlobalFacts, IcState,
-    KeySet, KeyedFacts, KeyedHint, LiteralFacts, MAX_CASES, PropertyCase, PropertyFacts,
+    ElementsKindSet, FactHeader, FactSnapshot, FactSource, FieldPlace, FunctionRef, GlobalFacts,
+    IcState, KeySet, KeyedFacts, KeyedHint, LiteralFacts, MAX_CASES, PropertyCase, PropertyFacts,
     RecordFlags, RecordMeta, SlotFacts, TargetFacts, TypeSet, UnitHash,
 };
 
@@ -132,6 +132,7 @@ impl Recorder {
     pub fn load_global(&mut self, h: &Heap, f: Fun, slot: u32, inside: bool, v: Val) {
         let facts = GlobalFacts {
             bindings: BindingSet::EMPTY,
+            place: FieldPlace::Unknown,
             values: types(h, v),
         };
         if facts.values.is_empty() {
@@ -204,12 +205,22 @@ impl Recorder {
                 // Also a field that a constructor stores on more objects than a value names.
                 match (layouts.layout(h, p, o)?.find(n), h.find(o, n)) {
                     (Some(i), _) if !h.own_accessor(o, n) => Access::OwnField { field: i as u16 },
-                    (_, Found::Proto { depth, holder, .. }) => Access::ProtoField {
+                    (
+                        _,
+                        Found::Proto {
+                            depth,
+                            holder,
+                            cell,
+                        },
+                    ) => Access::ProtoField {
                         depth,
                         field: match h.thing(holder) {
                             Thing::Literal(_) => layouts.layout(h, p, holder)?.find(n)? as u16,
                             _ => place_in_proto(h, holder, n)?,
                         },
+                        // The step knows no cell of the VM.
+                        place: FieldPlace::Unknown,
+                        holds: one_function(h, p, layouts, h.read(cell)),
                     },
                     (_, Found::Accessor(depth, a)) => Access::Getter {
                         depth,
@@ -429,6 +440,17 @@ impl Recorder {
             elements: None,
         };
         self.put(f, slot, SlotFacts::Literal(facts), Val::object(o));
+    }
+}
+
+/// The one function that `v` is.
+fn one_function(h: &Heap, p: &Program<'_>, layouts: &Layouts, v: Val) -> Option<FunctionRef> {
+    match v.objs() {
+        &[o] if v.only_objs() && !v.has(ANY) => match h.thing(o) {
+            Thing::Func(f) => Some(layouts.function(p, f)),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

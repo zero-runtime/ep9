@@ -203,7 +203,7 @@ fn a_method_after_one_that_may_not_be_there_has_no_place_in_the_prototype() {
         )
     };
     let depth = |f: &Option<SlotFacts>| match &property(f).cases[0].access {
-        Access::ProtoField { depth, field } => (*depth, *field),
+        Access::ProtoField { depth, field, .. } => (*depth, *field),
         other => panic!("{other:?}"),
     };
     assert_eq!(depth(&module(&text("")).loads("use", "b")[0]), (1, 2));

@@ -153,6 +153,44 @@ pub struct ShapeDesc {
     pub fields: Vec<FieldHint>,
 }
 
+/// Where a field is in the cells of the object that has it: the word of the object, or the word of its cell of
+/// out-of-line slots. A hint for code that names the field of an object which the facts do not describe: a
+/// holder on a prototype chain, the global object. Such code compares it with the object that it finds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FieldPlace {
+    /// The writer gave none.
+    #[default]
+    Unknown,
+    /// This word of the object, from the start of its cell.
+    Inside(u16),
+    /// This word of its cell of slots, from the start of that cell.
+    Outside(u16),
+}
+
+impl FieldPlace {
+    /// Tag names, indexed by tag byte.
+    pub const TAGS: &'static [&'static str] = &["unknown", "inside", "outside"];
+
+    /// The tag byte and the word; the word of [`FieldPlace::Unknown`] is 0.
+    pub const fn parts(self) -> (u8, u16) {
+        match self {
+            FieldPlace::Unknown => (0, 0),
+            FieldPlace::Inside(w) => (1, w),
+            FieldPlace::Outside(w) => (2, w),
+        }
+    }
+
+    /// The place with these [`FieldPlace::parts`].
+    pub const fn of(tag: u8, word: u16) -> Option<FieldPlace> {
+        match (tag, word) {
+            (0, 0) => Some(FieldPlace::Unknown),
+            (1, w) => Some(FieldPlace::Inside(w)),
+            (2, w) => Some(FieldPlace::Outside(w)),
+            _ => None,
+        }
+    }
+}
+
 /// What a property access did for one receiver shape.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Access {
@@ -167,6 +205,10 @@ pub enum Access {
         depth: u8,
         /// Index into the holder shape's keys.
         field: u16,
+        /// Where the holder has the field.
+        place: FieldPlace,
+        /// The function that the field had when the facts were taken, if it had one with a name.
+        holds: Option<FunctionRef>,
     },
     /// Not found after `depth` prototypes (the load gives `undefined`; `in` gives false).
     Missing {
@@ -222,6 +264,24 @@ impl Access {
         "element",
         "generic",
     ];
+
+    /// The access with no word of the function that the field of a prototype had.
+    pub fn with_no_function(&self) -> Access {
+        match *self {
+            Access::ProtoField {
+                depth,
+                field,
+                place,
+                ..
+            } => Access::ProtoField {
+                depth,
+                field,
+                place,
+                holds: None,
+            },
+            _ => self.clone(),
+        }
+    }
 
     /// The tag byte.
     pub const fn tag(&self) -> u8 {
@@ -305,6 +365,8 @@ pub struct CallFacts {
 pub struct GlobalFacts {
     /// What the name resolved to.
     pub bindings: BindingSet,
+    /// Where the lexical record or the global object has the binding, for a site with one of them.
+    pub place: FieldPlace,
     /// Loaded or stored values.
     pub values: TypeSet,
 }
@@ -740,8 +802,8 @@ impl SlotFacts {
         }
     }
 
-    /// Calls `f` on every function reference: targets, accessors, and the prototypes of every
-    /// shape.
+    /// Calls `f` on every function reference: targets, accessors, methods, and the prototypes of
+    /// every shape.
     pub fn for_each_function(&self, f: &mut impl FnMut(&FunctionRef)) {
         match self {
             SlotFacts::Call(c) => c.callees.targets.iter().for_each(&mut *f),
@@ -760,8 +822,9 @@ impl SlotFacts {
             _ => None,
         } {
             for case in &p.cases {
-                if let Access::Getter { getter: r, .. } | Access::Setter { setter: r, .. } =
-                    &case.access
+                if let Access::Getter { getter: r, .. }
+                | Access::Setter { setter: r, .. }
+                | Access::ProtoField { holds: Some(r), .. } = &case.access
                 {
                     f(r);
                 }
@@ -854,6 +917,7 @@ fn check_property(p: &PropertyFacts, shapes: Shapes<'_>) -> Result<(), FactError
             Access::Getter { getter: r, .. } | Access::Setter { setter: r, .. } => {
                 check_function(r)?;
             }
+            Access::ProtoField { holds: Some(r), .. } => check_function(r)?,
             Access::ProtoField { .. }
             | Access::Missing { .. }
             | Access::ArrayLength

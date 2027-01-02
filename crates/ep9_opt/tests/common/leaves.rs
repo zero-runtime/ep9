@@ -1147,3 +1147,100 @@ pub const LOOPS: &[(&str, &str, &[&[A]])] = &[
         ]],
     ),
 ];
+
+const TWO: &[&[A]] = &[&[N(3.0), N(4.5)]];
+const TWO_MORE: &[&[A]] = &[
+    &[N(1.0), N(2.0)],
+    &[N(0.5), N(-0.0)],
+    &[S("s"), N(1.0)],
+    &[N(1.0), Null],
+    &[POINT, U],
+    &[N(f64::NAN), POINT],
+];
+/// `new` of a small constructor. A name that starts with a capital is one; `P_sum` is a method of the objects of
+/// `P`.
+pub const NEWS: &[Row] = &[
+    (
+        "function f(a, b) { let p = new P(a, b); return p; } function P(x, y) { this.x = x; this.y = y; }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
+    (
+        "function f(a, b) { let p = new P(a, b); return p.x + p.y; } class P { x; y; constructor(x, y) { this.x = x; this.y = y; } }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
+    (
+        "function f(a, b) { let p = new P(a, b); let q = new P(b, a); p.x = q; q.y = 7; return p; } class P { x = 1; y = 2; constructor(x, y) { this.x = x; this.y = y; } }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
+    (
+        "function f(a, b) { let s = 0; for (let i = 0; i < 4; i++) { let p = new P(a, i); s = s + p.sum(); a = p.y; } return s; } function P(x, y) { this.x = x; this.y = y; } function P_sum() { return this.x + this.y; }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
+    (
+        "function f(a, b) { let p = null; for (let i = 0; i < 5; i++) { p = new P(p, i); } return p; } function P(x, y) { this.x = x; this.y = y; }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
+    (
+        "function f(a, b) { return new P(a, b); } function P(x, y) { this.x = x; if (x > 2) { this.y = y; } }",
+        TWO,
+        TWO_MORE,
+        1,
+    ),
+    (
+        "function f(a, b) { return new P(a, b); } function P(x, y) { this.x = x; this.y = this.k; }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
+    (
+        "function f(a, b) { return new P(a, b); } function P(x, y) { this.x = x; this.y = this; }",
+        TWO,
+        TWO_MORE,
+        1,
+    ),
+    (
+        "function f(a, b) { return new P(a, b); } function P(x, y) { this.x = x; return y; }",
+        &[&[N(1.0), N(2.0)]],
+        &[&[N(1.0), POINT], &[N(1.0), U], &[N(1.0), S("t")]],
+        1,
+    ),
+    (
+        "function f(a, b) { return new P(a, b); } function P(x, y) { this.x = x; return 5; }",
+        TWO,
+        TWO_MORE,
+        0,
+    ),
+    (
+        "function f(a, b) { a(b); let p = new P(b, 1); return p.other; } function P(x, y) { this.x = x; this.y = y; }",
+        &[&[F("id"), N(1.0)]],
+        &[
+            &[F("reform"), F("P")],
+            &[F("slow"), F("P")],
+            &[F("extend"), N(1.0)],
+            &[F("spoil"), N(1.0)],
+        ],
+        1,
+    ),
+    (
+        "function f(a, b) { let p = new a(b, 1); return p; } function P(x, y) { this.x = x; this.y = y; } function Q(x, y) { this.y = y; this.x = x; }",
+        &[&[F("P"), N(1.0)]],
+        &[&[F("Q"), N(2.0)], &[F("id"), N(1.0)], &[N(1.0), N(1.0)]],
+        0,
+    ),
+    (
+        "function f(a, b) { let p = new P(a, b); let q = id(p); return p.x + q.x; } function P(x, y) { this.x = x; this.y = y; }",
+        TWO,
+        TWO_MORE,
+        1,
+    ),
+];

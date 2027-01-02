@@ -858,7 +858,8 @@ impl<'a> Scan<'a> {
         let mut saves = Vec::new();
         if op.safepoint() == Safepoint::Cold {
             for l in self.all_regs() {
-                if let Some(value) = file.get(l) {
+                // The register of the result can have a copy of a value that is in another one too.
+                if let Some(value) = file.get(l).filter(|_| Some(l) != out) {
                     self.saved[value.index()] = true;
                     let to = Loc::Spill(value.0);
                     saves.push(Move { value, from: l, to });

@@ -248,12 +248,13 @@ fn month_6_versions() {
 
 /// OBJECT_LAYOUT 7 (spec-temporal B2): the BIGINT kind 9 and its cell. Every other version
 /// stays: IC_LAYOUT 4, VM_LAYOUT 1, FRAME 2, DEOPT_META 0, the builtin ABI 1, the bytecode
-/// ABI 5, Value encoding 1 and FACT_SCHEMA 2 (the BIGINT feedback bits were declared in it).
+/// ABI 5, Value encoding 1 and FACT_SCHEMA 2 (the BIGINT feedback bits were declared in it). FACT_SCHEMA is 3
+/// since the facts have the place of a field and the function in it.
 #[test]
 fn month_7_versions() {
     assert!(black_box(versions::OBJECT_LAYOUT_VERSION) >= 7);
     assert_eq!(ep9_value::encoding::VERSION, 1);
-    assert_eq!(ep9_facts::FACT_SCHEMA_VERSION, 2);
+    assert_eq!(ep9_facts::FACT_SCHEMA_VERSION, 3);
     assert_eq!(crate::kinds::BIGINT.get(), 9);
 }
 
