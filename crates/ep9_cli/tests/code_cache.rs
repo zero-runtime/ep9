@@ -586,6 +586,7 @@ fn inv_f2_flag_ledger() {
         "--force-tier",
         "--tier-report",
         "--jitless",
+        "--hybrid",
         // The front end of eval and Function texts, which are never stored.
         "--lazy-eval",
         "--eval-recognizer",

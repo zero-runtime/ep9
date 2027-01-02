@@ -13,6 +13,7 @@ Does ahead-of-time code in ep9 work? One command gives the answer, for each prog
 ```sh
 node tools/aot-gate/run.mjs --ep9 target/release/ep9 --ep9c <ep9c of the same commit> --programs short
 node tools/aot-gate/random.mjs --ep9 .. --ep9c .. --programs-tool <random_programs> --facts-tool <wrong_facts>
+node tools/aot-gate/debugger.mjs --ep9 .. --ep9c ..   # a debug client comes while the code of a unit runs
 node tools/aot-gate/selftest.mjs      # each fault of a stand-in of ep9 is seen; no build
 ```
 
@@ -50,6 +51,12 @@ load-stats: native-opt 4                                  of the 9, with optimiz
 load-stats: native-loops 2                                loops where a frame that left went on in optimized code
 load-stats: native-exits 1                                failed checks of optimized code
 ```
+
+## The hybrid modes
+
+`hybrid` and `hybrid-t1` run a unit with the JIT beside it (`--hybrid`). There the counter of the unit decides: a run in
+which only the JIT made code has not proven the mode. The random test runs each native unit in them too, also with the
+forced tiers, where each function that has no optimized code of its unit goes through the JIT.
 
 ## The programs
 

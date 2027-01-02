@@ -29,6 +29,8 @@ opt-both proxy NO-NATIVE no function gets optimized code
 baseline-facts classes NOT-PROVEN no function with code, and then ep9 prints no counter
 opt-facts classes NOT-PROVEN no function with code, and then ep9 prints no counter
 opt-both classes NOT-PROVEN no function with code, and then ep9 prints no counter
+hybrid classes NOT-PROVEN no function with code, and then ep9 prints no counter
 
 # A unit with more than 256 KB of bytecode that gains gets no native code without the facts of a run.
 baseline tsc NOT-PROVEN no native code in a unit of this size without --facts, and then ep9 prints no counter
+hybrid-t1 tsc NOT-PROVEN no native code in a unit of this size without --facts, and then ep9 prints no counter

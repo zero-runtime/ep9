@@ -10,6 +10,7 @@
 //! | `unit_loader_registered_*` | MC-w33-2.2: unit text copied at run time (`ep9_platform::unit_text`, no `jit`), its unwind records registered by the loader (JIT review O3), installed by step 8 from Rust, entered by `call_native` and walked by `ep9_platform::unwind` |
 //! | `unit_loader_installs_nothing_*`, `unit_loader_maps_*`, `unit_loader_a_text_larger_*` | O3: no unwind data, no install; A2-UNIT-SHARE and MC-w34-4: one text per process keyed by its bytes, mapped only on a pick, and a text that cannot fit gives "no-text" |
 //! | `unit_loader_hot_*` | `unit_hot.rs`: unit code that comes with the feedback vector: the first native call, the hints, the policy, two equal units |
+//! | `hybrid::*` | `unit_hot.rs` with a tier manager in the isolate (the hybrid preset): which code a function has after each event, its tier word, and which samples the tier manager gets |
 //! | `unit_loader_build_*` | SHSTK-ENGINE: the ep9_vm build script runs the shadow-stack refusal |
 //! | `unit_loader_a_text_from_*`, `unit_loader_a_whole_*`, `unit_loader_a_full_*` | M7-P5 Codex A1: a shared text is synced on the thread that runs it; Codex A2 (child processes, `unit_loader_child_case`): the unwind mode is chosen before a text maps, and a probe that could not run is not cached |
 //! | `unit_loader_a_constructor_*`, `unit_loader_construct_*`, `class_ctors::*` | M7-P5 JIT review F1 (M6-ORCH-386) form 2, then M8-P1 A2-CONSTRUCT (M8-PLAN-D25, D26): step 8 installs an ordinary function, and `new`, the Rust construct path (`Reflect.construct`), `super()`, a bound target and a construct of another realm enter its unit code with the results, receiver, errors and stacks of its bytecode; the caller counts a call or a construct of unit code (the vector at call 8). M8-P4 A2-GATE (MC-w29-8 step 2, MC-w33-6): a class constructor too (not with `spike-native`), and a call of one throws its TypeError |
@@ -3661,4 +3662,388 @@ fn unit_loader_hot_two_units_with_equal_bytes_both_run_their_code() {
     let counts = ["units", "installed"].map(|n| hot_count(&mut iso, n));
     assert_eq!(counts, [2, 2]);
     assert_ne!(first, info(&iso, "g").slot.entry());
+}
+
+/// Units beside a tier manager (`unit_hot.rs`, "With a JIT in the isolate"). The code is the frame stub, so each
+/// call gives the result of the bytecode, and the slot says which code it was.
+mod hybrid {
+    use super::*;
+    use crate::debug::{DebugCx, DebugHost, Debugger, Go, ScriptNote, UnitNote, Why};
+    use crate::tier::{CodeUse, FunctionRef, HotReason, TierHooks, TierStart, TierState};
+    use crate::{Preset, deopt, unit_hot};
+    use core::cell::Cell;
+
+    /// Where the optimized code of `g` is in the text. Its baseline code is at 0.
+    const OPT: usize = 128;
+
+    thread_local! {
+        /// The functions of the samples that the tier manager got.
+        static HOT: Cell<[u32; 2]> = const { Cell::new([0; 2]) };
+    }
+
+    static HOOKS: TierHooks = TierHooks {
+        on_hot: |_, f, _| {
+            HOT.with(|h| {
+                let [g, id] = h.get();
+                h.set(if f.function_id() == G {
+                    [g + 1, id]
+                } else {
+                    [g, id + 1]
+                });
+            });
+        },
+        on_osr: |_, _, _| 0,
+        on_invalidate: |_, _| {},
+    };
+
+    /// [`cold`], and `g(walk)` ran so often that `g` has its vector, and the code of its unit, if there is some.
+    fn isolate(opt: bool, baseline: bool, exec: ExecOptions) -> Option<Isolate> {
+        let mut iso = cold(opt, baseline, exec)?;
+        for _ in 0..8 {
+            gives_42(&mut iso);
+        }
+        HOT.with(|h| h.set([0; 2]));
+        Some(iso)
+    }
+
+    /// An isolate that ran `defs()`, whose unit has this code for `g`. `None`: the build has no JIT.
+    fn cold(opt: bool, baseline: bool, exec: ExecOptions) -> Option<Isolate> {
+        cold_of(digest(G), opt, baseline, exec)
+    }
+
+    /// [`cold`] with code that was made from the bytecode with this digest.
+    fn cold_of(digest: [u8; 16], opt: bool, baseline: bool, exec: ExecOptions) -> Option<Isolate> {
+        if !Preset::HYBRID.available() {
+            return None;
+        }
+        let unit = defs();
+        let row = |kind, entry: usize, deopt| unit_hot::Row {
+            function: G,
+            digest,
+            kind: kind as u8,
+            lowering: lowering::JITLESS,
+            tag: 2,
+            entry: entry as u32,
+            len: call0_bytes().0.len() as u32,
+            cpu: 0,
+            loops: Box::default(),
+            deopt,
+            links: Box::default(),
+        };
+        let none = deopt::Table {
+            consts: vec![],
+            records: vec![],
+        };
+        let mut rows = Vec::new();
+        if baseline {
+            rows.push(row(DispatchKind::AotBaseline, 0, Box::default()));
+        }
+        if opt {
+            rows.push(row(DispatchKind::AotOpt, OPT, none.encode().into()));
+        }
+        if !rows.is_empty() {
+            let source = (unit.header.source_len, *unit.header.source_hash.get());
+            let (text, unwind) = (stub_text_at(&[0, OPT]), stub_unwind_at(&[0, OPT]));
+            // The tests run at the same time, and the process has one map for each content hash. The hash of a
+            // file covers its rows, and a map ends with the last row: so other rows need another hash here too,
+            // and `g_part` has 7. (With one hash for all, a unit got a map that ends before its code.)
+            let hash = [8 + 2 * u8::from(opt) + u8::from(baseline); 32];
+            // SAFETY: as in `g_part`, for 2 stubs.
+            let part =
+                unsafe { unit_hot::Offer::new(source, hash, &text, &unwind, false, 0, rows) };
+            part.expect("one piece").wait();
+        }
+        Some(defs_isolate(exec))
+    }
+
+    fn gives_42(iso: &mut Isolate) {
+        assert_eq!(run_js(iso, call_g_walk()), Ok(Value::int32(42).to_bits()));
+    }
+
+    fn exec() -> ExecOptions {
+        ExecOptions::hybrid().tier_hooks(&HOOKS, TierStart::Sampled)
+    }
+
+    /// `g`, for a call that needs the isolate too.
+    fn g(iso: &Isolate) -> &'static FunctionInfo {
+        // SAFETY: the infos of a unit live as long as the isolate, which each test holds to its end.
+        unsafe { &*core::ptr::from_ref(info(iso, "g")) }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Code {
+        Bytecode,
+        Baseline,
+        Opt,
+    }
+
+    /// The code in the slot of `g`, and the state in its tier word.
+    fn now(iso: &Isolate) -> (Code, TierState) {
+        let fi = g(iso);
+        let f = FunctionRef::of(fi);
+        let code = match (
+            fi.slot.kind_byte() == DispatchKind::AotBaseline as u8,
+            unit_hot::optimized(fi),
+        ) {
+            (false, _) => Code::Bytecode,
+            (true, false) => Code::Baseline,
+            (true, true) => Code::Opt,
+        };
+        assert_eq!(f.has_unit_code(), code == Code::Baseline);
+        (code, f.tier().state())
+    }
+
+    /// A poll in a loop of `name`: the samples of `g` and of the others that the tier manager got.
+    fn polled(iso: &Isolate, name: &str) -> [u32; 2] {
+        HOT.with(|h| h.set([0; 2]));
+        crate::tier::poll(&iso.rt, info(iso, name), 1, HotReason::LoopPoll);
+        HOT.with(Cell::get)
+    }
+
+    /// A function starts in the best code of its unit. The tier manager gets no sample of one in optimized code
+    /// (rule AOT-UP), and one of baseline code only if it asked for the samples of T1 code.
+    #[test]
+    fn unit_loader_hybrid_a_function_starts_in_the_code_of_its_unit() {
+        use TierState::{Idle, Installed};
+        for (opt, baseline, want) in [
+            (true, true, (Code::Opt, Installed)),
+            (true, false, (Code::Opt, Installed)),
+            (false, true, (Code::Baseline, Installed)),
+            (false, false, (Code::Bytecode, Idle)),
+        ] {
+            for code in [false, true] {
+                let exec = if code { exec().sample_code() } else { exec() };
+                let Some(mut iso) = isolate(opt, baseline, exec) else {
+                    return;
+                };
+                let what = format!("opt {opt}, baseline {baseline}, samples of code {code}");
+                assert_eq!(now(&iso), want, "{what}");
+                let [of_g, _] = polled(&iso, "g");
+                let heard = want.1 == Idle || (code && want.0 == Code::Baseline);
+                assert_eq!(of_g > 0, heard, "{what}");
+                iso.collect_garbage();
+                iso.verify_heap().unwrap();
+            }
+        }
+    }
+
+    /// The exit budget: the function gets its baseline code, or its bytecode and a tier word as new, and then
+    /// the tier manager gets its samples.
+    #[test]
+    fn unit_loader_hybrid_a_pinned_function_goes_to_the_jit() {
+        use TierState::{Idle, Installed};
+        for (baseline, want) in [
+            (true, (Code::Baseline, Installed)),
+            (false, (Code::Bytecode, Idle)),
+        ] {
+            let Some(mut iso) = isolate(true, baseline, exec().sample_code()) else {
+                return;
+            };
+            for i in 1..=20 {
+                let fi = g(&iso);
+                unit_hot::exited(&mut iso.cx, fi, None, core::ptr::null_mut());
+                let is = if i < 16 { (Code::Opt, Installed) } else { want };
+                assert_eq!(now(&iso), is, "exit {i}");
+            }
+            // The polls after an exit look for a loop, they are no samples.
+            assert!(unit_hot::looks(&iso.rt));
+            assert_eq!(polled(&iso, "g"), [0; 2]);
+            iso.rt.look_soon.set(0);
+            assert_ne!(polled(&iso, "g"), [0; 2]);
+            assert_eq!(now(&iso), want);
+            gives_42(&mut iso);
+        }
+    }
+
+    /// A loop in T0 that no code of the unit takes: after some polls the function is the JIT's. Not in an isolate
+    /// with no JIT, where no code would come.
+    #[test]
+    fn unit_loader_hybrid_a_loop_that_no_unit_code_takes_goes_to_the_jit() {
+        for (jit, baseline, want) in [
+            (true, false, Code::Bytecode),
+            (true, true, Code::Baseline),
+            (false, true, Code::Opt),
+        ] {
+            let exec = if jit { exec() } else { ExecOptions::jitless() };
+            let Some(iso) = isolate(true, baseline, exec) else {
+                return;
+            };
+            for i in 1..=5 {
+                // A poll of the quick look does not count.
+                iso.rt.look_soon.set(3);
+                assert_eq!(unit_hot::loop_entry(&iso.rt, g(&iso), 0), None);
+                iso.rt.look_soon.set(0);
+                let before = if i <= 3 { Code::Opt } else { want };
+                assert_eq!(now(&iso).0, before, "poll {i}, JIT {jit}");
+                assert_eq!(unit_hot::loop_entry(&iso.rt, g(&iso), 0), None);
+            }
+            assert_eq!(now(&iso).0, want);
+        }
+    }
+
+    /// The JIT's own code of a function is gone (`tier/end.rs`): it has its baseline code again.
+    #[test]
+    fn unit_loader_hybrid_baseline_code_comes_back_after_code_of_the_jit() {
+        for (baseline, want) in [(true, Code::Baseline), (false, Code::Bytecode)] {
+            let Some(iso) = isolate(!baseline, baseline, exec()) else {
+                return;
+            };
+            g(&iso).install_bytecode();
+            assert_eq!(unit_hot::again(&iso.rt, g(&iso)), baseline);
+            assert_eq!(now(&iso).0, want);
+        }
+    }
+
+    /// The tier manager needs the records of a function: it leaves its optimized code for good, for the next code of
+    /// its unit or its bytecode, and gives samples from then on.
+    #[test]
+    fn unit_loader_hybrid_a_function_leaves_its_optimized_code() {
+        use TierState::{Idle, Installed};
+        for (opt, baseline, want) in [
+            (true, true, (Code::Baseline, Installed)),
+            (true, false, (Code::Bytecode, Idle)),
+            (false, true, (Code::Baseline, Installed)),
+            (false, false, (Code::Bytecode, Idle)),
+        ] {
+            let Some(mut iso) = isolate(opt, baseline, exec().sample_code()) else {
+                return;
+            };
+            let what = format!("opt {opt}, baseline {baseline}");
+            for first in [true, false] {
+                assert_eq!(unit_hot::leave(&iso.rt, g(&iso)), first && opt, "{what}");
+                assert_eq!(now(&iso), want, "{what}");
+            }
+            assert_eq!(unit_hot::loop_entry(&iso.rt, g(&iso), 0), None, "{what}");
+            assert!(polled(&iso, "g")[0] > 0, "{what}");
+            gives_42(&mut iso);
+            assert_eq!(now(&iso), want, "{what}");
+        }
+    }
+
+    static TEXT: [u64; 8] = [0; 8];
+
+    /// A tier manager whose code ends at once: a round finds it in use for nothing.
+    static ENDS: TierHooks = TierHooks {
+        on_hot: |cx, f, _| {
+            let code = TEXT.as_ptr().addr()..TEXT.as_ptr_range().end.addr();
+            // SAFETY: nothing calls `f` before the code ends.
+            let made = unsafe { cx.register(f, DispatchKind::Baseline, code) };
+            let made = made.expect("no code yet").commit();
+            assert!(cx.round(|r| r.end(&CodeUse::not_held(made))));
+        },
+        on_osr: |_, _, _| 0,
+        on_invalidate: |_, _| {},
+    };
+
+    /// The code of a row that was made from other bytecode never comes into the slot: not with the vector, and not
+    /// when the code of the JIT, which the function has in its place, ends.
+    #[test]
+    fn unit_loader_hybrid_code_of_other_bytecode_never_comes() {
+        for (opt, baseline) in [(false, true), (true, false), (true, true)] {
+            let exec = ExecOptions::hybrid().tier_hooks(&ENDS, TierStart::Sampled);
+            let Some(mut iso) = cold_of([1; 16], opt, baseline, exec) else {
+                return;
+            };
+            for _ in 0..8 {
+                gives_42(&mut iso);
+            }
+            let what = format!("opt {opt}, baseline {baseline}");
+            assert_eq!(now(&iso), (Code::Bytecode, TierState::Idle), "{what}");
+            // (A poll in the calls before can have ended some code too.)
+            let ends = |iso: &Isolate| FunctionRef::of(g(iso)).tier().ends();
+            let before = ends(&iso);
+            crate::tier::poll(&iso.rt, g(&iso), 1, HotReason::LoopPoll);
+            assert_eq!(ends(&iso), before + 1, "{what}");
+            assert_eq!(now(&iso), (Code::Bytecode, TierState::Idle), "{what}");
+            gives_42(&mut iso);
+        }
+    }
+
+    /// A debug client that is there from the start (`true`), and goes.
+    struct Client(Cell<bool>);
+
+    impl DebugHost for Client {
+        fn script(&self, _: &UnitNote<'_>) -> Option<ScriptNote> {
+            None
+        }
+        fn script_loaded(&self, _: &Debugger<'_>, _: u32) {}
+        fn debug_info(&self, _: &UnitNote<'_>) -> Option<ep9_bytecode::DebugInfo> {
+            None
+        }
+        fn poll(&self, cx: &mut DebugCx<'_, '_>) {
+            let d = cx.debugger();
+            if self.0.get() {
+                d.connect();
+            } else {
+                d.disconnect();
+            }
+        }
+        fn paused(&self, _: &mut DebugCx<'_, '_>, _: &Why) -> Go {
+            Go::Resume
+        }
+    }
+
+    /// A function that gets hot in a debugger session has no machine code in it, of the unit or of the JIT. At the
+    /// end of the session it has the code of its unit, and the tier manager knows.
+    #[test]
+    fn unit_loader_hybrid_a_debugger_session_ends_with_the_code_of_the_unit() {
+        use TierState::{Idle, Installed};
+        for (opt, baseline, want) in [
+            (true, true, (Code::Opt, Installed)),
+            (false, true, (Code::Baseline, Installed)),
+            (false, false, (Code::Bytecode, Idle)),
+        ] {
+            let Some(mut iso) = cold(opt, baseline, exec().sample_code()) else {
+                return;
+            };
+            let client = std::rc::Rc::new(Client(Cell::new(true)));
+            let handle = iso.attach_debugger(client.clone());
+            let ask = |iso: &mut Isolate| {
+                handle.request();
+                iso.with_cx(|cx| cx.debug_poll()).expect("a poll");
+            };
+            ask(&mut iso);
+            for _ in 0..12 {
+                gives_42(&mut iso);
+            }
+            assert_eq!(now(&iso), (Code::Bytecode, Idle));
+            assert_eq!(polled(&iso, "g"), [0; 2]);
+            client.0.set(false);
+            ask(&mut iso);
+            assert_eq!(now(&iso), want, "opt {opt}, baseline {baseline}");
+            assert_eq!(polled(&iso, "g")[0] > 0, want.0 != Code::Opt);
+            gives_42(&mut iso);
+        }
+    }
+
+    /// The other functions of the isolate are the JIT's as before.
+    #[test]
+    fn unit_loader_hybrid_a_function_with_no_unit_code_gets_its_samples() {
+        let Some(mut iso) = isolate(true, true, exec()) else {
+            return;
+        };
+        for _ in 0..8 {
+            let id = iso.global_raw("id").unwrap();
+            iso.call_raw(id, Value::UNDEFINED, &[]).unwrap();
+        }
+        assert_eq!(polled(&iso, "id"), [0, 1]);
+        assert_eq!(polled(&iso, "g"), [0, 0]);
+    }
+
+    /// An impossible preset is an error.
+    #[test]
+    fn unit_loader_hybrid_needs_a_build_with_a_jit() {
+        let made = Isolate::new_with(IsolateConfig::default(), ExecOptions::hybrid());
+        match Preset::HYBRID.available() {
+            true => assert!(made.is_ok()),
+            false => assert!(
+                made.err()
+                    .unwrap()
+                    .to_string()
+                    .contains("the hybrid preset needs")
+            ),
+        }
+        assert_eq!(Preset::from_name("hybrid"), Some(Preset::HYBRID));
+        assert_eq!(Preset::HYBRID.name(), "hybrid");
+    }
 }

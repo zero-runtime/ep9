@@ -8,15 +8,15 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'aot-gate-'));
-const UNITS = 'bytecode,bytecode-jitless,bytecode-t1,baseline';
+const UNITS = 'bytecode,bytecode-jitless,bytecode-t1,baseline,hybrid-t1';
 const cases = [
   // [name, FAKE, modes, programs, more arguments, known failures, status, verdicts { mode: verdict of the first program }]
-  ['nothing is wrong', '', `t0,t1,${UNITS}`, 'hello,shapes-ts', [], '', 0, { t0: 'PASS', t1: 'PASS', bytecode: 'PASS', baseline: 'PASS' }],
+  ['nothing is wrong', '', `t0,t1,${UNITS}`, 'hello,shapes-ts', [], '', 0, { t0: 'PASS', t1: 'PASS', bytecode: 'PASS', baseline: 'PASS', 'hybrid-t1': 'PASS' }],
   ['another output', 'output', `t0,${UNITS}`, 'hello', [], '', 1, { t0: 'PASS', bytecode: 'FAIL', baseline: 'FAIL' }],
   ['a unit that does not fit', 'stale', UNITS, 'hello', [], '', 1, { bytecode: 'FALLBACK', baseline: 'FALLBACK' }],
   ['a file that is compiled', 'compile', UNITS, 'hello', [], '', 1, { bytecode: 'FALLBACK' }],
   ['no unit', 'no-unit', UNITS, 'hello', [], '', 1, { bytecode: 'NO UNIT', baseline: 'NO UNIT' }],
-  ['native units that run bytecode', 'bytecode-only', 'bytecode,baseline', 'shapes-ts', [], '', 1, { bytecode: 'PASS', baseline: 'NO NATIVE' }],
+  ['native units that run bytecode', 'bytecode-only', 'bytecode,baseline,hybrid-t1', 'shapes-ts', [], '', 1, { bytecode: 'PASS', baseline: 'NO NATIVE', 'hybrid-t1': 'NO NATIVE' }],
   ['native code that is installed and never runs', 'never-entered', 'bytecode,baseline', 'shapes-ts', [], '', 1, { bytecode: 'PASS', baseline: 'NO NATIVE' }],
   ['no counter of native code', 'no-counter', 'bytecode,baseline', 'shapes-ts', [], '', 1, { bytecode: 'PASS', baseline: 'NOT PROVEN' }],
   ['a mode that is not built', '', 't0,t2,opt-facts', 'hello', [], '', 0, { t0: 'PASS' }],

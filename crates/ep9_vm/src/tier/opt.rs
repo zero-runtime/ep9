@@ -18,6 +18,7 @@
 //! | O2 | Optimized code has the kind `Baseline` in the slot and in the registry: a call enters it as T1 code, by its form |
 //! | O3 | The deopt records are there before the slot (R4): the first run can leave |
 //! | O4 | [`TierCx::restore`] takes only code that is still in the registry, and of this function |
+//! | O6 | Baseline code of a unit is the code before the T2 code as T1 code is, and it keeps its kind, `AotBaseline`. Optimized code of a unit never comes here: `unit_hot.rs` counts its exits |
 //! | O5 | Code for a frame that is in a loop has no slot ([`Registered::keep`]): only [`TierCx::go_on_at`] and `TierHooks::on_osr` name it. A round ends it as code that lost its slot |
 //!
 //! A loop that polls and goes on in other code of its function (form T):
@@ -49,6 +50,7 @@ use crate::unit::FunctionInfo;
 /// The code that a slot had ([`TierCx::slot`]): what [`TierCx::restore`] puts back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotCode {
+    kind: DispatchKind,
     start: usize,
     form: CodeForm,
 }
@@ -201,10 +203,13 @@ impl<'t> TierCx<'t> {
         Some(FunctionRef::of(fi))
     }
 
-    /// The code in the slot of `f`; `None` if it runs its bytecode.
+    /// The code in the slot of `f`, of the JIT or of its unit; `None` if it runs its bytecode.
     pub fn slot(&self, f: FunctionRef<'_>) -> Option<SlotCode> {
         let slot = &f.fi.slot;
-        (slot.kind_byte() == DispatchKind::Baseline as u8).then(|| SlotCode {
+        let machine =
+            |k: &DispatchKind| matches!(k, DispatchKind::Baseline | DispatchKind::AotBaseline);
+        slot.kind().filter(machine).map(|kind| SlotCode {
+            kind,
             start: slot.entry(),
             form: if slot.form() == FORM_THREADED {
                 CodeForm::Threaded
@@ -285,13 +290,12 @@ impl<'t> TierCx<'t> {
     /// changes, if that code is gone (rule O4) or a breakpoint needs T0.
     pub fn restore(&mut self, f: FunctionRef<'_>, old: SlotCode) -> bool {
         let known = self.rt.registry.borrow().lookup(old.start);
-        let is_its = |e: CodeEntry| {
-            e.start == old.start && e.function == f.id() && e.kind == DispatchKind::Baseline
-        };
+        let is_its =
+            |e: CodeEntry| e.start == old.start && e.function == f.id() && e.kind == old.kind;
         if !known.is_some_and(is_its) || breakpoint(f.fi) {
             return false;
         }
-        f.fi.install(DispatchKind::Baseline, old.start, old.form.byte());
+        f.fi.install(old.kind, old.start, old.form.byte());
         true
     }
 
@@ -300,6 +304,12 @@ impl<'t> TierCx<'t> {
         f.fi.install_bytecode();
         set_word(self.rt, f.fi, 0);
     }
+}
+
+/// True if the code that starts at `start` is one of a unit.
+pub(crate) fn is_unit_code(rt: &Runtime, start: usize) -> bool {
+    let known = rt.registry.borrow().lookup(start);
+    known.is_some_and(|e| e.kind == DispatchKind::AotBaseline)
 }
 
 /// The code of `fi` that starts at `start` left by one of its records, and its frame is right again: the tier

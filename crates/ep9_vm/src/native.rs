@@ -1477,7 +1477,7 @@ native_fns! {
         let acc = unsafe { deopt_from(cx, start, fp, pc, dump, native_fp) };
         let (rt, fi) = (cx.rt(), FrameRef(fp).info());
         // The function whose code it is: `fp` is its frame, also below inline ones.
-        if rt.exec.get().tier_table().is_some() {
+        if rt.exec.get().tier_table().is_some() && !crate::tier::is_unit_code(rt, start) {
             crate::tier::exited(rt, fi, start);
         } else {
             let slot = rt.deopt.slot_at(start, pc);

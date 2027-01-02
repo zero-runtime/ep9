@@ -6,7 +6,7 @@
 //!   127.0.0.1 at `--port`, else at the env var `PORT`, else at 3000 (R40 MD-8);
 //! - the unit loader (`--unit-dir`) and the code cache (`code_cache.rs`);
 //! - native addons (`--no-addons` turns them off). The other commands of `ep9` never load one;
-//! - the tier flags (`--tier`, `--force-tier=baseline`, `--tier-report`), wired through
+//! - the tier flags (`--tier`, `--force-tier`, `--tier-report`, `--jitless`, `--hybrid`), wired through
 //!   `ep9_tier` here so `ep9_rt` stays mode-blind (H40 rule 6).
 
 use std::ffi::OsStr;
@@ -151,10 +151,13 @@ pub fn main(argv: &[String]) -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    if let Err(msg) = args::check_tier(tier) {
-        eprintln!("{}: {msg}\n{}", front.program, cli::usage_text(&front));
-        return ExitCode::from(EXIT_USAGE);
-    }
+    let tier = match args::whole_tier(tier) {
+        Ok(tier) => tier,
+        Err(msg) => {
+            eprintln!("{}: {msg}\n{}", front.program, cli::usage_text(&front));
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
     // The process permit (doc 13 L-P), once, before the first isolate: T1 only with a T1 flag.
     if let Err(msg) = ep9_tier::set_permit(ep9_tier::Permit::of(tier.flags)) {
         eprintln!("{}: {msg}", front.program);

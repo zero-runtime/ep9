@@ -310,14 +310,14 @@ impl Isolate {
         snapshot: Option<crate::Snapshot>,
     ) -> Result<Isolate, IsolateError> {
         if !exec.preset().available() {
-            // Name the preset (MC-w18-3): only the jit preset is known and can be missing.
-            return Err(IsolateError::Config(
-                if exec.preset() == crate::exec::Preset::JIT {
-                    "the jit preset needs a build with the jit feature"
-                } else {
-                    "an unknown preset: this build runs only the jit and jitless presets"
-                },
-            ));
+            // Name the preset (MC-w18-3): the jit and the hybrid preset are known and can be missing.
+            return Err(IsolateError::Config(match exec.preset() {
+                crate::exec::Preset::JIT => "the jit preset needs a build with the jit feature",
+                crate::exec::Preset::HYBRID => {
+                    "the hybrid preset needs a build with the jit feature"
+                }
+                _ => "an unknown preset: this build runs only the jit, hybrid and jitless presets",
+            }));
         }
         if config.vm_stack_slots < 1024 || config.vm_stack_slots > (1 << 28) {
             return Err(IsolateError::Config(

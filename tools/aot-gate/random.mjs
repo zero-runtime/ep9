@@ -6,6 +6,7 @@
 //     ─► from the text: T1, forced T1, T2, forced T2                         each one that is built
 //     ─► a training run ─► facts ─► wrong_facts (ep9_facts), --wrong seeds ─┐
 //     ─► the facts of the program before, no facts ─────────────────────────┴─► ep9c build ─► run
+//     ─► the native units again with the JIT beside them (--hybrid), with each tier, also forced
 //     ─► damaged units: the unit of another program under this name, one byte changed, cut, of an older text
 //        ─► the run says it (a warning), compiles the text, and prints the same
 //
@@ -15,7 +16,7 @@
 //   --wrong <n>        wrong facts files for each program (default 3)
 //   --seconds <n>      start no program after this time (default: no limit)
 //   --work <dir>       default target/aot-random; the files of a program that fails stay there
-//   --must <list>      parts that have to run (t1, t2, units, native, optimized): one that is not built is a failure
+//   --must <list>      parts that have to run (t1, t2, units, native, optimized, hybrid): one that is not built is a failure
 // Status: 0 = no difference; 1 = a difference; 2 = usage. Network: none.
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -69,7 +70,9 @@ const facts = /--facts-out/.test(HELP.ep9) && /--facts\b/.test(HELP.ep9c);
 // All functions of the facts, also those that gain nothing: with `--opt` alone these small programs have few.
 const force = /--force-opt\b/.test(HELP.ep9c);
 const whole = has('opt-link');
-const parts = { t1: has('t1'), t2: has('t2'), units: true, native: has('baseline') && !!nojit, optimized: has('opt-facts') && facts && !!nojit };
+const parts = { t1: has('t1'), t2: has('t2'), units: true, native: has('baseline') && !!nojit, optimized: has('opt-facts') && facts && !!nojit, hybrid: has('hybrid-t1') };
+// Forced: each function that has no optimized code of its unit goes through the JIT, so a small program sees each change.
+const HYBRID = ['--force-tier=opt', '--force-tier=baseline', '--tier=opt', '--tier=baseline'];
 for (const m of opt.must.split(',').filter(Boolean)) if (!parts[m]) stop(`${m} is not built, and --must names it`);
 
 const run = (cmd) => new Promise((done) => {
@@ -91,7 +94,7 @@ const failures = [];
 async function check(name, what, cmd, want, warns = false) {
   const r = await run(cmd);
   seen.runs++;
-  const kind = (seen.ran[what] ??= { runs: 0, different: 0, opt: 0, exits: 0 });
+  const kind = (seen.ran[what] ??= { runs: 0, different: 0, opt: 0, exits: 0, jit: 0 });
   kind.runs++;
   const count = (key) => Number([...r.err.matchAll(new RegExp(`^load-stats: native-${key} (\\d+)$`, 'gm'))].at(-1)?.[1] ?? 0);
   seen.native += count('entered');
@@ -99,6 +102,7 @@ async function check(name, what, cmd, want, warns = false) {
   seen.exits += count('exits');
   kind.opt += count('opt');
   kind.exits += count('exits');
+  for (const [, n] of r.err.matchAll(/\bt[12] compiled=(\d+)/g)) kind.jit += Number(n);
   const warned = /^warning: .*unit/m.test(r.err);
   let why = '';
   if (r.status !== want.status || r.out !== want.out) {
@@ -161,12 +165,14 @@ async function program(file, before) {
     if (parts.t1) await check(name, 'bytecode unit, T1', [...t0, '--force-tier=baseline', '--unit-dir', plain.dir, path], want);
   }
   const native = [...nojit ?? [], '--load-stats'];
+  const hybrid = [...t0, '--hybrid', '--load-stats', '--tier-report'];
   const units = plain ? [['bytecode', plain]] : [];
   if (parts.native) {
     const f = await build('baseline', ['--baseline']);
     if (f) {
       units.push(['baseline', f]);
       await check(name, 'baseline unit', [...native, '--unit-dir', f.dir, path], want);
+      if (parts.hybrid) for (const flag of HYBRID) await check(name, `baseline unit, --hybrid ${flag}`, [...hybrid, flag, '--unit-dir', f.dir, path], want);
     }
   }
   if (parts.optimized) {
@@ -196,13 +202,14 @@ async function program(file, before) {
       if (!f) continue;
       if (what === 'facts of a run') units.push(['optimized', f]);
       await check(name, `optimized unit, ${what.replace(/ \d+$/, '')}`, [...native, '--unit-dir', f.dir, path], want);
+      if (parts.hybrid) for (const flag of what.startsWith('wrong') ? HYBRID.slice(0, 1) : HYBRID) await check(name, `optimized unit, ${what.replace(/ \d+$/, '')}, --hybrid ${flag}`, [...hybrid, flag, '--unit-dir', f.dir, path], want);
     }
   }
   // Units that do not fit, of each kind that is built.
   const seed = Number(/\d+/.exec(name)[0]);
   for (const [kind, good] of units) {
     const bytes = readFileSync(good.unit);
-    const cmd = (f) => [...(kind === 'bytecode' ? t0 : native), '--unit-dir', f.dir, path];
+    const cmd = (f) => [...(kind === 'bytecode' ? t0 : parts.hybrid && seed % 2 ? [...hybrid, HYBRID[0]] : native), '--unit-dir', f.dir, path];
     const changed = folder(name, `${kind}-byte`);
     const copy = Buffer.from(bytes);
     copy[(seed * 7919) % copy.length] ^= 1 << (seed % 8);
@@ -240,7 +247,7 @@ for (const f of failures.slice(0, 40)) console.log(`FAILED ${f}`);
 if (failures.length > 40) console.log(`and ${failures.length - 40} more`);
 console.log(`aot-random: parts: ${Object.entries(parts).map(([k, v]) => `${k} ${v ? 'yes' : 'NOT BUILT'}`).join(', ')}`);
 // A kind of run with few optimized functions says little about the checks of optimized code.
-for (const [what, k] of Object.entries(seen.ran)) console.log(`  ${what}: ${k.runs} runs, ${k.different} different${k.opt || k.exits ? `, ${k.opt} optimized functions, ${k.exits} exits` : ''}`);
+for (const [what, k] of Object.entries(seen.ran)) console.log(`  ${what}: ${k.runs} runs, ${k.different} different${k.opt || k.exits ? `, ${k.opt} optimized functions, ${k.exits} exits` : ''}${k.jit ? `, ${k.jit} functions of the JIT` : ''}`);
 console.log(`aot-random: ${seen.programs} programs, ${seen.runs} runs, ${seen.failed} different; ep9 from the text differs from node: ${seen.nodeDiffers} (and node with its JIT from node without: ${seen.nodeJit}); ` +
   `functions whose native code ran ${seen.native}, optimized ${seen.opt}, exits ${seen.exits}; facts changed ${seen.changed}`);
 if (parts.optimized && seen.opt === 0) console.log('FAILED no optimized function ran in any program');

@@ -634,6 +634,8 @@ fn the_cx_words_hold_the_far_jumps() {
     for (i, word) in want.iter_mut().enumerate().take(FarJumps::ENTRIES) {
         *word = 0x1000 + FarJumps::STUB_LEN * (1 + i);
     }
+    want[layout::RT_STEPS / 8] =
+        core::ptr::from_ref(crate::native::RUNTIME_TABLE.tail.steps).addr();
     want[at(layout::CX_FAR_EXIT)] = 0x1000;
     want[at(layout::CX_LEAVE_SITE)] = 0x1000 + FarJumps::LEAVE;
     want[at(layout::CX_SITE_REALMS)] = crate::t1_call::site_words()[0];

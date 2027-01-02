@@ -6,7 +6,8 @@
 //! ```text
 //! ExecOptions::jit()      preset jit      feedback full       needs the `jit` feature (M-R6)
 //! ExecOptions::jitless()  preset jitless  feedback ics_only   every build
-//!   .feedback(Feedback::FULL | Feedback::ICS_ONLY)            the setter; works with both presets
+//! ExecOptions::hybrid()   preset hybrid   feedback full       needs the `jit` feature too
+//!   .feedback(Feedback::FULL | Feedback::ICS_ONLY)            the setter; works with each preset
 //! Isolate::new(config)  =  Isolate::new_with(config, ExecOptions::default())
 //! ExecOptions::default() = jit() with the `jit` feature, else jitless()
 //! ```
@@ -16,7 +17,7 @@
 //! | `IsolateConfig` is a Frozen H20 core line, so the options are a second argument, not a field (doc 13 §1.2) | [`Isolate::new_with`] |
 //! | Opaque: no public field, so a later setter or preset is a new H20 golden line, never a changed one | [`ExecOptions`], [`Preset`], [`Feedback`] (associated consts) |
 //! | A preset the build cannot run is an error, never a silent downgrade; it reuses `IsolateError::Config` (M-R6) | [`Isolate::new_with`] |
-//! | The jitless preset defaults to `ics_only`; the jit preset to `full` (MODES-D11) | [`ExecOptions::jitless`], [`ExecOptions::jit`] |
+//! | The jitless preset defaults to `ics_only`; the jit and the hybrid preset to `full` (MODES-D11) | [`ExecOptions::jitless`], [`ExecOptions::jit`], [`ExecOptions::hybrid`] |
 //!
 //! M5-P0 stores the options (`Runtime::exec`). The feedback mode is in effect since M5-P3
 //! (PROFILE6): `Isolate::new_with` picks the `ics_only` T0 handler table per `Cx`
@@ -42,8 +43,7 @@
 //!
 //! [`Isolate::new_with`]: crate::Isolate::new_with
 
-/// An execution preset (doc 13 §1.2). Opaque: a new preset (hybrid) is a new associated
-/// const.
+/// An execution preset (doc 13 §1.2). Opaque: a new preset is a new associated const.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Preset(u8);
 
@@ -52,13 +52,18 @@ impl Preset {
     pub const JIT: Preset = Preset(0);
     /// The jitless preset: no runtime code generation (every build).
     pub const JITLESS: Preset = Preset(1);
+    /// The hybrid preset: a function of a unit starts in the native code of its unit, and the JIT takes over
+    /// where there is none, where its guesses were wrong and where code comes at run time (needs the `jit`
+    /// feature).
+    pub const HYBRID: Preset = Preset(2);
 
-    /// The preset name (`jit`, `jitless`), as result JSON files write it. A value this build
+    /// The preset name (`jit`, `jitless`, `hybrid`), as result JSON files write it. A value this build
     /// does not know (a later preset) is `unknown`, never a known name (MC-w18-3).
     pub const fn name(self) -> &'static str {
         match self.0 {
             0 => "jit",
             1 => "jitless",
+            2 => "hybrid",
             _ => "unknown",
         }
     }
@@ -68,15 +73,26 @@ impl Preset {
         match name {
             "jit" => Some(Preset::JIT),
             "jitless" => Some(Preset::JITLESS),
+            "hybrid" => Some(Preset::HYBRID),
             _ => None,
         }
     }
 
-    /// True if this build can run the preset: the jit preset needs the `jit` feature (M-R6,
+    /// True if this build can run the preset: the jit and the hybrid preset need the `jit` feature (M-R6,
     /// doc 13:77); the jitless preset runs in every build (M-R3); a preset this build does not
     /// know runs in none (an allow-list, MC-w18-3).
     pub const fn available(self) -> bool {
-        self.0 == Preset::JITLESS.0 || (self.0 == Preset::JIT.0 && cfg!(feature = "jit"))
+        self.0 == Preset::JITLESS.0 || (self.makes_code() && cfg!(feature = "jit"))
+    }
+
+    /// True if an isolate with the preset can make code at run time: it takes tier hooks.
+    pub(crate) const fn makes_code(self) -> bool {
+        self.0 == Preset::JIT.0 || self.0 == Preset::HYBRID.0
+    }
+
+    /// True if an isolate with the preset runs the native code of units.
+    pub const fn runs_unit_code(self) -> bool {
+        self.0 == Preset::JITLESS.0 || self.0 == Preset::HYBRID.0
     }
 }
 
@@ -143,6 +159,16 @@ impl ExecOptions {
         }
     }
 
+    /// The hybrid preset with full feedback; `Isolate::new_with` refuses it without feature `jit`. With no tier
+    /// hooks a function that loses its unit code stays in T0, as each function of the jit preset does.
+    pub const fn hybrid() -> ExecOptions {
+        ExecOptions {
+            preset: Preset::HYBRID,
+            policy: Some(crate::select::Policy::HYBRID),
+            ..ExecOptions::jit()
+        }
+    }
+
     /// The jitless preset with `ics_only` feedback (its default, MODES-D11).
     pub const fn jitless() -> ExecOptions {
         ExecOptions {
@@ -166,7 +192,7 @@ impl ExecOptions {
         }
     }
 
-    /// The same options with the feedback mode `f` (either preset takes either mode).
+    /// The same options with the feedback mode `f` (each preset takes each mode).
     #[must_use]
     pub const fn feedback(self, f: Feedback) -> ExecOptions {
         ExecOptions {
@@ -212,14 +238,14 @@ impl ExecOptions {
 
     /// The `select()` policy of the preset (doc 13 §1.2: the install rank and the accept
     /// list), as the preset constructor set it; `None` for a preset with no policy in this
-    /// build (the hybrid preset is not built yet).
+    /// build.
     pub(crate) const fn policy(&self) -> Option<crate::select::Policy> {
         self.policy
     }
 
     /// The same options with the tier hooks `hooks` and the start `start` (T1 stage S4a; the
     /// seat recipe of `FuzzHooks`: a private `Copy` field, equal by the table's address and
-    /// the start). Only the jit preset takes them: [`Isolate::new_with`] refuses a jitless
+    /// the start). The jit and the hybrid preset take them: [`Isolate::new_with`] refuses a jitless
     /// isolate with hooks (a jitless build installs none, doc 13 §3.4). With
     /// `TierStart::FirstEntry` the isolate's feedback threshold is 0, whatever
     /// `IsolateConfig::feedback_threshold` says.
@@ -321,8 +347,10 @@ pub(crate) fn install(
         "the execution options of an isolate are written once, before its first realm \
          (MC-w21-8)"
     );
-    if exec.tier_table().is_some() && exec.preset() != Preset::JIT {
-        return Err("tier hooks need the jit preset: a jitless isolate installs none");
+    if exec.tier_table().is_some() && !exec.preset().makes_code() {
+        return Err(
+            "tier hooks need the jit preset or the hybrid one: a jitless isolate installs none",
+        );
     }
     if exec.feedback_mode() == Feedback::WINDOW && !crate::tier::samples(&exec) {
         return Err("the feedback mode window needs tier hooks with a sampled start");
@@ -456,6 +484,7 @@ mod fuzz_seat_tests {
         for o in [
             ExecOptions::jit(),
             ExecOptions::jitless(),
+            ExecOptions::hybrid(),
             ExecOptions::build_default(),
             ExecOptions::default(),
             ExecOptions::jitless().feedback(Feedback::FULL),

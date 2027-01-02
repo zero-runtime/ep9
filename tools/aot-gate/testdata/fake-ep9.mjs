@@ -6,7 +6,7 @@ import { join } from 'node:path';
 const fake = process.env.FAKE ?? '';
 const args = process.argv.slice(2);
 if (args[0] === '--version') console.log('ep9 fake');
-else if (args.includes('--help')) console.log(`--tier=baseline ${fake.includes('no-facts') ? '' : '--facts-out'} --jitless`);
+else if (args.includes('--help')) console.log(`--tier=baseline ${fake.includes('no-facts') ? '' : '--facts-out'} --jitless --hybrid`);
 else {
   const at = args.findIndex((a, i) => i > 0 && /\.(mjs|js|ts)$/.test(a));
   const flags = args.slice(1, at);

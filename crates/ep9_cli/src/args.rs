@@ -264,7 +264,7 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
     if opts.gc_stress > 0 {
         opts.verify_heap = true;
     }
-    check_tier(tier)?;
+    let tier = whole_tier(tier)?;
     Ok(Command::Run(opts, tier))
 }
 
@@ -353,6 +353,8 @@ pub struct Tier {
     pub report: bool,
     /// `--jitless`: the jitless preset, also in an ep9 with a JIT. The ep9 without one has no other.
     pub jitless: bool,
+    /// `--hybrid`: the hybrid preset. With no other tier flag it is `--tier=opt`.
+    pub hybrid: bool,
 }
 
 impl Tier {
@@ -360,6 +362,8 @@ impl Tier {
     pub fn preset(self) -> ep9_vm::Preset {
         if self.jitless {
             ep9_vm::Preset::JITLESS
+        } else if self.hybrid {
+            ep9_vm::Preset::HYBRID
         } else {
             ep9_vm::ExecOptions::default().preset()
         }
@@ -385,6 +389,9 @@ in a build with no T1):
                        --force-tier
   --jitless            run with no JIT: the interpreter, and the native code of the units that have
                        some; not with --tier or --force-tier
+  --hybrid             a function starts in the native code of its unit, and the JIT takes it over where
+                       there is none or where its guesses were wrong; with --tier or --force-tier of
+                       baseline or opt (default: opt)
 ";
 
 /// Parses one tier flag (`--tier`, `--force-tier`, `--tier-report`, or `--tier=` / `--force-tier=`).
@@ -413,6 +420,10 @@ pub(crate) fn parse_tier_flag(
             tier.jitless = true;
             Some(Ok(()))
         }
+        "--hybrid" => {
+            tier.hybrid = true;
+            Some(Ok(()))
+        }
         a if a.starts_with("--tier=") => Some(set_tier(tier, &a["--tier=".len()..])),
         a if a.starts_with("--force-tier=") => {
             Some(set_force_tier(tier, &a["--force-tier=".len()..]))
@@ -421,10 +432,25 @@ pub(crate) fn parse_tier_flag(
     }
 }
 
+/// The tier flags of a run from those of its command line: `--hybrid` alone is with `--tier=opt`.
+pub(crate) fn whole_tier(mut tier: Tier) -> Result<Tier, String> {
+    if tier.hybrid && !tier.t0 && !tier.flags.on() {
+        (tier.flags.t1, tier.flags.opt) = (true, true);
+    }
+    check_tier(tier)?;
+    Ok(tier)
+}
+
 /// Checks that the combined tier flags are consistent.
 pub(crate) fn check_tier(tier: Tier) -> Result<(), String> {
     if tier.t0 && tier.flags.on() {
         return Err("--tier=interpreter and --force-tier do not go together".into());
+    }
+    if tier.hybrid && tier.jitless {
+        return Err("--hybrid and --jitless do not go together".into());
+    }
+    if tier.hybrid && tier.t0 {
+        return Err("--hybrid needs a JIT: it does not go with --tier=interpreter".into());
     }
     if tier.report && !tier.flags.on() {
         return Err("--tier-report needs --tier=baseline, --tier=opt or --force-tier".into());
@@ -438,8 +464,10 @@ pub(crate) fn check_tier(tier: Tier) -> Result<(), String> {
 /// True if `a` is a tier flag: `--tier`, `--force-tier`, `--tier-report`, or a `--tier=` or
 /// `--force-tier=` form.
 fn is_tier_flag(a: &str) -> bool {
-    matches!(a, "--tier" | "--force-tier" | "--tier-report" | "--jitless")
-        || a.starts_with("--tier=")
+    matches!(
+        a,
+        "--tier" | "--force-tier" | "--tier-report" | "--jitless" | "--hybrid"
+    ) || a.starts_with("--tier=")
         || a.starts_with("--force-tier=")
 }
 
@@ -811,6 +839,35 @@ mod tests {
         }
     }
 
+    /// `--hybrid` is the hybrid preset with both JITs, or with the tiers that another flag names. With no JIT
+    /// there is no such run.
+    #[test]
+    fn the_hybrid_flag_gives_the_hybrid_preset() {
+        let tier = |a: &[&str]| run_tier(a).map(|(_, t)| t);
+        for (args, opt, force) in [
+            (&["--hybrid", "x.js"][..], true, false),
+            (&["--hybrid", "--tier=opt", "x.js"], true, false),
+            (&["--tier=baseline", "--hybrid", "x.js"], false, false),
+            (&["--hybrid", "--force-tier=opt", "x.js"], true, true),
+            (&["--hybrid", "--force-tier=baseline", "x.js"], false, true),
+        ] {
+            let t = tier(args).unwrap();
+            assert_eq!(t.preset(), ep9_vm::Preset::HYBRID, "{args:?}");
+            assert_eq!(
+                (t.flags.on(), t.flags.opt, t.flags.force),
+                (true, opt, force),
+                "{args:?}"
+            );
+        }
+        assert!(tier(&["--hybrid", "--tier-report", "x.js"]).unwrap().report);
+        for args in [
+            &["--hybrid", "--jitless", "x.js"][..],
+            &["--hybrid", "--tier=interpreter", "x.js"][..],
+        ] {
+            assert!(tier(args).is_err(), "{args:?}");
+        }
+    }
+
     /// `--reprl` with a tier flag before or after it is a usage error (EP9_REPRL_TIER, M-R6);
     /// `--reprl` still ignores the other flags.
     #[test]
@@ -826,6 +883,7 @@ mod tests {
             &["--reprl", "--tier=interpreter"][..],
             &["--tier-report", "--reprl"][..],
             &["--reprl", "--tier-report"][..],
+            &["--reprl", "--hybrid"][..],
         ] {
             assert!(cmd(args).is_err(), "{args:?}");
         }
