@@ -1,0 +1,206 @@
+new Resolver { _handle: ChannelWrap {} }
+resolve4(a) [ '1.2.3.4', '5.6.7.8' ]
+resolve4(a) [
+  { address: '1.2.3.4', ttl: 2147483647 },
+  { address: '5.6.7.8', ttl: 7 }
+]
+resolve4(cname) [ { address: '1.2.3.4', ttl: 30 } ]
+resolve6(aaaa) [ '2001:db8::1' ]
+resolve6(aaaa) [ { address: '2001:db8::1', ttl: 60 } ]
+resolveMx(mx) [
+  { exchange: 'mx.x', priority: 7, type: 'MX' },
+  { exchange: 'mx.x', priority: 7, type: 'MX' }
+]
+resolveNs(ns) [ 'ns.x' ]
+resolveTxt(txt) [ [ 'aé', '', 'b' ], [ 'aé', '', 'b' ] ]
+resolveSrv(srv) [ { name: 'srv.x', port: 3, priority: 1, weight: 2, type: 'SRV' } ]
+resolvePtr(ptr) [ 'a\\.b.\\255\\$' ]
+resolveNaptr(naptr) [
+  {
+    flags: 'S',
+    service: 'sip',
+    regexp: '!^.*$!x!',
+    replacement: 'r.x',
+    order: 4,
+    preference: 5,
+    type: undefined
+  }
+]
+resolveSoa(soa) {
+  nsname: 'ns.x',
+  hostmaster: 'host.x',
+  serial: 4000000000,
+  refresh: -1294967296,
+  retry: 3,
+  expire: 4,
+  minttl: 4000000001,
+  type: undefined
+}
+resolveTlsa(tlsa) [
+  {
+    certUsage: 1,
+    selector: 2,
+    match: 3,
+    data: ArrayBuffer { [Uint8Contents]: <09 08>, [byteLength]: 2 }
+  },
+  <1 empty item>,
+  {
+    certUsage: 1,
+    selector: 2,
+    match: 3,
+    data: ArrayBuffer { [Uint8Contents]: <09 08>, [byteLength]: 2 }
+  }
+]
+resolveCaa(caa) [ { critical: 128, type: 'CAA', issue: 'ca' } ]
+resolveCname(cname) [ 'c.cname' ]
+resolveCname(a) [ 'a' ]
+resolveAny(all) [
+  { value: 'c.all', type: 'CNAME' },
+  { address: '2001:db8::1', ttl: 30, type: 'AAAA' },
+  { exchange: 'mx.x', priority: 7, type: 'MX' },
+  { value: 'ns.x', type: 'NS' },
+  { entries: [ 'aé', '', 'b' ], type: 'TXT' },
+  { name: 'srv.x', port: 3, priority: 1, weight: 2, type: 'SRV' },
+  { value: 'a\\.b.\\255\\$', type: 'PTR' },
+  {
+    flags: 'S',
+    service: 'sip',
+    regexp: '!^.*$!x!',
+    replacement: 'r.x',
+    order: 4,
+    preference: 5,
+    type: 'NAPTR'
+  },
+  {
+    nsname: 'ns.x',
+    hostmaster: 'host.x',
+    serial: 4000000000,
+    refresh: -1294967296,
+    retry: 3,
+    expire: 4,
+    minttl: 4000000001,
+    type: 'SOA'
+  },
+  <10 empty items>,
+  {
+    certUsage: 1,
+    selector: 2,
+    match: 3,
+    data: ArrayBuffer { [Uint8Contents]: <09 08>, [byteLength]: 2 }
+  },
+  { critical: 128, type: 'CAA', issue: 'ca' }
+]
+resolveAny(a) [
+  { address: '1.2.3.4', ttl: 2147483647, type: 'A' },
+  { address: '5.6.7.8', ttl: 7, type: 'A' }
+]
+resolveAny(other) []
+resolveMx(other) []
+resolveNs(other) Error: queryNs ENODATA other | ENODATA undefined queryNs other
+resolveSoa(other) Error: querySoa EBADRESP other | EBADRESP undefined querySoa other
+resolve4(other) Error: queryA ENODATA other | ENODATA undefined queryA other
+resolve4(aaaa) Error: queryA ENODATA aaaa | ENODATA undefined queryA aaaa
+resolve4(none) Error: queryA ENODATA none | ENODATA undefined queryA none
+resolve4(chaos) Error: queryA ENODATA chaos | ENODATA undefined queryA chaos
+resolveTxt(chaos) [ [ 'c' ] ]
+resolve4(nobody.example) Error: queryA ENOTFOUND nobody.example | ENOTFOUND undefined queryA nobody.example
+resolve4(CASE) [ '1.2.3.4' ]
+resolve4(noise) [ '1.2.3.4' ]
+resolve4(cut) [ '1.2.3.4' ]
+resolve(a) [ '1.2.3.4', '5.6.7.8' ]
+resolve(mx) [
+  { exchange: 'mx.x', priority: 7, type: 'MX' },
+  { exchange: 'mx.x', priority: 7, type: 'MX' }
+]
+reverse(1.2.3.4) [ 'a\\.b.\\255\\$', 'two.x' ]
+reverse(2001:db8::1) [ 'a\\.b.\\255\\$', 'two.x' ]
+reverse(1.2.3.9) Error: getHostByAddr ENOTFOUND 1.2.3.9 | ENOTFOUND undefined getHostByAddr 1.2.3.9
+resolve4(bad name) Error: queryA EBADNAME bad name | EBADNAME undefined queryA bad name
+resolve4(a..b) Error: queryA EBADNAME a..b | EBADNAME undefined queryA a..b
+resolve4(xxxxxxxxxxxxxxxxxxxx) Error: queryA EBADNAME xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | EBADNAME undefined queryA xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+resolve4() Error: queryA ENOTFOUND | ENOTFOUND undefined queryA undefined
+resolve4(münchen.example) Error: queryA ENOTFOUND münchen.example | ENOTFOUND undefined queryA münchen.example
+resolve4(a.onion) Error: queryA ENOTFOUND a.onion | ENOTFOUND undefined queryA a.onion
+resolveTxt(a.ONION.) Error: queryTxt ENOTFOUND a.ONION. | ENOTFOUND undefined queryTxt a.ONION.
+resolve4(a.onion.x) [ '1.2.3.4', '5.6.7.8' ]
+resolve4(rc1) Error: queryA EFORMERR rc1 | EFORMERR undefined queryA rc1
+resolve4(rc2) Error: queryA ESERVFAIL rc2 | ESERVFAIL undefined queryA rc2
+resolve4(rc3) Error: queryA ENOTFOUND rc3 | ENOTFOUND undefined queryA rc3
+resolve4(rc4) Error: queryA ENOTIMP rc4 | ENOTIMP undefined queryA rc4
+resolve4(rc5) Error: queryA EREFUSED rc5 | EREFUSED undefined queryA rc5
+resolve4(rc6) Error: queryA ENODATA rc6 | ENODATA undefined queryA rc6
+resolve4(rc9) Error: queryA ENODATA rc9 | ENODATA undefined queryA rc9
+resolve4(rc12) Error: queryA ESERVFAIL rc12 | ESERVFAIL undefined queryA rc12
+resolveAny(loop) Error: queryAny EBADRESP loop | EBADRESP undefined queryAny loop
+resolveAny(long) Error: queryAny EBADRESP long | EBADRESP undefined queryAny long
+resolveAny(label) Error: queryAny EBADRESP label | EBADRESP undefined queryAny label
+resolveAny(count) Error: queryAny EBADRESP count | EBADRESP undefined queryAny count
+resolveAny(short) Error: queryAny EBADRESP short | EBADRESP undefined queryAny short
+big 3000
+p [
+  [
+    { exchange: 'mx.x', priority: 7, type: 'MX' },
+    { exchange: 'mx.x', priority: 7, type: 'MX' }
+  ],
+  [ '1.2.3.4', '5.6.7.8' ],
+  [ 'a\\.b.\\255\\$', 'two.x' ]
+]
+p.reverse Error: getHostByAddr EINVAL x | EINVAL number getHostByAddr x
+setServers Error ERR_DNS_SET_SERVERS_FAILED: c-ares failed to set servers: "There are pending queries." [[ '127.0.0.1' ]]
+cancelled [
+  'Error: queryA ECANCELLED held | ECANCELLED undefined queryA held',
+  'Error: queryA ECANCELLED held | ECANCELLED undefined queryA held',
+  'Error: queryA EBADNAME a b | EBADNAME undefined queryA a b'
+]
+p cancelled Error: queryA ECANCELLED held | ECANCELLED undefined queryA held
+after [ '1.2.3.4', '5.6.7.8' ]
+silent Error: queryA ETIMEOUT silent | ETIMEOUT undefined queryA silent
+next server [ '1.2.3.4', '5.6.7.8' ]
+no server [
+  [],
+  'Error: queryA UNKNOWN_ARES_ERROR a | UNKNOWN_ARES_ERROR undefined queryA a',
+  'Error: getHostByAddr ENOTFOUND 1.2.3.4 | ENOTFOUND undefined getHostByAddr 1.2.3.4'
+]
+hooks [ 'DNSCHANNEL', 'QUERYWRAP' ]
+servers [
+  '[::1]:99',
+  '::1',
+  '1.2.3.4',
+  '::2',
+  '1.2.3.5',
+  '[::3]:7',
+  '::ffff:1.2.3.4'
+]
+setServers(["x"]) TypeError ERR_INVALID_IP_ADDRESS: Invalid IP address: x
+setServers(["1.2.3.4:x"]) TypeError ERR_INVALID_IP_ADDRESS: Invalid IP address: 1.2.3.4:x
+setServers(["[1.2.3]"]) TypeError ERR_INVALID_IP_ADDRESS: Invalid IP address: [1.2.3]
+setServers([1]) TypeError ERR_INVALID_ARG_TYPE: The "servers[0]" argument must be of type string. Received type number (1)
+setServers(["1.2.3.4:70000"]) RangeError ERR_SOCKET_BAD_PORT: Port should be >= 0 and < 65536. Received type number (70000).
+setServers("1.2.3.4") TypeError ERR_INVALID_ARG_TYPE: The "servers" argument must be an instance of Array. Received type string ('1.2.3.4')
+setServers([""]) TypeError ERR_INVALID_IP_ADDRESS: Invalid IP address: 
+{"timeout":-2} RangeError ERR_OUT_OF_RANGE: The value of "options.timeout" is out of range. It must be >= -1 && <= 2147483647. Received -2
+{"timeout":"1"} TypeError ERR_INVALID_ARG_TYPE: The "options.timeout" property must be of type number. Received type string ('1')
+{"tries":0} RangeError ERR_OUT_OF_RANGE: The value of "options.tries" is out of range. It must be >= 1 && <= 2147483647. Received 0
+{"tries":1.5} RangeError ERR_OUT_OF_RANGE: The value of "options.tries" is out of range. It must be an integer. Received 1.5
+{"maxTimeout":-1} RangeError ERR_OUT_OF_RANGE: The value of "options.maxTimeout" is out of range. It must be >= 0 && <= 4294967295. Received -1
+call TypeError undefined: Class constructor Resolver cannot be invoked without 'new'
+name TypeError ERR_INVALID_ARG_TYPE: The "name" argument must be of type string. Received type number (1)
+null byte TypeError ERR_INVALID_ARG_VALUE: The argument 'name' must be a string without null bytes. Received 'a\x00b'
+callback TypeError ERR_INVALID_ARG_TYPE: The "callback" argument must be of type function. Received undefined
+type TypeError ERR_INVALID_ARG_VALUE: The argument 'rrtype' is invalid. Received 'B'
+type 2 TypeError ERR_INVALID_ARG_TYPE: The "rrtype" argument must be of type string. Received type number (1)
+p type TypeError ERR_INVALID_ARG_VALUE: The argument 'rrtype' is invalid. Received 'B'
+reverse Error EINVAL: getHostByAddr EINVAL x
+local TypeError ERR_INVALID_ARG_VALUE: Invalid IP address.
+local 2 TypeError ERR_INVALID_ARG_VALUE: Cannot specify two IPv4 addresses.
+local 3 TypeError ERR_INVALID_ARG_VALUE: Cannot specify two IPv6 addresses.
+local 4 TypeError ERR_INVALID_ARG_TYPE: The "ipv4" argument must be of type string. Received type number (1)
+from [ '1.2.3.4', '5.6.7.8' ]
+dns [ 1, 1, false, 'bound queryA', 2, 3, 2 ]
+dns.resolveMx [
+  { exchange: 'mx.x', priority: 7, type: 'MX' },
+  { exchange: 'mx.x', priority: 7, type: 'MX' }
+]
+dns.promises [ { critical: 128, type: 'CAA', issue: 'ca' } ]
+names constructor,resolveAny,resolve4,resolve6,resolveCaa,resolveCname,resolveMx,resolveNs,resolveTlsa,resolveTxt,resolveSrv,resolvePtr,resolveNaptr,resolveSoa,reverse,resolve
+above constructor,cancel,getServers,setServers,setLocalAddress

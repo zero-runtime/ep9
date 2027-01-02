@@ -71,7 +71,8 @@ use std::rc::Rc;
 
 use ep9_vm::{Args, Cx, HostFn, HostTable, JsArray, JsFunction, JsKey, JsObject, JsResult, Local};
 
-pub(super) use address::{text_of_ip, version_of};
+pub(super) use address::{parse_ip, text_of, text_of_ip, version_of, with_port};
+pub(super) use blocklist::check_text as is_blocked;
 pub(crate) use handle::{active, closed, deliver};
 pub(super) use handle::{consume, release};
 
@@ -86,6 +87,18 @@ pub(super) const RECORD: &str = "ep9:net";
 pub(super) fn socket_address(ip: &str, port: u16) -> Option<std::net::SocketAddr> {
     let (ip, scope) = address::parse_ip(ip)?;
     Some(address::with_port(ip, scope, port))
+}
+
+/// Is `v` a `BlockList`? (There is none before a program loads this module.)
+pub(super) fn is_block_list<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    v: Local<'s>,
+) -> JsResult<bool> {
+    match N::loaded(cx, k)? {
+        Some(n) => blocklist::is_list(cx, n, v),
+        None => Ok(false),
+    }
 }
 
 /// The end of a stream as a status (`UV_EOF`, one number on all systems).
@@ -397,6 +410,15 @@ pub(super) fn is_pipe_name<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<bool> 
 
 /// `validatePort(v, name)`: the port, as `v | 0`.
 pub(super) fn port_of<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: &str) -> JsResult<u16> {
+    port_from(cx, v, name, 0)
+}
+
+/// `validatePort(v, name, false)`: no port 0.
+pub(super) fn port_above_0<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: &str) -> JsResult<u16> {
+    port_from(cx, v, name, 1)
+}
+
+fn port_from<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: &str, least: u16) -> JsResult<u16> {
     let good = if v.is_number() {
         true
     } else if let Some(s) = v.as_string() {
@@ -408,11 +430,11 @@ pub(super) fn port_of<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: &str) -> JsResult
     };
     if good {
         let port = cx.to_number(v)?;
-        if (0.0..=65535.0).contains(&port) && port.trunc() == port {
+        if (f64::from(least)..=65535.0).contains(&port) && port.trunc() == port {
             return Ok(port as u16);
         }
     }
-    let e = errors::host::port_error(cx, name, v)?;
+    let e = errors::host::port_error(cx, name, v, least == 0)?;
     Err(cx.throw(e))
 }
 

@@ -568,7 +568,7 @@ fn key_waits(h: HANDLE) -> Result<bool> {
 // ---- the facts of the system ---------------------------------------------------------------------
 
 /// A text in the registry of the machine.
-fn registry_text(key: &str, name: &str) -> Option<String> {
+pub(crate) fn registry_text(key: &str, name: &str) -> Option<String> {
     let (key, name) = (wide(key), wide(name));
     let mut out = [0u16; 512];
     let mut size = size_of::<[u16; 512]>() as u32;

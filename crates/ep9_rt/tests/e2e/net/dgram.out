@@ -1,0 +1,87 @@
+_createSocketHandle,createSocket,Socket 2 true
+constructor:"Socket"2 bind:""2e bindSync:""0e connect:""3e connectSync:""2e disconnect:""0e sendto:""6e send:""6e close:""1e address:""0e remoteAddress:""0e setBroadcast:""1e setTTL:""1e setMulticastTTL:""1e setMulticastLoopback:""1e setMulticastInterface:""1e addMembership:""2e dropMembership:""2e addSourceSpecificMembership:""3e dropSourceSpecificMembership:""3e ref:""0e unref:""0e setRecvBufferSize:""1e setSendBufferSize:""1e getRecvBufferSize:""0e getSendBufferSize:""0e getSendQueueSize:""0e getSendQueueCount:""0e _handle:get deprecated _receiving:get deprecated _bindState:get deprecated _queue:get deprecated _reuseAddr:get deprecated _healthCheck:"deprecated"0e _stopReceiving:"deprecated"0e
+called,callback,listening 127.0.0.1 IPv4 true
+text ,4
+hé中 ,6
+23456 ,5
+3456 ,4
+abcdegh ,7
+ ,0 | sendto ,6
+xy ,2 true 8
+after! ,6
+RangeError ERR_SOCKET_BAD_PORT Port should be > 0 and < 65536. Received type number (0).
+RangeError ERR_SOCKET_BAD_PORT Port should be > 0 and < 65536. Received type number (-1).
+RangeError ERR_SOCKET_BAD_PORT Port should be > 0 and < 65536. Received type string ('70000').
+TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "buffer list arguments" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array
+RangeError ERR_BUFFER_OUT_OF_BOUNDS "offset" is outside of buffer bounds
+RangeError ERR_BUFFER_OUT_OF_BOUNDS "length" is outside of buffer bounds
+TypeError ERR_INVALID_ARG_TYPE The "address" argument must be of type string. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "offset" argument must be of type number. Received undefined
+Error ERR_SOCKET_ALREADY_BOUND Socket is already bound
+TypeError ERR_SOCKET_BAD_TYPE Bad socket type specified. Valid types are: udp4, udp6
+TypeError ERR_INVALID_ARG_TYPE The "lookup" argument must be of type function. Received type number (1)
+RangeError ERR_OUT_OF_RANGE The value of "options.recvBufferSize" is out of range. It must be >= 0 && <= 4294967295. Received -1
+TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.sendBlockList" property must be an net.BlockList. Received an instance of Object
+Error ERR_SOCKET_DGRAM_NOT_CONNECTED Not connected
+Error ERR_SOCKET_DGRAM_NOT_CONNECTED Not connected
+RangeError ERR_SOCKET_BAD_PORT Port should be > 0 and < 65536. Received type number (0).
+TypeError ERR_INVALID_ARG_TYPE The "address" argument must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "ttl" argument must be of type number. Received type string ('1')
+Error EINVAL setTTL EINVAL
+Error EINVAL setMulticastTTL EINVAL
+1
+2
+yes
+undefined
+Error EINVAL setMulticastInterface EINVAL
+TypeError ERR_MISSING_ARGS The "multicastAddress" argument must be specified
+addMembership: no group
+TypeError ERR_INVALID_ARG_TYPE The "sourceAddress" argument must be of type string. Received type number (1)
+TypeError ERR_SOCKET_BAD_BUFFER_SIZE Buffer size must be a positive integer
+TypeError ERR_SOCKET_BAD_BUFFER_SIZE Buffer size must be a positive integer
+true true 0 0 true true true
+[
+  'SystemError ERR_SOCKET_BUFFER_SIZE Could not get or set buffer size: uv_recv_buffer_size returned no socket',
+  'SystemError ERR_SOCKET_BUFFER_SIZE Could not get or set buffer size: uv_send_buffer_size returned no socket',
+  'Error EBADF setTTL EBADF',
+  'Error EBADF setBroadcast EBADF'
+]
+[
+  'Error ERR_SOCKET_DGRAM_NOT_RUNNING Not running',
+  'Error ERR_SOCKET_DGRAM_NOT_RUNNING Not running',
+  'Error ERR_SOCKET_DGRAM_NOT_RUNNING Not running',
+  'Error ERR_SOCKET_DGRAM_NOT_RUNNING Not running'
+]
+Error ERR_SOCKET_DGRAM_IS_CONNECTED Already connected
+true 127.0.0.1 undefined undefined
+x
+Error ERR_SOCKET_DGRAM_NOT_CONNECTED Not connected Error ERR_SOCKET_DGRAM_NOT_CONNECTED Not connected
+listening,connect,callback,sent null 9,after close,close,close callback
+0 2
+null 2
+undefined 2
+false 2
+ 2
+NaN 2
+Error ECONNREFUSED recvmsg ECONNREFUSED
+far 1200
+127.0.0.1 true 0 Error ERR_SOCKET_ALREADY_BOUND Socket is already bound
+127.0.0.1 1
+TypeError ERR_INVALID_ARG_VALUE The property 'options.address' must be a numeric IP address; bindSync does not perform DNS resolution. Received 'name' RangeError ERR_SOCKET_BAD_PORT options.port should be >= 0 and < 65536. Received type number (70000).
+Error EADDRINUSE bind EADDRINUSE 127.0.0.1:PORT bind 127.0.0.1 true
+Error EADDRINUSE bind EADDRINUSE 127.0.0.1:PORT
+[ null, 1 ] no such name
+no such name 0.0.0.0,4,good,4,bad,4,bad,4
+dns some.name 4
+Error ERR_IP_BLOCKED IP(127.0.0.1) is blocked by net.BlockList
+ERR_IP_BLOCKED
+blocked 0
+aborted Error ERR_SOCKET_DGRAM_NOT_RUNNING Not running
+disposed Error ERR_SOCKET_DGRAM_NOT_RUNNING Not running
+listening,close
+true 1 udp4
+udp6 IPv6 ::1
+Error EEXIST open EEXIST true true alive true
+end

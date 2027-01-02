@@ -85,6 +85,7 @@ impl TurnHost for Rec {
             | Task::Close(id)
             | Task::Signal(id)
             | Task::Net(id)
+            | Task::Udp(id)
             | Task::NetClosed(id)
             | Task::End(id) => id,
             Task::Completion { op, result } => {

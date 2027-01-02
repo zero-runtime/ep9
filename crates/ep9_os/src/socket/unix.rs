@@ -13,12 +13,12 @@ use libc::{sockaddr_in, sockaddr_in6, sockaddr_storage, sockaddr_un, socklen_t};
 use super::{BindFlags, Borrowed, Family, KeepAlive, NameError};
 use crate::sys::clib;
 
-fn invalid() -> Error {
+pub(super) fn invalid() -> Error {
     Error::from_raw_os_error(libc::EINVAL)
 }
 
 /// The number that a call gave, or its error.
-fn check(r: c_int) -> Result<c_int> {
+pub(super) fn check(r: c_int) -> Result<c_int> {
     if r < 0 {
         Err(Error::last_os_error())
     } else {
@@ -27,14 +27,15 @@ fn check(r: c_int) -> Result<c_int> {
 }
 
 /// `len` of a struct that this file made: it is small.
-fn small<T>() -> socklen_t {
+pub(super) fn small<T>() -> socklen_t {
     size_of::<T>() as socklen_t
 }
 
-fn open(family: c_int) -> Result<OwnedFd> {
+/// A new socket of the kind `kind` that never blocks.
+pub(super) fn open(family: c_int, kind: c_int) -> Result<OwnedFd> {
     #[cfg(target_os = "linux")]
     {
-        let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        let kind = kind | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
         // SAFETY: the call takes numbers only.
         let fd = check(unsafe { clib::socket(family, kind, 0) })?;
         // SAFETY: the number is new, and nobody else has it.
@@ -43,7 +44,7 @@ fn open(family: c_int) -> Result<OwnedFd> {
     #[cfg(not(target_os = "linux"))]
     {
         // SAFETY: the call takes numbers only.
-        let fd = check(unsafe { clib::socket(family, libc::SOCK_STREAM, 0) })?;
+        let fd = check(unsafe { clib::socket(family, kind, 0) })?;
         // SAFETY: the number is new, and nobody else has it.
         let s = unsafe { OwnedFd::from_raw_fd(fd) };
         // SAFETY: the calls take numbers only, and `s` is open.
@@ -64,12 +65,13 @@ fn never_blocks(fd: c_int) -> Result<()> {
 }
 
 pub(super) fn tcp(v6: bool) -> Result<OwnedFd> {
-    open(if v6 { libc::AF_INET6 } else { libc::AF_INET })
+    let family = if v6 { libc::AF_INET6 } else { libc::AF_INET };
+    open(family, libc::SOCK_STREAM)
 }
 
 /// A new local socket (AF_UNIX) that never blocks.
 pub fn unix() -> Result<OwnedFd> {
-    open(libc::AF_UNIX)
+    open(libc::AF_UNIX, libc::SOCK_STREAM)
 }
 
 /// The descriptor `fd` that the program has from somewhere else: from now on it never blocks, and the value
@@ -82,14 +84,14 @@ pub fn adopt(fd: i32) -> Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn set(s: Borrowed<'_>, level: c_int, name: c_int, value: c_int) -> Result<()> {
+pub(super) fn set(s: Borrowed<'_>, level: c_int, name: c_int, value: c_int) -> Result<()> {
     let to = (&raw const value).cast::<c_void>();
     // SAFETY: `value` lives for the call, and the size is its own.
     let r = unsafe { clib::setsockopt(s.as_raw_fd(), level, name, to, small::<c_int>()) };
     check(r).map(|_| ())
 }
 
-fn get(s: Borrowed<'_>, level: c_int, name: c_int) -> Result<c_int> {
+pub(super) fn get(s: Borrowed<'_>, level: c_int, name: c_int) -> Result<c_int> {
     let mut value: c_int = 0;
     let mut len = small::<c_int>();
     let to = (&raw mut value).cast::<c_void>();
@@ -99,10 +101,10 @@ fn get(s: Borrowed<'_>, level: c_int, name: c_int) -> Result<c_int> {
 }
 
 /// An address as the system takes it, and its size.
-struct Raw(sockaddr_storage, socklen_t);
+pub(super) struct Raw(pub(super) sockaddr_storage, pub(super) socklen_t);
 
 impl Raw {
-    fn of(addr: &SocketAddr) -> Raw {
+    pub(super) fn of(addr: &SocketAddr) -> Raw {
         // SAFETY: the struct is plain numbers, and 0 is a value of each.
         let mut to: sockaddr_storage = unsafe { zeroed() };
         let at = (&raw mut to).cast::<c_void>();
@@ -130,10 +132,15 @@ impl Raw {
                 small::<sockaddr_in6>()
             }
         };
+        // (macOS has the size in the address too, and reads it there for the source of a group)
+        #[cfg(target_os = "macos")]
+        {
+            to.ss_len = len as u8;
+        }
         Raw(to, len)
     }
 
-    fn at(&self) -> *const libc::sockaddr {
+    pub(super) fn at(&self) -> *const libc::sockaddr {
         (&raw const self.0).cast()
     }
 }

@@ -629,7 +629,7 @@ fn t2_require_esm_builtins_and_the_cache() {
         "main.js",
         b"const code = (f) => { try { f(); return 'ok'; } catch (e) { return e.code || e.message; } };\n\
           print('esm', code(() => require('./m.mjs')));\n\
-          print('builtin', code(() => require('fs')), code(() => require('node:dgram')));\n\
+          print('builtin', code(() => require('fs')), code(() => require('node:wasi')));\n\
           globalThis.n = 0;\n\
           require('./c.js'); require('./c.js');\n\
           print('once', n);\n\
@@ -766,9 +766,9 @@ fn t3_built_in_modules_under_require_and_import() {
         b"const p = require('path');\n\
           print(p === require('node:path'), require('path/posix') === p.posix, require.resolve('fs'),\n\
                 require.resolve('node:fs'));\n\
-          try { require('node:dgram'); } catch (e) { print('dgram', e.code); }\n\
+          try { require('node:wasi'); } catch (e) { print('wasi', e.code); }\n\
           try { require('node:nope'); } catch (e) { print('nope', e.code); }\n\
-          import('node:dgram').catch((e) => print('import dgram', e.message.includes('node:dgram')));\n\
+          import('node:wasi').catch((e) => print('import wasi', e.message.includes('node:wasi')));\n\
           import('node:os').then((m) => print('import os', m.EOL === m.default.EOL));\n",
     );
     let (status, out) = run_file(&main);
@@ -777,7 +777,7 @@ fn t3_built_in_modules_under_require_and_import() {
     assert_eq!(lines.next(), Some("true true fs node:fs"), "{out}");
     assert_eq!(
         lines.next(),
-        Some("dgram ERR_UNKNOWN_BUILTIN_MODULE"),
+        Some("wasi ERR_UNKNOWN_BUILTIN_MODULE"),
         "{out}"
     );
     assert_eq!(
@@ -787,10 +787,10 @@ fn t3_built_in_modules_under_require_and_import() {
     );
     let mut rest: Vec<&str> = lines.collect();
     rest.sort_unstable();
-    assert_eq!(rest, ["import dgram true", "import os true"], "{out}");
+    assert_eq!(rest, ["import os true", "import wasi true"], "{out}");
 }
 
-/// The network modules but `node:net`, the lookups of `node:dns` and `node:http` without its server have names only: a program that imports them starts,
+/// `node:https`, `node:http2` and `node:tls` have names only: a program that imports them starts,
 /// plain data are real, and a call throws an error that names the function. (No e2e twin: in node
 /// the functions work.)
 #[test]
@@ -806,7 +806,7 @@ fn t3_the_network_modules_have_names_and_no_bodies() {
           print(net.isIP('::1'), net.isIP('1.2.3.4'), net.isIP('1.2.3.256'), promises === dns.promises);\n\
           t(() => typeof createServer().listen); t(() => new http.CloseEvent()); t(() => typeof http.ServerResponse.prototype.writeHead);\n\
           t(() => https.globalAgent); t(() => http2.constants.HTTP2_HEADER_STATUS); t(() => http2.connect()); t(() => tls.rootCertificates);\n\
-          t(() => dns.resolve4('x')); t(() => promises.getServers()); t(() => new dns.Resolver());\n\
+          t(() => typeof dns.resolve4); t(() => Array.isArray(promises.getServers())); t(() => typeof new dns.Resolver().cancel);\n\
           print(...[http, https, http2, net, tls, dns, zlib].map((m) => typeof { ...(m.default ?? m) }));\n",
     );
     let (status, out) = run_file(&main);
@@ -822,9 +822,7 @@ fn t3_the_network_modules_have_names_and_no_bodies() {
              :status\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9 has no http2.connect() yet\n\
              ERR_METHOD_NOT_IMPLEMENTED ep9 has no tls.rootCertificates yet\n\
-             ERR_METHOD_NOT_IMPLEMENTED ep9_rt does not have dns.resolve4 yet\n\
-             ERR_METHOD_NOT_IMPLEMENTED ep9_rt does not have dns.getServers yet\n\
-             ERR_METHOD_NOT_IMPLEMENTED ep9_rt does not have dns.Resolver yet\n\
+             function\ntrue\nfunction\n\
              object object object object object object object\n"
         )
     );

@@ -566,9 +566,14 @@ pub(super) fn on_bytes<'s>(
         return Ok(());
     }
     let rt = rt(cx)?;
-    let chunk = rt
-        .lp
-        .socks(|net| buffer::new_buffer(cx, k, net.sock_bytes(count)))?;
+    // (copy out of `net.scratch` before `buffer_view` reads `K.mods` and may run JS getters)
+    let array = cx.intrinsic(ep9_vm::IntrinsicId::ArrayBufferPrototype);
+    let (raw, len) = rt.lp.socks(|net| {
+        let slice = net.sock_bytes(count);
+        cx.new_array_buffer_with(array, slice)
+            .map(|raw| (raw, slice.len() as u64))
+    })?;
+    let chunk = buffer::buffer_view(cx, k, raw, 0, len)?;
     let more = call_m(cx, socket, "push", &[chunk])?;
     if !cx.to_boolean(more) {
         stop(cx, socket, handle)?;

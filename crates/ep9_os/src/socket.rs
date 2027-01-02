@@ -9,6 +9,7 @@
 //!          └► connect_path
 //!  write_now(socket, parts)              what the system takes now
 //!  lookup, name_of                       getaddrinfo, getnameinfo: on a thread of their own
+//!  udp::*                                the sockets of datagrams
 //! ```
 //!
 //! The steps and their errors are those of libuv 1.52.1 (`uv__tcp_bind`, `uv__tcp_connect`, `uv_pipe_bind2`,
@@ -22,6 +23,8 @@ mod sys;
 #[allow(unsafe_code)]
 #[path = "socket/windows.rs"]
 mod sys;
+
+pub mod udp;
 
 use std::io::{self, IoSlice};
 use std::net::{IpAddr, SocketAddr};

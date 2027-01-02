@@ -1388,6 +1388,9 @@ impl Net {
     pub(crate) fn sock_names(&self) -> [Vec<&'static str>; 2] {
         let [mut requests, mut handles] = [Vec::new(), Vec::new()];
         for slot in &self.slots {
+            if let Slot::Udp(s) = slot {
+                Net::udp_names(s, &mut requests, &mut handles);
+            }
             let Slot::Sock(s) = slot else {
                 continue;
             };
@@ -1416,7 +1419,10 @@ impl Net {
 
     /// The open sockets with a reference.
     pub(crate) fn sock_refed(&self) -> Vec<u32> {
-        let refed = |slot: &Slot| matches!(slot, Slot::Sock(s) if s.refed);
+        let refed = |slot: &Slot| match slot {
+            Slot::Sock(s) => s.refed,
+            _ => false,
+        };
         // (an id is its place + 1)
         (1..)
             .zip(&self.slots)

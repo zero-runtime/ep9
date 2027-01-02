@@ -114,6 +114,26 @@ pub(crate) fn dns_error<'s>(
         "EAI_NODATA" | "EAI_NONAME" => "ENOTFOUND",
         code => code,
     };
+    dns_exception(cx, Local::int32(errno), code, syscall, hostname)
+}
+
+/// `new DNSException(code, syscall, hostname)`: a code of a name server, which has no number.
+pub(crate) fn resolver_error<'s>(
+    cx: &mut Cx<'s>,
+    code: &str,
+    syscall: &str,
+    hostname: Local<'s>,
+) -> JsResult<Local<'s>> {
+    dns_exception(cx, Local::undefined(), code, syscall, hostname)
+}
+
+fn dns_exception<'s>(
+    cx: &mut Cx<'s>,
+    errno: Local<'s>,
+    code: &str,
+    syscall: &str,
+    hostname: Local<'s>,
+) -> JsResult<Local<'s>> {
     let mut text = Text::new();
     text.push_all([syscall, " ", code]);
     if cx.to_boolean(hostname) {
@@ -121,7 +141,7 @@ pub(crate) fn dns_error<'s>(
         text.push_value(cx, hostname)?;
     }
     let fields = [
-        ("errno", Local::int32(errno)),
+        ("errno", errno),
         ("code", cx.new_string(code)?.into()),
         ("syscall", cx.new_string(syscall)?.into()),
         ("hostname", hostname),
@@ -190,10 +210,16 @@ pub(crate) fn blocked_error<'s>(cx: &mut Cx<'s>, address: Local<'s>) -> JsResult
     Ok(coded(cx, Code::IpBlocked, text)?.into())
 }
 
-/// `new ERR_SOCKET_BAD_PORT(name, port)`.
-pub(crate) fn port_error<'s>(cx: &mut Cx<'s>, name: &str, port: Local<'s>) -> JsResult<Local<'s>> {
+/// `new ERR_SOCKET_BAD_PORT(name, port, zero)`; `zero`: port 0 is good too.
+pub(crate) fn port_error<'s>(
+    cx: &mut Cx<'s>,
+    name: &str,
+    port: Local<'s>,
+    zero: bool,
+) -> JsResult<Local<'s>> {
+    let least = if zero { ">=" } else { ">" };
     let mut text = Text::new();
-    text.push_all([name, " should be >= 0 and < 65536. Received "]);
+    text.push_all([name, " should be ", least, " 0 and < 65536. Received "]);
     messages::push_type(cx, &mut text, port)?;
     text.push(".");
     Ok(coded(cx, Code::SocketBadPort, text)?.into())

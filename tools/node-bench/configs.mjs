@@ -2,8 +2,8 @@
 
 /** The modules of benchmark/ that ep9 has. `--` with no name after it takes all of them. */
 export const MODULES = [
-  'abort_controller', 'assert', 'blob', 'buffers', 'child_process', 'console', 'crypto', 'error', 'es', 'esm',
-  'events', 'fs', 'mime', 'misc', 'module', 'os', 'path', 'perf_hooks', 'process', 'querystring', 'readline',
+  'abort_controller', 'assert', 'blob', 'buffers', 'child_process', 'console', 'crypto', 'dgram', 'dns', 'error', 'es',
+  'esm', 'events', 'fs', 'mime', 'misc', 'module', 'os', 'path', 'perf_hooks', 'process', 'querystring', 'readline',
   'source_map', 'streams', 'string_decoder', 'timers', 'url', 'util', 'v8', 'vm', 'webstreams', 'worker',
 ];
 
@@ -11,9 +11,7 @@ export const MODULES = [
 export const NOT_MEASURED = {
   async_hooks: 'node:async_hooks is not built yet',
   cluster: 'ep9 has no node:cluster',
-  dgram: 'ep9 has no node:dgram',
   diagnostics_channel: 'node:diagnostics_channel is not built yet',
-  dns: 'ep9 has the names of node:dns only',
   domain: 'ep9 has no node:domain',
   fetch: 'needs an HTTP server',
   http: 'ep9 has the names of node:http only; the programs also need wrk or autocannon',
@@ -37,6 +35,7 @@ export const NOT_MEASURED = {
 /** Files that are left out although a run is possible, with the reason. */
 export const LEFT_OUT = {
   'v8/startup-snapshot-callbacks.js': 'needs --build-snapshot and --snapshot-blob, a feature of the node program',
+  'dns/lookup-promises.js': 'it stops its clock before its loop ran, so the number is n by the time of one call',
   'process/coverage.js': 'needs NODE_V8_COVERAGE, a feature of V8; without it the program measures one start',
 };
 
@@ -66,6 +65,7 @@ export const KNOB = {
 export const CAP = {
   'module/module-loader.js': 'n = 1 and n = 1000 are two different questions: the first load and the cached one',
   'crypto/get-ciphers.js': 'n = 1 is the first call',
+  'dgram/bind-params.js': 'n sockets are open at the same time, and a machine has 65,535 ports',
 };
 
 /**

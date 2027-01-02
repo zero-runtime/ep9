@@ -83,6 +83,7 @@ codes! {
     CryptoHashUpdateFailed Error "ERR_CRYPTO_HASH_UPDATE_FAILED" "Hash update failed";
     DirClosed Error "ERR_DIR_CLOSED" "Directory handle was closed";
     DirConcurrentOperation Error "ERR_DIR_CONCURRENT_OPERATION" "Cannot do synchronous work on directory handle with concurrent asynchronous operations";
+    DnsSetServersFailed Error "ERR_DNS_SET_SERVERS_FAILED" "c-ares failed to set servers: \"%s\" [%s]";
     EncodingInvalidEncodedData TypeError "ERR_ENCODING_INVALID_ENCODED_DATA" "";
     EncodingNotSupported RangeError "ERR_ENCODING_NOT_SUPPORTED" "The \"%s\" encoding is not supported";
     EventRecursion Error "ERR_EVENT_RECURSION" "The event \"%s\" is already being dispatched";
@@ -163,10 +164,17 @@ codes! {
     RequireCycleModule Error "ERR_REQUIRE_CYCLE_MODULE" "%s";
     ServerAlreadyListen Error "ERR_SERVER_ALREADY_LISTEN" "Listen method has been called more than once without closing.";
     ServerNotRunning Error "ERR_SERVER_NOT_RUNNING" "Server is not running.";
+    SocketAlreadyBound Error "ERR_SOCKET_ALREADY_BOUND" "Socket is already bound";
+    SocketBadBufferSize TypeError "ERR_SOCKET_BAD_BUFFER_SIZE" "Buffer size must be a positive integer";
     SocketBadPort RangeError "ERR_SOCKET_BAD_PORT" "";
+    SocketBadType TypeError "ERR_SOCKET_BAD_TYPE" "Bad socket type specified. Valid types are: udp4, udp6";
+    SocketBufferSize Error "ERR_SOCKET_BUFFER_SIZE" "Could not get or set buffer size";
     SocketClosed Error "ERR_SOCKET_CLOSED" "Socket is closed";
     SocketClosedBeforeConnection Error "ERR_SOCKET_CLOSED_BEFORE_CONNECTION" "Socket closed before the connection was established";
     SocketConnectionTimeout Error "ERR_SOCKET_CONNECTION_TIMEOUT" "Socket connection timeout";
+    SocketDgramIsConnected Error "ERR_SOCKET_DGRAM_IS_CONNECTED" "Already connected";
+    SocketDgramNotConnected Error "ERR_SOCKET_DGRAM_NOT_CONNECTED" "Not connected";
+    SocketDgramNotRunning Error "ERR_SOCKET_DGRAM_NOT_RUNNING" "Not running";
     SocketHandleAdopted Error "ERR_SOCKET_HANDLE_ADOPTED" "The bound socket has already been adopted by a server or socket";
     StreamAlreadyFinished Error "ERR_STREAM_ALREADY_FINISHED" "Cannot call %s after a stream was finished";
     StreamCannotPipe Error "ERR_STREAM_CANNOT_PIPE" "Cannot pipe, not readable";

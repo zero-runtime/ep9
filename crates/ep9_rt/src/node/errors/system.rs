@@ -134,10 +134,20 @@ pub(crate) fn throw_not_built(cx: &mut Cx<'_>, name: &str) -> Throw {
 
 /// Throws `new ERR_SYSTEM_ERROR(context(errno, syscall))`.
 pub(crate) fn throw_system_error(cx: &mut Cx<'_>, errno: i32, syscall: &str) -> Throw {
+    throw_system_error_of(cx, Code::SystemError, errno, syscall)
+}
+
+/// The same with the class of `code`, one of those that [`system_error_of`] has.
+pub(crate) fn throw_system_error_of(
+    cx: &mut Cx<'_>,
+    code: Code,
+    errno: i32,
+    syscall: &str,
+) -> Throw {
     let e = cx
         .new_string(syscall)
         .and_then(|s| make_context(cx, Local::int32(errno), s.into()))
-        .and_then(|ctx| system_error_of(cx, Code::SystemError as u8, ctx.into()));
+        .and_then(|ctx| system_error_of(cx, code as u8, ctx.into()));
     match e {
         Ok(e) => cx.throw(e),
         Err(t) => t,
@@ -480,6 +490,7 @@ fn system_error_of<'s>(cx: &mut Cx<'s>, code: u8, context: Local<'s>) -> JsResul
     };
     let item = match code {
         Code::TtyInitFailed => Item::TtyInitFailed,
+        Code::SocketBufferSize => Item::SocketBufferSize,
         _ => Item::SystemError,
     };
     let above = kept_item(cx, Item::System, |cx| {

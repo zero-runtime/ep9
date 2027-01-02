@@ -75,7 +75,7 @@ fn ip_version(text: &str) -> i32 {
 
 /// The address of `text` and its scope: `uv_ip4_addr`, `uv_ip6_addr`.
 #[inline]
-pub(super) fn parse_ip(text: &str) -> Option<(IpAddr, u32)> {
+pub(in crate::node) fn parse_ip(text: &str) -> Option<(IpAddr, u32)> {
     match parse_whole(text) {
         None => parse_start(text),
         found => found,
@@ -109,7 +109,7 @@ fn parse_whole(text: &str) -> Option<(IpAddr, u32)> {
     Some((IpAddr::V6(ip), scope))
 }
 
-pub(super) fn with_port(ip: IpAddr, scope: u32, port: u16) -> SocketAddr {
+pub(in crate::node) fn with_port(ip: IpAddr, scope: u32, port: u16) -> SocketAddr {
     match ip {
         IpAddr::V4(_) => SocketAddr::new(ip, port),
         IpAddr::V6(ip) => SocketAddr::V6(SocketAddrV6::new(ip, port, 0, scope)),
@@ -130,7 +130,7 @@ pub(in crate::node) fn text_of_ip(ip: &IpAddr) -> String {
 }
 
 /// The text of the address of `addr`: that of a link has the name of its interface.
-pub(super) fn text_of(addr: &SocketAddr) -> String {
+pub(in crate::node) fn text_of(addr: &SocketAddr) -> String {
     let mut text = text_of_ip(&addr.ip());
     if let SocketAddr::V6(v6) = addr
         && v6.scope_id() > 0

@@ -445,7 +445,6 @@ fn prototype<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>>
 }
 
 /// A Buffer on `len` bytes of the ArrayBuffer `buffer` from `offset`.
-#[cfg(feature = "napi")]
 pub(crate) fn buffer_view<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,

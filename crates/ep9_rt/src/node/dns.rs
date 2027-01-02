@@ -21,8 +21,8 @@
 //
 // Ported for ep9 from Node.js lib/dns.js and lib/internal/dns/{utils,promises}.js (v24.22.1).
 
-//! `node:dns` and `node:dns/promises`: what asks the system for a name (`lib/dns.js`,
-//! `lib/internal/dns/{utils,promises}.js` of node v24.22.1, MIT: `THIRD-PARTY-LICENSE`).
+//! `node:dns` and `node:dns/promises`: a port of `lib/dns.js` and `lib/internal/dns/*.js` of node v24.22.1 (MIT:
+//! `THIRD-PARTY-LICENSE`). This file asks the system for a name; `dns/resolver.rs` asks a name server.
 //!
 //! ```text
 //!  lookup(name, options, cb) ─► an address: cb in the next tick
@@ -34,8 +34,12 @@
 //! holds no timer, no socket and no packer of `node:zlib` up. A thread knows no JS value: its answer waits in
 //! [`State`] under the id of the operation, and what the program gave waits in `K.cb`.
 //!
-//! Not built: the questions to a name server itself (`Resolver`, `resolve*`, `reverse`, `getServers`,
-//! `setServers`). Their names are there, and a call throws.
+//! | File | What |
+//! |---|---|
+//! | `dns.rs` | the record of the two modules, their exports, `lookup`, `lookupService`, the order of addresses |
+//! | `dns/resolver.rs` | `Resolver`, `resolve*`, `reverse`, `getServers`, `setServers` |
+//! | `dns/records.rs` | the values for the records of an answer |
+//! | `crate::net::dns` | the questions themselves: sockets, messages, times, the settings of the system |
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -44,6 +48,9 @@
     clippy::unreachable
 )]
 
+mod records;
+mod resolver;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -51,12 +58,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ep9_os::socket::{self, Family, NameError};
 use ep9_vm::{
-    Args, Cx, HostTable, HostTableFn, IntrinsicId, JsArray, JsObject, JsResult, Local, PropAttrs,
-    PropertyDescriptor,
+    Args, Cx, HostTable, HostTableFn, IntrinsicId, JsArray, JsObject, JsResult, JsStr, Local,
+    PropAttrs, PropertyDescriptor,
 };
 
 use super::buffer::check::old_kind;
-use super::crypto::calls::own_name;
 use super::crypto::data::Data;
 use super::crypto::lists::words;
 use super::errors::{self, host, validate};
@@ -83,11 +89,28 @@ enum It {
     OnLookupAll,
     OnService,
     Finish,
-    Resolver,
+    /// The exports of `node:dns`, and those of `node:dns/promises`.
+    Exports,
     Promises,
     GetOrder,
     SetOrder,
-    SetServers,
+    /// The classes `ResolverBase` and `Resolver`, and the `Resolver` of the promises.
+    Base,
+    Resolver,
+    PromisesResolver,
+    /// The closure data of the functions that ask the default resolver (`resolver.rs`).
+    Default,
+    /// The prototype of a handle, the private name of its channel, and the registry that frees it.
+    HandleProto,
+    HandleKey,
+    Registry,
+    /// The form of `{ address, family }`.
+    Entry,
+    /// The prototype of a question.
+    QueryReq,
+    OnResolve,
+    OnPromise,
+    FinishQuery,
     Last,
 }
 
@@ -126,7 +149,8 @@ const CODES: &str = "NODATA FORMERR SERVFAIL NOTFOUND NOTIMP REFUSED BADQUERY BA
      TIMEOUT EOF FILE NOMEM DESTRUCTION BADSTR BADFLAGS NONAME BADHINTS NOTINITIALIZED LOADIPHLPAPI \
      ADDRGETNETWORKPARAMS CANCELLED";
 
-/// The methods of the default `Resolver`: the name of the export, the name that the function shows, its length.
+/// The functions that ask the default `Resolver`: the name of the export, the name that the function shows, and its
+/// length (that of `resolve` is 2 for the promises).
 const BOUND: [(&str, &str, u32); 16] = [
     ("getServers", "bound getServers", 0),
     ("resolve", "bound resolve", 3),
@@ -280,14 +304,18 @@ fn exports(t: &mut HostTable) {
     };
     old("getDefaultResultOrder", 0, get_order);
     old("setDefaultResultOrder", 1, set_order);
-    t.method("setServers", 1, not_built)
+    t.method("setServers", 1, resolver::set_default_servers)
         .named("defaultResolverSetServers")
         .attrs(PropAttrs::ALL)
         .constructs();
     for (name, n) in FLAGS {
         t.number(name, f64::from(n)).attrs(PropAttrs::ALL);
     }
-    codes_and_bound(t, 3);
+    codes(t);
+}
+
+fn promises_getter(t: &mut HostTable) {
+    t.file("node:dns");
     t.getter("promises", get_promises).named("get").enumerable();
 }
 
@@ -299,30 +327,22 @@ fn promises_exports(t: &mut HostTable) {
     old("lookup", 2, promises_lookup);
     old("lookupService", 2, promises_service);
     for (name, i) in [
-        ("Resolver", It::Resolver),
+        ("Resolver", It::PromisesResolver),
         ("getDefaultResultOrder", It::GetOrder),
         ("setDefaultResultOrder", It::SetOrder),
-        ("setServers", It::SetServers),
     ] {
         t.item(name, i as u32).attrs(PropAttrs::ALL);
     }
-    codes_and_bound(t, 2);
+    t.method("setServers", 1, resolver::set_promises_servers)
+        .named("defaultResolverSetServers")
+        .attrs(PropAttrs::ALL)
+        .constructs();
+    codes(t);
 }
 
-/// The codes, and the methods of the default resolver (`resolve` has the length `resolve_length`).
-fn codes_and_bound(t: &mut HostTable, resolve_length: u32) {
+fn codes(t: &mut HostTable) {
     for (name, value) in words(CODES).zip(words(CODE_VALUES)) {
         t.text(name, value).attrs(PropAttrs::ALL);
-    }
-    for (name, shown, length) in BOUND {
-        let length = if name == "resolve" {
-            resolve_length
-        } else {
-            length
-        };
-        t.method(name, length, not_built)
-            .named(shown)
-            .attrs(PropAttrs::ALL);
     }
 }
 
@@ -349,17 +369,28 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: &str) -> JsR
     for (i, table) in [
         (It::InfoReq, info_req as HostTableFn),
         (It::NameReq, name_req),
-        (It::Resolver, resolver),
+        (It::QueryReq, query_req),
+        (It::HandleProto, resolver::handle_class),
     ] {
         let class = cx.new_host_class(table, d.value(), None)?;
-        let v = match i {
-            It::Resolver => class.into(),
-            _ => read(cx, class.into(), "prototype")?,
-        };
-        d.put(cx, i, v)?;
+        let proto = read(cx, class.into(), "prototype")?;
+        d.put(cx, i, proto)?;
     }
+    let proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+    let fields = [cx.key("address"), cx.key("family")].map(|key| (key, Local::null()));
+    let like = cx.new_template(proto, &fields);
+    d.put(cx, It::Entry, like)?;
+    let key = cx.new_private_name("channel");
+    d.put(cx, It::HandleKey, key.value())?;
+    let base = cx.new_host_class(resolver::base_class, d.value(), None)?;
+    d.put(cx, It::Base, base)?;
+    let class = cx.new_host_class(resolver::callback_class, d.value(), Some(base))?;
+    d.put(cx, It::Resolver, class)?;
     let o = cx.new_object();
+    d.put(cx, It::Exports, o)?;
     cx.define_host_members(o, exports, d.value())?;
+    resolver::bind(cx, d, o, false)?;
+    cx.define_host_members(o, promises_getter, d.value())?;
     let mark = cx.new_string("nodejs.util.promisify.args")?;
     let mark = cx.symbol_for(mark)?;
     for (name, parts) in [
@@ -376,7 +407,6 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: &str) -> JsR
     for (i, name) in [
         (It::GetOrder, "getDefaultResultOrder"),
         (It::SetOrder, "setDefaultResultOrder"),
-        (It::SetServers, "setServers"),
     ] {
         let f = read(cx, o.into(), name)?;
         d.put(cx, i, f)?;
@@ -386,6 +416,9 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: &str) -> JsR
         (It::OnLookupAll, on_lookup_all, "onlookupall", 2),
         (It::OnService, on_service, "onlookupservice", 3),
         (It::Finish, finish, "", 0),
+        (It::OnResolve, resolver::on_resolve, "onresolve", 3),
+        (It::OnPromise, resolver::on_promise, "onresolve", 3),
+        (It::FinishQuery, resolver::finish, "", 0),
     ] {
         let f = cx.new_builtin_closure(f, name, length, d.value());
         d.put(cx, i, f)?;
@@ -404,9 +437,9 @@ fn name_req(t: &mut HostTable) {
     t.function_class(NAME_REQ, 0, request);
 }
 
-fn resolver(t: &mut HostTable) {
-    t.file("node:dns");
-    t.class("Resolver", 0, not_built);
+fn query_req(t: &mut HostTable) {
+    t.file("node:internal/dns/utils");
+    t.function_class("QueryReqWrap", 0, request);
 }
 
 fn request<'s>(
@@ -416,21 +449,6 @@ fn request<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     Ok(this)
-}
-
-/// A function that has only its name.
-fn not_built<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let name = own_name(cx, &args)?;
-    let name = match &*name {
-        "defaultResolverSetServers" => "setServers",
-        name => BOUND.iter().find(|b| b.1 == name).map_or(name, |b| b.0),
-    };
-    Err(errors::throw_not_built(cx, &format!("dns.{name}")))
 }
 
 fn get_promises<'s>(
@@ -449,8 +467,12 @@ fn promises_of<'s>(cx: &mut Cx<'s>, d: Data<'s>) -> JsResult<Local<'s>> {
     if made.is_object() {
         return Ok(made);
     }
+    let base = d.object(cx, It::Base)?;
+    let class = cx.new_host_class(resolver::promises_class, d.value(), base.as_function())?;
+    d.put(cx, It::PromisesResolver, class)?;
     let o = cx.new_object();
     cx.define_host_members(o, promises_exports, d.value())?;
+    resolver::bind(cx, d, o, true)?;
     d.put(cx, It::Promises, o)?;
     Ok(o.into())
 }
@@ -504,19 +526,17 @@ struct Ask {
     hints: i32,
     family: i32,
     all: bool,
-    order: Order,
+    /// That of the options; `None`: the default one.
+    order: Option<Order>,
 }
 
 impl Ask {
-    fn new<'s>(cx: &mut Cx<'s>, d: Data<'s>) -> JsResult<Ask> {
-        let order = d.item(cx, It::Order);
-        Ok(Ask {
-            hints: 0,
-            family: 0,
-            all: false,
-            order: order_of(cx, order, "order")?,
-        })
-    }
+    const DEFAULT: Ask = Ask {
+        hints: 0,
+        family: 0,
+        all: false,
+        order: None,
+    };
 
     /// Reads the options object `o` (or null, or undefined).
     fn read<'s>(&mut self, cx: &mut Cx<'s>, o: Local<'s>, with_names: bool) -> JsResult<()> {
@@ -558,14 +578,14 @@ impl Ask {
         let verbatim = read(cx, o, "verbatim")?;
         if !verbatim.is_undefined_or_null() {
             validate::boolean(cx, verbatim, "options.verbatim".into())?;
-            self.order = match verbatim.as_bool() {
+            self.order = Some(match verbatim.as_bool() {
                 Some(true) => Order::Verbatim,
                 _ => Order::V4First,
-            };
+            });
         }
         let order = read(cx, o, "order")?;
         if !order.is_undefined_or_null() {
-            self.order = order_of(cx, order, "options.order")?;
+            self.order = Some(order_of(cx, order, "options.order")?);
         }
         Ok(())
     }
@@ -576,17 +596,24 @@ fn check_name<'s>(cx: &mut Cx<'s>, name: Local<'s>) -> JsResult<bool> {
     if !cx.to_boolean(name) {
         return Ok(false);
     }
-    validate::string(cx, name, "hostname".into())?;
-    if cx.to_rust_string(name)?.contains('\0') {
-        let why = "must be a string without null bytes".into();
-        return Err(errors::invalid_arg_value(
-            cx,
-            &"hostname".into(),
-            name,
-            &why,
-        ));
-    }
+    no_nulls(cx, name, "hostname")?;
     Ok(true)
+}
+
+/// `validateStringWithoutNullBytes(v, name)`.
+fn no_nulls<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: &str) -> JsResult<()> {
+    validate::string(cx, v, name.into())?;
+    let flat = cx.to_string(v)?;
+    let flat = cx.flatten(flat)?;
+    let has_null = match cx.string_units(flat) {
+        JsStr::Latin1(units) => units.contains(&0),
+        JsStr::Utf16(units) => units.contains(&0),
+    };
+    if has_null {
+        let why = "must be a string without null bytes".into();
+        return Err(errors::invalid_arg_value(cx, &name.into(), v, &why));
+    }
+    Ok(())
 }
 
 /// The warning for a name that is no name: once.
@@ -617,16 +644,26 @@ fn tick<'s>(cx: &mut Cx<'s>, d: Data<'s>, args: &[Local<'s>]) -> JsResult<()> {
 }
 
 /// `{ address, family }`.
-fn entry<'s>(cx: &mut Cx<'s>, address: Local<'s>, family: i32) -> JsResult<Local<'s>> {
+fn entry<'s>(cx: &mut Cx<'s>, d: Data<'s>, address: Local<'s>, family: i32) -> JsResult<Local<'s>> {
+    let family = Local::int32(family);
+    let like = d.object(cx, It::Entry)?;
+    if let Some(o) = cx.new_object_from(like, &[address, family]) {
+        return Ok(o.into());
+    }
     let o = cx.new_object();
     define(cx, o, "address", address)?;
-    define(cx, o, "family", Local::int32(family))?;
+    define(cx, o, "family", family)?;
     Ok(o.into())
 }
 
 /// `[{ address, family }]`.
-fn entries<'s>(cx: &mut Cx<'s>, address: Local<'s>, family: i32) -> JsResult<Local<'s>> {
-    let one = entry(cx, address, family)?;
+fn entries<'s>(
+    cx: &mut Cx<'s>,
+    d: Data<'s>,
+    address: Local<'s>,
+    family: i32,
+) -> JsResult<Local<'s>> {
+    let one = entry(cx, d, address, family)?;
     Ok(cx.create_array_from_list(&[one])?.into())
 }
 
@@ -636,7 +673,7 @@ fn entries<'s>(cx: &mut Cx<'s>, address: Local<'s>, family: i32) -> JsResult<Loc
 fn lookup_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
     let d = Data::of(cx, &args)?;
     let (name, options, mut callback) = (args.get(0), args.get(1), args.get(2));
-    let mut ask = Ask::new(cx, d)?;
+    let mut ask = Ask::DEFAULT;
     let is_named = check_name(cx, name)?;
     if options.is_callable() {
         callback = options;
@@ -666,7 +703,7 @@ fn lookup_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResu
     let version = net::version_of(cx, name)?;
     if version != 0 {
         if ask.all {
-            let list = entries(cx, name, version)?;
+            let list = entries(cx, d, name, version)?;
             tick(cx, d, &[callback, null, list])?;
         } else {
             tick(cx, d, &[callback, null, name, Local::int32(version)])?;
@@ -729,7 +766,8 @@ fn on_lookup_all<'s>(
     if let Some(e) = failed(cx, this, args.get(0), "getaddrinfo")? {
         return cx.call(callback, this, &[e]);
     }
-    let all = with_families(cx, this, args.get(1))?;
+    let d = Data::of(cx, &args)?;
+    let all = with_families(cx, d, this, args.get(1))?;
     cx.call(callback, this, &[Local::null(), all])
 }
 
@@ -780,7 +818,12 @@ fn first_of<'s>(
 }
 
 /// `{ address, family }` for each of `addresses`.
-fn with_families<'s>(cx: &mut Cx<'s>, req: Local<'s>, addresses: Local<'s>) -> JsResult<Local<'s>> {
+fn with_families<'s>(
+    cx: &mut Cx<'s>,
+    d: Data<'s>,
+    req: Local<'s>,
+    addresses: Local<'s>,
+) -> JsResult<Local<'s>> {
     let family = read(cx, req, "family")?;
     let family = uv::int(family);
     let out = cx.new_array();
@@ -794,7 +837,7 @@ fn with_families<'s>(cx: &mut Cx<'s>, req: Local<'s>, addresses: Local<'s>) -> J
             0 => net::version_of(cx, address)?,
             family => family,
         };
-        let one = entry(cx, address, family)?;
+        let one = entry(cx, d, address, family)?;
         cx.create_data_property_index_or_throw(out, i, one)?;
     }
     Ok(out.into())
@@ -863,7 +906,7 @@ fn promises_lookup_steps<'s>(
 ) -> JsResult<Local<'s>> {
     let d = Data::of(cx, &args)?;
     let (name, options) = (args.get(0), args.get(1));
-    let mut ask = Ask::new(cx, d)?;
+    let mut ask = Ask::DEFAULT;
     let is_named = check_name(cx, name)?;
     if options.is_number() {
         ask.family = family_of(cx, options, "family")?;
@@ -875,26 +918,27 @@ fn promises_lookup_steps<'s>(
         ask.read(cx, options, false)?;
     }
     let class = cx.intrinsic(IntrinsicId::Promise);
+    let version = match is_named {
+        true => net::version_of(cx, name)?,
+        false => 0,
+    };
+    // An answer that needs no question: a promise that is made with its value.
+    if !is_named || version != 0 {
+        let v = match (is_named, ask.all) {
+            (true, true) => entries(cx, d, name, version)?,
+            (true, false) => entry(cx, d, name, version)?,
+            (false, _) => {
+                warn(cx, d, name)?;
+                match ask.all {
+                    true => cx.new_array().into(),
+                    false => entry(cx, d, Local::null(), if ask.family == 6 { 6 } else { 4 })?,
+                }
+            }
+        };
+        return cx.promise_resolve(class, v);
+    }
     let promise = cx.new_promise_capability(class)?;
     let resolve = promise.resolve;
-    if !is_named {
-        warn(cx, d, name)?;
-        let v = match ask.all {
-            true => cx.new_array().into(),
-            false => entry(cx, Local::null(), if ask.family == 6 { 6 } else { 4 })?,
-        };
-        call(cx, resolve, &[v])?;
-        return Ok(promise.promise.into());
-    }
-    let version = net::version_of(cx, name)?;
-    if version != 0 {
-        let v = match ask.all {
-            true => entries(cx, name, version)?,
-            false => entry(cx, name, version)?,
-        };
-        call(cx, resolve, &[v])?;
-        return Ok(promise.promise.into());
-    }
     // (no program sees this request)
     let req = cx.new_object_with_proto(Local::null());
     define(cx, req, "family", Local::int32(ask.family))?;
@@ -934,6 +978,7 @@ fn promises_service_steps<'s>(
 /// The answer for the promise of the request `req`: `v` has the addresses, or the name and the service.
 fn settle<'s>(
     cx: &mut Cx<'s>,
+    d: Data<'s>,
     req: Local<'s>,
     status: Local<'s>,
     v: [Local<'s>; 2],
@@ -956,10 +1001,10 @@ fn settle<'s>(
         define(cx, o, "service", service)?;
         o.into()
     } else if read(cx, req, "all")?.as_bool() == Some(true) {
-        with_families(cx, req, first)?
+        with_families(cx, d, req, first)?
     } else {
         let (address, family) = first_of(cx, req, first)?;
-        entry(cx, address, family)?
+        entry(cx, d, address, family)?
     };
     let resolve = read(cx, req, "resolve")?;
     call(cx, resolve, &[v])?;
@@ -990,7 +1035,14 @@ fn ask_addresses<'s>(
         6 => Family::V6,
         _ => Family::Any,
     };
-    let (flags, order) = (ask.hints, ask.order);
+    let flags = ask.hints;
+    let order = match ask.order {
+        Some(order) => order,
+        None => {
+            let order = d.item(cx, It::Order);
+            order_of(cx, order, "order")?
+        }
+    };
     start(cx, d, req, INFO_REQ, move || {
         let mut found = socket::lookup(&name, family, flags);
         if let Ok(list) = &mut found {
@@ -1103,7 +1155,8 @@ fn finish<'s>(
         let [first, second] = values;
         cx.call(done, req, &[status, first, second])?;
     } else {
-        settle(cx, req, status, values)?;
+        let d = Data::of(cx, &args)?;
+        settle(cx, d, req, status, values)?;
     }
     Ok(none)
 }

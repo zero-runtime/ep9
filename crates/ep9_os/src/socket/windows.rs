@@ -27,20 +27,20 @@ use windows_sys::Win32::System::Pipes::{PIPE_READMODE_BYTE, PIPE_WAIT, SetNamedP
 
 use super::{BindFlags, Borrowed, Family, KeepAlive, NameError};
 
-fn last() -> Error {
+pub(super) fn last() -> Error {
     // SAFETY: the call has no arguments.
     Error::from_raw_os_error(unsafe { WSAGetLastError() })
 }
 
-fn check(r: i32) -> Result<()> {
+pub(super) fn check(r: i32) -> Result<()> {
     if r == 0 { Ok(()) } else { Err(last()) }
 }
 
-fn raw(s: Borrowed<'_>) -> SOCKET {
+pub(super) fn raw(s: Borrowed<'_>) -> SOCKET {
     s.as_raw_socket() as SOCKET
 }
 
-fn small<T>() -> i32 {
+pub(super) fn small<T>() -> i32 {
     size_of::<T>() as i32
 }
 
@@ -80,11 +80,16 @@ fn start() {
 }
 
 pub(super) fn tcp(v6: bool) -> Result<OwnedSocket> {
+    open(v6, SOCK_STREAM, IPPROTO_TCP)
+}
+
+/// A new socket of the kind `kind` that never blocks.
+pub(super) fn open(v6: bool, kind: i32, protocol: i32) -> Result<OwnedSocket> {
     start();
     let family = i32::from(if v6 { AF_INET6 } else { AF_INET });
     let flags = WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT;
     // SAFETY: the call takes numbers, and null for no protocol info.
-    let s = unsafe { WSASocketW(family, SOCK_STREAM, IPPROTO_TCP, null(), 0, flags) };
+    let s = unsafe { WSASocketW(family, kind, protocol, null(), 0, flags) };
     if s == INVALID_SOCKET {
         return Err(last());
     }
@@ -96,13 +101,13 @@ pub(super) fn tcp(v6: bool) -> Result<OwnedSocket> {
     Ok(owned)
 }
 
-fn set(s: Borrowed<'_>, level: i32, name: i32, value: i32) -> Result<()> {
+pub(super) fn set(s: Borrowed<'_>, level: i32, name: i32, value: i32) -> Result<()> {
     let to = (&raw const value).cast::<u8>();
     // SAFETY: `value` lives for the call, and the size is its own.
     check(unsafe { setsockopt(raw(s), level, name, to, small::<i32>()) })
 }
 
-fn get(s: Borrowed<'_>, level: i32, name: i32) -> Result<i32> {
+pub(super) fn get(s: Borrowed<'_>, level: i32, name: i32) -> Result<i32> {
     let (mut value, mut len) = (0i32, small::<i32>());
     let to = (&raw mut value).cast::<u8>();
     // SAFETY: `value` and `len` live for the call, and `len` is the size of `value`.
@@ -111,10 +116,10 @@ fn get(s: Borrowed<'_>, level: i32, name: i32) -> Result<i32> {
 }
 
 /// An address as the system takes it, and its size.
-struct Raw(SOCKADDR_STORAGE, i32);
+pub(super) struct Raw(pub(super) SOCKADDR_STORAGE, pub(super) i32);
 
 impl Raw {
-    fn of(addr: &SocketAddr) -> Raw {
+    pub(super) fn of(addr: &SocketAddr) -> Raw {
         // SAFETY: the struct is plain numbers, and 0 is a value of each.
         let mut to: SOCKADDR_STORAGE = unsafe { zeroed() };
         let at = &raw mut to;
@@ -145,7 +150,7 @@ impl Raw {
         Raw(to, len)
     }
 
-    fn at(&self) -> *const SOCKADDR {
+    pub(super) fn at(&self) -> *const SOCKADDR {
         (&raw const self.0).cast()
     }
 }
