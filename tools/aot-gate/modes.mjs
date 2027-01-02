@@ -5,6 +5,7 @@
 //   facts    run: a training run writes them; link: the whole-program step of ep9c does
 //   needs    [the help text of ep9 | ep9c, a pattern]: a mode whose flag is not there is "not built"
 //   native   it promises native code: a program that is hot and runs none has failed
+//   hybrid   the JIT works beside the units: native code of a unit has to run, a function that only the JIT has is not enough
 const JIT = ['--tier-report'];
 
 export const MODES = {
@@ -23,4 +24,6 @@ export const MODES = {
   'opt-facts': { engine: 'jitless', args: [], units: ['--opt', '--no-link'], facts: 'run', native: true, opt: true, needs: [['ep9c', /--opt\b/], ['ep9c', /--no-link/], ['ep9', /--facts-out/]], what: 'units with optimized code, facts of a run' },
   'opt-link': { engine: 'jitless', args: [], units: ['--opt', '--no-link'], facts: 'link', native: true, opt: true, needs: [['ep9c', /--opt\b/], ['ep9c', /^ *(usage: )?ep9c link\b/m]], what: 'units with optimized code, facts of the link step' },
   'opt-both': { engine: 'jitless', args: [], units: ['--opt'], facts: 'run', native: true, opt: true, needs: [['ep9c', /--no-link/], ['ep9', /--facts-out/]], what: 'units with optimized code, facts of a run and of the whole program (what `ep9c build --opt --facts` does)' },
+  hybrid: { engine: 'ep9', args: ['--hybrid'], report: JIT, units: ['--opt', '--no-link'], facts: 'run', native: true, hybrid: true, needs: [['ep9', /--hybrid\b/], ['ep9c', /--opt\b/], ['ep9c', /--no-link/], ['ep9', /--facts-out/]], what: 'units with optimized code, both JITs beside them' },
+  'hybrid-t1': { engine: 'ep9', args: ['--hybrid', '--tier=baseline'], report: JIT, units: ['--baseline'], native: true, hybrid: true, needs: [['ep9', /--hybrid\b/], ['ep9c', /--baseline/]], what: 'units with baseline code, first JIT beside them' },
 };

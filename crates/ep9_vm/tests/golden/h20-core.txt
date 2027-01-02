@@ -430,6 +430,7 @@ embed (not core): impl ErrorKind :: pub const fn name(self) -> &'static str
 embed (not core): impl ExecOptions :: pub const fn build_default() -> ExecOptions
 embed (not core): impl ExecOptions :: pub const fn feedback(self, Feedback) -> ExecOptions
 embed (not core): impl ExecOptions :: pub const fn feedback_mode(&self) -> Feedback
+embed (not core): impl ExecOptions :: pub const fn hybrid() -> ExecOptions
 embed (not core): impl ExecOptions :: pub const fn jit() -> ExecOptions
 embed (not core): impl ExecOptions :: pub const fn jitless() -> ExecOptions
 embed (not core): impl ExecOptions :: pub const fn preset(&self) -> Preset
@@ -439,6 +440,7 @@ embed (not core): impl Feedback :: pub const WINDOW: Feedback
 embed (not core): impl Feedback :: pub const fn name(self) -> &'static str
 embed (not core): impl Feedback :: pub fn from_name(&str) -> Option<Feedback>
 embed (not core): impl FunctionRef<'_> :: pub fn accessor_site(self, &ep9_bytecode::Instruction<'_>) -> bool
+embed (not core): impl FunctionRef<'_> :: pub fn has_unit_code(self) -> bool
 embed (not core): impl FunctionRef<'_> :: pub fn private_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl FunctionRef<'_> :: pub fn quiet_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl FunctionRef<'_> :: pub fn text_site(self, &ep9_bytecode::Instruction<'_>) -> bool
@@ -463,10 +465,12 @@ embed (not core): impl Isolate :: pub fn verify_heap(&self) -> Result<VerifyRepo
 embed (not core): impl Ord for JsStr<'_> { fn cmp(&self, &Self) -> core::cmp::Ordering }
 embed (not core): impl PartialEq<JsStr<'_>> for JsStr<'_> { fn eq(&self, &JsStr<'_>) -> bool }
 embed (not core): impl PartialOrd for JsStr<'_> { fn partial_cmp(&self, &Self) -> Option<core::cmp::Ordering> }
+embed (not core): impl Preset :: pub const HYBRID: Preset
 embed (not core): impl Preset :: pub const JIT: Preset
 embed (not core): impl Preset :: pub const JITLESS: Preset
 embed (not core): impl Preset :: pub const fn available(self) -> bool
 embed (not core): impl Preset :: pub const fn name(self) -> &'static str
+embed (not core): impl Preset :: pub const fn runs_unit_code(self) -> bool
 embed (not core): impl Preset :: pub fn from_name(&str) -> Option<Preset>
 embed (not core): impl RangeRegistry :: pub fn new() -> RangeRegistry
 embed (not core): impl TerminateHandle :: pub fn terminate(&self)
@@ -1030,11 +1034,13 @@ embed (not core): impl Registered<'_> :: pub fn entry(&self) -> CodeEntry
 embed (not core): impl Snapshot :: pub const unsafe fn new([&'static [u8]; SECTIONS], Option<&'static BuiltinTable>) -> Snapshot
 embed (not core): impl TierCx<'_> :: pub fn frame(&self) -> usize
 embed (not core): impl TierCx<'_> :: pub fn later(&mut self, FunctionRef<'_>, bool)
+embed (not core): impl TierCx<'_> :: pub fn leave_unit(&mut self, FunctionRef<'_>) -> bool
 embed (not core): impl TierCx<'_> :: pub fn look(&mut self, &[Range<usize>])
 embed (not core): impl TierCx<'_> :: pub fn offset(&self) -> u32
 embed (not core): impl TierCx<'_> :: pub fn refuse(&mut self, FunctionRef<'_>, u8)
 embed (not core): impl TierCx<'_> :: pub fn round<R>(&mut self, impl FnOnce(&mut Round<'_>) -> R) -> R
 embed (not core): impl TierCx<'_> :: pub fn state(&mut self) -> &mut Option<Box<dyn Any>>
+embed (not core): impl TierCx<'_> :: pub fn unit_loop(&self, FunctionRef<'_>, u32) -> usize
 embed (not core): impl TierCx<'_> :: pub unsafe fn install(&mut self, FunctionRef<'_>, DispatchKind, Range<usize>) -> Result<CodeEntry, InstallRefused>
 embed (not core): impl TierWord :: pub const fn cause(self) -> u8
 embed (not core): impl TierWord :: pub const fn direct(self) -> u32

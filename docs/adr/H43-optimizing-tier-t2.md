@@ -40,7 +40,8 @@
    garbage collector see the frame of T0. No record of a poll or of a call is written.
 4. **When.** 3 samples in T1 code; the numbers of the diagram after an exit; a slot whose check failed in 2 codes has no check in the next
    one. `pass/worth.rs` weighs typed work against generic work by the loops around it, and refuses a function that gains nothing. A refusal
-   is for ever, but the one for "no room in the code memory".
+   is for ever, but the one for "no room in the code memory". In the preset hybrid a small function that runs optimized code of its unit has no
+   records, so it leaves that code before its body goes into the text of a caller (H33:23).
 5. **Calls.** What the fact of a call names decides. All numbers are for one function and are tuning.
    - A small function with no loop and no call (48 instructions) is in the text of its caller. An exit in it runs the whole call again, so its
      checks come before its first effect.
@@ -100,3 +101,4 @@
 | 2027-01-01 | draft | OPT-CALLS: Decisions 1, 5 and 9, the diagram, 1 rule and the second reason to reopen, as built (M6-ORCH-3665) | the agent that joined the 4 lanes (Claude, Opus) |
 | 2027-01-01 | draft | OPT-PROPS: the bound of Decision 5, and the objects of exits in Decision 9 (M6-ORCH-3665) | the agent that joined the 4 lanes (Claude, Opus) |
 | 2027-01-01 | draft | OPT-ELEMS: 2 rules, the gains and the follow-ups (M6-ORCH-3665) | the agent that joined the 4 lanes (Claude, Opus) |
+| 2027-01-01 | draft | AOT-HYBRID: 1 sentence in Decision 4 (M6-ORCH-3666) | the agent that joined the 4 lanes (Claude, Opus) |

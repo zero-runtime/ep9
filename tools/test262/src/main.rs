@@ -248,7 +248,9 @@ fn count(flag: &str, v: &str) -> Result<u32, String> {
 /// A `--preset` value: `jit` or `jitless` (ep9_vm `Preset`, C-23), one this build runs (M-R6:
 /// the jit preset needs the `jit` feature; never a silent downgrade; M5-P0-ORCH-10).
 fn preset(v: &str) -> Result<ep9_vm::Preset, String> {
+    // The hybrid preset is for units, and this tool makes none.
     let p = ep9_vm::Preset::from_name(v)
+        .filter(|&p| p != ep9_vm::Preset::HYBRID)
         .ok_or_else(|| format!("bad --preset value {v:?} (jit or jitless)"))?;
     if !p.available() {
         return Err(format!(

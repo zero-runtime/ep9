@@ -7,6 +7,9 @@
 //!                    │ this frame                               └──── the calls from now on ───┤ too many
 //!                    └──────────────── a check fails ──────────────────────────────────────────┘ exits
 //! --force-tier=opt  T0 ──FIRST samples──> T2, and T0 again after too many exits
+//! --hybrid          the baseline code of a unit is T1 code that is there from the start: T2 takes the slot from it
+//!                   and gives it back. A function in the optimized code of its unit gives no sample, and leaves that
+//!                   code only for a caller in T2 code that takes its body (`compile_in`)
 //!
 //! compile:  TierCx::facts ──> ep9_opt::compile ──> finalize_jit ──> vm::publish_opt
 //! ```
@@ -21,6 +24,7 @@
 //! | P7 | A function whose T1 text does not pay by itself gets it all the same if T2 can do it better (`choose::pays_in_t2`): one with elements of typed arrays, which T2 code reads inline, or one that is still in T0 after many samples. The steps of its T1 text leave the records that T2 needs, and T0 leaves few of them. If T2 refuses it, it goes back to T0 |
 //! | P5 | A refusal is for ever, but the one for no room in the code memory |
 //! | P8 | T0 keeps no record of a double, and T1 code does. So a compile that takes the body of a function with no code gives that function T1 code and waits for one sample (once per code). Without the records a double looks like an int32: the check in the body fails, and the call that failed has no body in any later code |
+//! | P9 | The optimized code of a unit writes no records, and a body in it looks like one that never ran. So a compile that takes the body of a function in such code moves that function to the baseline code of its unit, or to rule P8, and waits for one sample |
 
 use core::ops::Range;
 use core::sync::atomic::Ordering;
@@ -207,6 +211,16 @@ fn tier<'c>(cx: &'c mut TierCx<'_>) -> Option<&'c mut IsolateTier> {
     cx.state().as_deref_mut()?.downcast_mut()
 }
 
+/// [`tier`], made now if there is none: no T1 code was made before a function with the code of a unit is hot.
+fn tier_or_new<'c>(cx: &'c mut TierCx<'_>) -> Option<&'c mut IsolateTier> {
+    if cx.state().is_none()
+        && let Ok(new) = Held::take(cx)
+    {
+        new.put_back(cx);
+    }
+    tier(cx)
+}
+
 /// A sample with the sampled tier: T1 for a function with no code, and T2 for one that is hot in T1 code.
 fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, control: Control) {
     let polled = matches!(
@@ -232,7 +246,7 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, control: C
         return;
     }
     let in_text = cx.in_text();
-    let Some(tier) = tier(cx) else { return };
+    let Some(tier) = tier_or_new(cx) else { return };
     let known = tier.opt.by.entry(f.id()).or_default();
     if known.done {
         return;
@@ -257,29 +271,48 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, control: C
         return;
     }
     known.samples = 0;
-    if let Err(cause) = compile(cx, f, control, false, Way::Slot(Some(slot)))
-        && let Some(tier) = self::tier(cx)
-    {
-        let known = tier.opt.by.entry(f.id()).or_default();
-        known.done = !matches!(cause, SPACE | LATER);
-        if cause == LATER {
-            known.samples = HOT - 1;
-        }
-        let back = known.done && known.for_t2;
-        if back {
-            cx.to_t0(f);
-        }
+    let Err(cause) = compile(cx, f, control, false, Way::Slot(Some(slot))) else {
+        return;
+    };
+    let done = !matches!(cause, SPACE | LATER);
+    let Some(tier) = self::tier(cx) else { return };
+    let known = tier.opt.by.entry(f.id()).or_default();
+    known.done = done;
+    if cause == LATER {
+        known.samples = HOT - 1;
+    }
+    // Its T1 text was there for T2 only (rule P7). The baseline code of a unit is T1 text too, and the choice of T1
+    // never saw it: now it is the last code of the function, and T0 is faster than T1 in some loops (those of a typed
+    // array): 1.2 to 1.4 times in 3 programs.
+    let for_t2 = known.for_t2;
+    if done && (for_t2 || f.has_unit_code() && !crate::choose::keeps(cx, f, control)) {
+        cx.to_t0(f);
     }
 }
 
 /// A sample with the forced tier: T2 at once, but not before the function has records.
 fn forced(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
     let word = f.tier();
-    if word.state() != TierState::Idle || word.hotness() < FIRST || !f.has_vector() {
+    let unit = f.has_unit_code();
+    if !unit && word.state() != TierState::Idle || word.hotness() < FIRST || !f.has_vector() {
         return;
     }
-    if let Err(cause) = compile(cx, f, control, true, Way::Slot(None)) {
-        cx.refuse(f, WORD + cause);
+    if unit
+        && tier(cx)
+            .and_then(|t| t.opt.by.get(&f.id()))
+            .is_some_and(|k| k.done)
+    {
+        return;
+    }
+    let before = cx.slot(f).filter(|_| unit);
+    if let Err(cause) = compile(cx, f, control, true, Way::Slot(before)) {
+        if !unit {
+            return cx.refuse(f, WORD + cause);
+        }
+        // It keeps the code of its unit.
+        if let Some(tier) = tier(cx) {
+            tier.opt.by.entry(f.id()).or_default().done = true;
+        }
     }
 }
 
@@ -329,8 +362,8 @@ fn known_loop(cx: &mut TierCx<'_>, f: FunctionRef<'_>, header: u32) -> Option<us
 }
 
 /// `TierHooks::on_osr` with the sampled tier and form T code: a frame of T0 in a loop goes on in T2 code for
-/// that loop, or else in T1 code. If
-/// T2 code has the slot, the T1 code is the one before it: this frame left the T2 code.
+/// that loop, or else in T1 code. If T2 code has the slot, the T1 code is the one before it, of the JIT or of the
+/// unit: this frame left the T2 code.
 fn enter_loop(cx: &mut TierCx<'_>, f: FunctionRef<'_>, header: u32) -> usize {
     if let Some(at @ 1..) = known_loop(cx, f, header) {
         OPT.loops[1].fetch_add(1, Ordering::Relaxed);
@@ -346,7 +379,10 @@ fn enter_loop(cx: &mut TierCx<'_>, f: FunctionRef<'_>, header: u32) -> usize {
         }) if *code == slot.start() => before.start(),
         _ => slot.start(),
     };
-    t1::enter_loop_of(cx, start, header)
+    match t1::enter_loop_of(cx, start, header) {
+        0 => cx.unit_loop(f, header),
+        at => at,
+    }
 }
 
 /// `TierHooks::on_invalidate`: the code `code` left by a check (rules P2 to P4).
@@ -510,14 +546,24 @@ fn compile_in<'t>(
     };
     let parts = live::parts(cx, f, exited, &mut cells).ok_or(FACTS)?;
     let (own, bodies) = parts.split_first().ok_or(FACTS)?;
-    if !force && !held.opt.by.get(&f.id()).is_some_and(|k| k.waited) {
-        let idle = bodies.iter().map(|p| p.f);
-        wants.extend(idle.filter(|f| f.tier().state() == TierState::Idle));
-        if !wants.is_empty() {
-            held.opt.by.entry(f.id()).or_default().waited = true;
-            for b in wants {
-                held.opt.by.entry(b.id()).or_default().for_t2 = true;
+    // Rule P9. (A forced tier does not wait.)
+    let mut left = false;
+    for body in bodies {
+        left |= cx.leave_unit(body.f);
+    }
+    if !force {
+        if !held.opt.by.get(&f.id()).is_some_and(|k| k.waited) {
+            let idle = bodies.iter().map(|p| p.f);
+            wants.extend(idle.filter(|f| f.tier().state() == TierState::Idle));
+            if !wants.is_empty() {
+                held.opt.by.entry(f.id()).or_default().waited = true;
+                for b in wants {
+                    held.opt.by.entry(b.id()).or_default().for_t2 = true;
+                }
+                return Err(LATER);
             }
+        }
+        if left {
             return Err(LATER);
         }
     }

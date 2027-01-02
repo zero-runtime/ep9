@@ -4,8 +4,8 @@
 //!
 //! ```text
 //!  read the unit file ─► ep9_unit::bunit::open ─► the unit's own source == the text?
-//!     load, native-n/a ......... the unit runs: 0 compiles. The native code of a unit runs too, in
-//!                                a run with no JIT (the jitless preset); with a JIT: as `bytecode`
+//!     load, native-n/a ......... the unit runs: 0 compiles. The native code of a unit runs too with
+//!                                --jitless and with --hybrid; else, in an ep9 with a JIT: as `bytecode`
 //!     bytecode ................. the unit runs, its native part does not: a warning
 //!     source, load-error, stale, missing
 //!                                a warning, then the text is compiled as with no unit
@@ -32,7 +32,7 @@ use ep9_frontend::{CodegenError, CompileOptions, FileKind, SourceOpts};
 use ep9_rt::load::{self, Asked, Compile, FileCode, Form, Outcome, UnitSource};
 use ep9_unit::bunit::{self, Opened};
 use ep9_unit::{HostInfo, UnitHeader, Verdict};
-use ep9_vm::{CompileResult, CompilerHooks, Isolate, Preset};
+use ep9_vm::{CompileResult, CompilerHooks, Isolate};
 use serde_json::Value;
 
 use crate::args::{Options, Source};
@@ -301,9 +301,7 @@ fn open_unit(file: String, bytes: Result<Vec<u8>, NoBytes>, text: &str, want: Wa
     let (opened, made_from) = bunit::open_with_text(&bytes, host());
     let (outcome, verdict, unit) = match opened {
         Opened::Load(unit) => (Outcome::Load, Verdict::Load, unit),
-        Opened::Native { unit, native: part }
-            if run::exec_options().preset() == Preset::JITLESS =>
-        {
+        Opened::Native { unit, native: part } if run::exec_options().preset().runs_unit_code() => {
             native = Some(part);
             (Outcome::Load, Verdict::Load, unit)
         }
@@ -328,10 +326,12 @@ fn open_unit(file: String, bytes: Result<Vec<u8>, NoBytes>, text: &str, want: Wa
     };
     let reason = match (outcome, &verdict) {
         (Outcome::Load, _) => String::new(),
-        (_, Verdict::Load) if run::exec_options().preset() == Preset::JITLESS => {
+        (_, Verdict::Load) if run::exec_options().preset().runs_unit_code() => {
             "its function table does not fit its text".into()
         }
-        (_, Verdict::Load) => "the native code of a unit runs with --jitless only".into(),
+        (_, Verdict::Load) => {
+            "the native code of a unit runs with --jitless or --hybrid only".into()
+        }
         (_, v) => {
             let v = v.to_string();
             v.strip_prefix("bytecode: ").unwrap_or(&v).to_string()

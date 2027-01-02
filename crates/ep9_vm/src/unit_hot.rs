@@ -36,6 +36,18 @@
 //! | The shapes and the cells that optimized code counts on are links behind the slots of the vector. An exit looks for them (`unit_links.rs`). An exit that finds one, or that is at a link which has no value yet, is no wrong guess, and counts as the one of the next row. All codes of a function, also those of its loops, read one list of links: it is at the row of the whole function | [`HotCode::exited`] |
 //! | An exit whose record names an inline cache that T0 has not filled yet is no wrong guess. It has a bound of its own, for a site that T0 never fills; each major collection starts that count again. The exits of the code of a loop count for its function | [`HotCode::exited`] |
 //! | A run with no unit pays one load per loaded unit and one test per vector | [`attach`], [`vector_made`] |
+//!
+//! With a JIT in the isolate (the hybrid preset):
+//!
+//! ```text
+//!  unit code comes with the vector ──> the tier word says Installed: nobody makes T1 code for the function
+//!    optimized code ──> no sample reaches the tier manager ([`optimized`]): it stays as long as it holds
+//!        PIN, or STUCK_MAX polls of a loop in T0 that no code of the unit takes, or a hot caller whose T2 code
+//!        takes the body of the function ([`leave`]) ──> the second code, or the bytecode and Idle: T1 and T2
+//!        take the function with what this run records
+//!    baseline code ───> counts and records as T1 code, which it is ──> T2 takes its slot, and gives it back
+//!                       when its checks fail (`tier/opt.rs`), or when a round ends its code ([`again`])
+//! ```
 
 use core::cell::{Cell, OnceCell, RefCell};
 use core::ops::Range;
@@ -70,6 +82,9 @@ const FAILED_MAX: u32 = 16;
 /// The same for exits at inline caches that are not filled yet, from one major collection to the next: a
 /// collection empties the cache of a shape whose last object is gone, and the guess is still right.
 const UNFILLED_MAX: u32 = 64;
+/// The polls of a function with optimized code in loops of T0 that no code of the unit takes, before the JIT
+/// gets the function. A poll comes each 10,000 units (`interp::BUDGET`).
+const STUCK_MAX: u32 = 3;
 
 /// The exits of the optimized code of one function.
 #[derive(Clone, Copy, Debug, Default)]
@@ -79,6 +94,8 @@ struct Exits {
     unfilled: u32,
     since: u32,
     collection: u64,
+    /// [`STUCK_MAX`].
+    stuck: u32,
     /// The function lost its optimized code for good.
     pinned: bool,
 }
@@ -393,22 +410,68 @@ pub(crate) fn came_with_the_vector(fi: &FunctionInfo) -> bool {
 /// optimized code left by a check goes on in code of the same unit this way.
 pub(crate) fn loop_entry(rt: &Runtime, fi: &FunctionInfo, header: u32) -> Option<usize> {
     let hot = fi.loaded_unit()?.native.get()?;
-    let to = hot.loop_at(rt, fi, header)?;
+    let to = hot.loop_at(rt, fi, header, true);
+    if to.is_none() {
+        hot.stuck(rt, fi);
+        return None;
+    }
     rt.look_soon.set(0);
-    Some(to)
+    to
+}
+
+/// [`loop_entry`] in baseline code only, for a frame that left code of the JIT: what this run recorded wins over
+/// the guesses of the unit.
+pub(crate) fn baseline_loop(rt: &Runtime, fi: &FunctionInfo, header: u32) -> Option<usize> {
+    let hot = fi.loaded_unit()?.native.get()?;
+    hot.loop_at(rt, fi, header, false)
+}
+
+/// True if `fi` runs optimized code of its unit: a tier manager has nothing to make for it (rule AOT-UP).
+pub(crate) fn optimized(fi: &FunctionInfo) -> bool {
+    came_with_the_vector(fi)
+        && (fi.loaded_unit().and_then(|lu| lu.native.get())).is_some_and(|hot| hot.in_optimized(fi))
+}
+
+/// The code of the JIT that `fi` had is gone, and `fi` runs its bytecode: gives it the baseline code of its
+/// unit again, if it had code of the unit before. (A function whose bytecode is not the one of its row never
+/// had some: it is the JIT's.) No GC point.
+pub(crate) fn again(rt: &Runtime, fi: &FunctionInfo) -> bool {
+    (fi.loaded_unit().and_then(|lu| lu.native.get()))
+        .is_some_and(|hot| hot.passed(&hot.rows_of(fi.function_id)) && hot.second(rt, fi))
+}
+
+/// Takes `fi` out of the optimized code of its unit for good (PIN), for a tier manager that needs its records.
+/// False: it runs other code. No GC point.
+pub(crate) fn leave(rt: &Runtime, fi: &FunctionInfo) -> bool {
+    let hot = fi.loaded_unit().and_then(|lu| lu.native.get());
+    let Some(hot) = hot.filter(|h| came_with_the_vector(fi) && h.in_optimized(fi)) else {
+        return false;
+    };
+    (hot.exits.borrow_mut().entry(fi.function_id).or_default()).pinned = true;
+    hot.give_second(rt, fi);
+    true
 }
 
 /// The units of T0 after an exit that each poll: the frame that left can be in a loop, and the code for it is
 /// there. Most loops come to their end before that; a call in the loop, or a loop of a callee, uses some up.
 const LOOKS: u32 = 64;
+/// The state after the last one of [`LOOKS`], until the next poll.
+const LOOKED: u32 = u32::MAX;
 
 /// True if the budget after this poll is one unit ([`LOOKS`]).
 pub(crate) fn polls_soon(rt: &Runtime) -> bool {
-    let n = rt.look_soon.get();
-    n != 0 && {
-        rt.look_soon.set(n - 1);
-        true
-    }
+    let (next, soon) = match rt.look_soon.get() {
+        0 | LOOKED => (0, false),
+        1 => (LOOKED, false),
+        n => (n - 1, true),
+    };
+    rt.look_soon.set(next);
+    soon
+}
+
+/// True if this poll came after one of [`LOOKS`]: it says nothing about how hot a function is.
+pub(crate) fn looks(rt: &Runtime) -> bool {
+    rt.look_soon.get() != 0
 }
 
 /// Optimized code of `fi` left by the check at the feedback slot `slot`, and its frame is right again. GC point, as
@@ -504,9 +567,20 @@ impl HotCode {
         if !first.any(|i| self.address(i) == Some(fi.slot.entry())) {
             return;
         }
-        let second = self.pick(rt, places, true, Row::whole);
-        if second.is_none_or(|i| self.take(rt, fi, i).is_err()) {
+        self.give_second(rt, fi);
+    }
+
+    /// Gives `fi` its second code, if it has some: the baseline code.
+    fn second(&self, rt: &Runtime, fi: &FunctionInfo) -> bool {
+        let second = self.pick(rt, self.rows_of(fi.function_id), true, Row::whole);
+        second.is_some_and(|i| self.take(rt, fi, i).is_ok())
+    }
+
+    /// `fi` leaves the optimized code of this unit for its second code, or for its bytecode if it has none.
+    fn give_second(&self, rt: &Runtime, fi: &FunctionInfo) {
+        if !self.second(rt, fi) {
             fi.install_bytecode();
+            crate::tier::lost_unit_code(rt, fi);
         }
     }
 
@@ -515,6 +589,36 @@ impl HotCode {
         let whole = |r: &&Row| r.is_opt() && r.whole();
         let opt = self.rows[self.rows_of(id)].iter().find(whole)?;
         (!opt.links.is_empty()).then_some(&opt.links)
+    }
+
+    /// Some code of the function with the rows `places` was installed: so its bytecode passed the check, and its
+    /// hints are in the vector.
+    fn passed(&self, places: &Range<usize>) -> bool {
+        places.clone().any(|i| self.live[i].get())
+    }
+
+    /// The slot of `fi` has the optimized code of this unit.
+    fn in_optimized(&self, fi: &FunctionInfo) -> bool {
+        let mut opt = (self.rows_of(fi.function_id))
+            .filter(|&i| self.rows[i].is_opt() && self.rows[i].whole());
+        opt.any(|i| self.address(i) == Some(fi.slot.entry()))
+    }
+
+    /// A loop of `fi` polled in T0, and no code of the unit takes it. With a JIT the function does not stay there:
+    /// T1 has a way in for each loop.
+    fn stuck(&self, rt: &Runtime, fi: &FunctionInfo) {
+        if rt.exec.get().tier_table().is_none() || looks(rt) || !self.in_optimized(fi) {
+            return;
+        }
+        let mut all = self.exits.borrow_mut();
+        let e = all.entry(fi.function_id).or_default();
+        e.stuck += 1;
+        if e.stuck < STUCK_MAX {
+            return;
+        }
+        e.pinned = true;
+        drop(all);
+        self.give_second(rt, fi);
     }
 
     /// The counts of the optimized code.
@@ -538,16 +642,16 @@ impl HotCode {
         out
     }
 
-    /// [`loop_entry`] in this unit.
-    fn loop_at(&self, rt: &Runtime, fi: &FunctionInfo, header: u32) -> Option<usize> {
+    /// [`loop_entry`] in this unit; `opt`: optimized code too.
+    fn loop_at(&self, rt: &Runtime, fi: &FunctionInfo, header: u32, opt: bool) -> Option<usize> {
         let places = self.rows_of(fi.function_id);
-        // Some code of `fi` was installed: so its bytecode passed the check, and its hints are in the vector.
-        if !places.clone().any(|i| self.live[i].get()) {
+        if !self.passed(&places) {
             return None;
         }
         let pinned = (self.exits.borrow().get(&fi.function_id)).is_some_and(|e| e.pinned);
         let starts_here = |r: &Row| !r.whole() && r.loops.first() == Some(&header);
-        if !pinned
+        if opt
+            && !pinned
             && let Some(i) = self.pick(rt, places.clone(), false, starts_here)
             && let Ok(start) = self.make_live(rt, fi, i)
         {
@@ -699,6 +803,7 @@ impl HotCode {
             match self.take(rt, fi, i) {
                 Ok(()) => {
                     fill_hints(rt, lu, fi);
+                    crate::tier::got_unit_code(rt, fi);
                     return Reason::Installed;
                 }
                 Err(why) => reason = why,

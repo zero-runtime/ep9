@@ -161,7 +161,7 @@ mod unix {
             let exec = match get("EP9_REPRL_PRESET") {
                 Err(std::env::VarError::NotPresent) => ExecOptions::default(),
                 Ok(v) => match Preset::from_name(&v) {
-                    Some(p) if !p.available() => {
+                    Some(p) if p != Preset::HYBRID && !p.available() => {
                         return Err(format!(
                             "EP9_REPRL_PRESET={v} needs an ep9 built with the jit feature \
                              (this one: {})",
@@ -170,7 +170,7 @@ mod unix {
                     }
                     Some(Preset::JIT) => ExecOptions::jit(),
                     Some(Preset::JITLESS) => ExecOptions::jitless(),
-                    // A preset with no REPRL setting yet (hybrid) is refused, never mapped.
+                    // The hybrid preset is for units, and a script of REPRL has none: refused, never mapped.
                     Some(_) | None => {
                         return Err(format!("bad EP9_REPRL_PRESET value {v:?} (jit, jitless)"));
                     }

@@ -226,6 +226,10 @@ impl<'r> Round<'r> {
             return false;
         }
         super::set_word(self.rt, fi, TierWord(fi.tier.get()).ended(true).0);
+        // A function of a unit has its unit code again.
+        if crate::unit_hot::again(self.rt, fi) {
+            super::got_unit_code(self.rt, fi);
+        }
         true
     }
 

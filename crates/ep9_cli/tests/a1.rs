@@ -179,9 +179,18 @@ fn with_native_part(mut unit: TestUnit) -> TestUnit {
     unit
 }
 
-/// The unit with native code for function 1, which must be a `function f() {}`: it returns undefined.
-/// The code is written by hand, because no part of this build makes unit code.
-fn with_native_f(mut unit: TestUnit, code: &VerifiedUnit) -> TestUnit {
+/// The unit with native code for function 1, which must be a `function f() {}`, or another function of a test that
+/// wants to see which code ran: it returns undefined.
+fn with_native_f(unit: TestUnit, code: &VerifiedUnit) -> TestUnit {
+    with_code_for_f(unit, code, functions::VariantKind::AotBaseline)
+}
+
+/// [`with_native_f`] with code of this kind. It is written by hand, because no part of this build makes unit code.
+fn with_code_for_f(
+    mut unit: TestUnit,
+    code: &VerifiedUnit,
+    kind: functions::VariantKind,
+) -> TestUnit {
     let undefined = Value::UNDEFINED.to_bits();
     let mut text = Vec::new();
     if cfg!(target_arch = "aarch64") {
@@ -223,27 +232,35 @@ fn with_native_f(mut unit: TestUnit, code: &VerifiedUnit) -> TestUnit {
         unwind.extend_from_slice(&u64::from(len).to_le_bytes());
         unwind.extend_from_slice(&[0; 4 + 4]);
     }
-    let table = functions::encode(&[functions::Entry {
-        function: 1,
-        digest: ep9_vm::Cx::unit_function_digests(code)[1],
-        variants: vec![functions::Variant {
-            kind: functions::VariantKind::AotBaseline,
-            lowering: functions::lowering::JITLESS,
-            tag: 0,
-            entry: 0,
-            text_len: len,
-            meta: functions::NO_META,
-            meta_len: 0,
-            fuse_refs: 0,
-            fuse_count: 0,
-            cpu_required: 0,
-            loops: Vec::new(),
-            links: Vec::new(),
-        }],
-    }]);
+    let table = |meta, meta_len| {
+        functions::encode(&[functions::Entry {
+            function: 1,
+            digest: ep9_vm::Cx::unit_function_digests(code)[1],
+            variants: vec![functions::Variant {
+                kind,
+                lowering: functions::lowering::JITLESS,
+                tag: 0,
+                entry: 0,
+                text_len: len,
+                meta,
+                meta_len,
+                fuse_refs: 0,
+                fuse_count: 0,
+                cpu_required: 0,
+                loops: Vec::new(),
+                links: Vec::new(),
+            }],
+        }])
+    };
+    let mut rodata = table(functions::NO_META, 0);
+    if kind == functions::VariantKind::AotOpt {
+        // Its table of exits is behind: no record and no constant.
+        rodata = table(rodata.len() as u32, 2);
+        rodata.extend_from_slice(&[0, 0]);
+    }
     unit.header.runtime_table_len = HostInfo::current().runtime_table_len;
     unit.sections.push((SectionKind::Text, text));
-    unit.sections.push((SectionKind::Rodata, table));
+    unit.sections.push((SectionKind::Rodata, rodata));
     unit.sections.push((SectionKind::Unwind, unwind));
     unit
 }
@@ -772,10 +789,10 @@ fn inv_e3_native_fields() {
     }
 }
 
-/// The native code of a unit runs in a run with no JIT, in the bare engine and in the runtime. A run with a
-/// JIT takes the bytecode of the unit and says so.
+/// The native code of a unit runs in a run with no JIT and with `--hybrid`, in the bare engine and in the
+/// runtime. A run with the JIT alone takes the bytecode of the unit and says so.
 #[test]
-fn native_code_runs_with_jitless_only() {
+fn native_code_runs_with_jitless_and_hybrid() {
     // `f` gets its feedback vector, and its native code with it, at the 8th call.
     let text = "function f() {}\nfor (let i = 0; i < 9; i++) f();\nprint(f());\n";
     let code = |module| {
@@ -806,7 +823,17 @@ fn native_code_runs_with_jitless_only() {
     }
     with_unit(&d, &["--jitless", "--unit-strict"]).ok("undefined\n");
     if jitless_build {
+        // No silent downgrade: the preset is not there.
+        let out = with_unit(&d, &["--hybrid"]);
+        assert_eq!(out.code, Some(2), "{out:?}");
         return;
+    }
+    for flags in [&["--hybrid"][..], &["--hybrid", "--tier=baseline"]] {
+        for (out, name) in runs(flags) {
+            let out = out.ok("undefined\n");
+            assert_eq!(out.stat("native-functions"), 1, "{out:?}");
+            out.all_loaded(&[format!("load {name}").as_str()]);
+        }
     }
     for (out, name) in runs(&[]) {
         let out = out.ok("undefined\n");
@@ -814,10 +841,120 @@ fn native_code_runs_with_jitless_only() {
         assert!(!out.stderr.contains("native-functions"), "{out:?}");
         out.one_warning(
             0,
-            &["(bytecode: the native code of a unit runs with --jitless only)"],
+            &["(bytecode: the native code of a unit runs with --jitless or --hybrid only)"],
         );
     }
     strict_refuses(&d, &[], "(bytecode: ");
+}
+
+/// `--hybrid`: one file of a program has a unit with native code, the other one is compiled, and its hot
+/// function, a hot function of an eval text and one of `new Function` get code of the JIT.
+#[test]
+#[cfg(feature = "jit")]
+fn hybrid_runs_a_file_with_a_unit_beside_one_without() {
+    let text = "import { sum } from './b.js';\n\
+                function f() {}\n\
+                for (let i = 0; i < 9; i++) f();\n\
+                const body = 'let s = 0; for (let i = 0; i < n; i++) s = (s + i) | 0; return s;';\n\
+                const made = new Function('n', body);\n\
+                const text = (0, eval)('(function (n) { ' + body + ' })');\n\
+                print(f(), sum(2e5), made(2e5), text(2e5));\n";
+    let other = "export function sum(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + i) | 0; return s; }\n";
+    let request = Request::js(Kind::Module, true, text).expect("a request");
+    let code = a1::compile(&request).expect("compiles");
+    // The entry has `f` as its function 1, which is what `with_native_f` gives code to.
+    let app = app(
+        "hybrid-run",
+        &[("app.js", text), ("b.js", other)],
+        |file, u| {
+            Some(
+                if file == "app.js" {
+                    with_native_f(u, &code)
+                } else {
+                    u
+                }
+                .encode(),
+            )
+        },
+    );
+    std::fs::remove_file(app.0.join("dist/u/b.js.ep9u")).expect("a unit");
+    let args = ["--hybrid", "--force-tier=baseline", "--tier-report"];
+    let out = run_app(&app, &args, "app.js");
+    let n = 19_999_900_000_i64 as i32;
+    let out = out.ok(&format!("undefined {n} {n} {n}\n"));
+    assert_eq!(
+        (out.stat("native-functions"), out.stat("compiles")),
+        (1, 1),
+        "{out:?}"
+    );
+    let of_jit = out
+        .stderr
+        .split("t1 compiled=")
+        .nth(1)
+        .and_then(|t| t.split(' ').next());
+    assert!(
+        of_jit
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| n >= 3),
+        "{out:?}"
+    );
+}
+
+/// `--hybrid`: a function in the optimized code of its unit writes no records, and T2 puts it into the text of a hot
+/// caller only with its records. So it leaves that code for the caller, and only for a caller.
+#[test]
+#[cfg(feature = "jit")]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "the match loop of a debug build takes no T1 code for such a loop"
+)]
+fn hybrid_a_small_function_goes_into_its_caller() {
+    let text = "function f() {}\n\
+                for (let i = 0; i < 9; i++) f();\n\
+                const body = 'let s = 0; for (let i = 0; i < n; i++) { f(); s = (s + i) | 0; } return s;';\n\
+                const hot = new Function('f', 'n', body);\n\
+                let s = 0;\n\
+                for (let i = 0; i < 200; i++) s = (s + hot(f, 5000)) | 0;\n\
+                print(f(), s);\n";
+    let request = Request::js(Kind::Module, true, text).expect("a request");
+    let code = a1::compile(&request).expect("compiles");
+    let app = app("hybrid-leaf", &[("app.js", text)], |_, u| {
+        Some(with_code_for_f(u, &code, functions::VariantKind::AotOpt).encode())
+    });
+    let n = (200 * 12_497_500_i64) as i32;
+    for (tier, pinned) in [("--tier=baseline", 0), ("--tier=opt", 1)] {
+        let out = run_app(&app, &["--hybrid", tier], "app.js").ok(&format!("undefined {n}\n"));
+        let stats = ["native-opt", "native-exits", "native-pinned"].map(|s| out.stat(s));
+        assert_eq!(stats, [1, 0, pinned], "{tier}: {out:?}");
+    }
+}
+
+/// `--hybrid`: the baseline code of a unit is T1 code that the choice of T1 never saw. A function that T2 refuses
+/// and that loses with T1 code (here a literal, which is a call in the text) goes back to its bytecode.
+#[test]
+#[cfg(feature = "jit")]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "the match loop of a debug build takes no T1 code for such a loop"
+)]
+fn hybrid_a_function_that_loses_in_baseline_code_leaves_it() {
+    // The code of the unit returns undefined, so the result says which code ran.
+    let text = "function f() { return [1, 2]; }\n\
+                for (let i = 0; i < 9; i++) f();\n\
+                const hot = new Function('f', 'n', 'for (let i = 0; i < n; i++) f();');\n\
+                print(f());\n\
+                for (let i = 0; i < 200; i++) hot(f, 5000);\n\
+                print(f());\n";
+    let request = Request::js(Kind::Module, true, text).expect("a request");
+    let code = a1::compile(&request).expect("compiles");
+    let app = app("hybrid-loses", &[("app.js", text)], |_, u| {
+        Some(with_native_f(u, &code).encode())
+    });
+    for (tier, last) in [("--tier=baseline", "undefined"), ("--tier=opt", "1,2")] {
+        let args = ["--hybrid", tier, "--tier-report"];
+        let out = run_app(&app, &args, "app.js").ok(&format!("undefined\n{last}\n"));
+        assert_eq!(out.stat("native-functions"), 1, "{tier}: {out:?}");
+    }
 }
 
 /// E7: the hash seed is not in a unit.

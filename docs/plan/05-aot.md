@@ -39,7 +39,7 @@ The user asked for one engine that is optimized for both JIT and AOT, with a dee
 |---|---|---|---|
 | JIT (default) | T0 -> T1 -> T2 (-> optional T3) | T2/T3; speed targets G2-G4 unchanged from v1 | ships |
 | AOT-jitless | T0 + baseline-AOT (A3) + optimized-AOT (A4), built by ep9c | AOT code (iOS, W^X hosts) | ships; baseline-AOT only if K-A3 passes, optimized-AOT only if K-A4J passes |
-| hybrid | AOT units are the start tier; hot functions re-tier through instrumented T1 to T2 | T2 | ships only if K-A4P passes |
+| hybrid | AOT units are the start tier; hot functions re-tier through instrumented T1 to T2 | T2 | ships only if K-A4P passes [2027-01-01, lane aot-hybrid:] Built behind `--hybrid` (row AOT-HYBRID); K-A4P is not read yet. |
 
 A1 artifacts (code cache, startup snapshot, bytecode units) serve all three modes. The full modes table is in [02-architecture](./02-architecture.md).
 - **Goals:** G11 dual-mode contracts from M0, G12 three modes in v1, G13 AOT startup (= A1 gate), G14 FV1-FV3 gated, G15 size/startup/RSS per mode.

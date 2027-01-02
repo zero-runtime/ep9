@@ -647,7 +647,8 @@ fn sample_slow(
             fi.records.set(mark);
         }
     }
-    let done = word.state() == TierState::Installed && !rt.exec.get().tier_higher();
+    let done = word.state() == TierState::Installed
+        && (!rt.exec.get().tier_higher() || crate::unit_hot::optimized(fi));
     if done || fi.feedback.get().is_null() || breakpoint(fi) {
         return;
     }
@@ -1780,6 +1781,7 @@ impl Look {
 #[inline(always)]
 fn sample_as(rt: &Runtime, fi: &FunctionInfo, reason: HotReason, role: Role, same_as_caller: bool) {
     if let Some(table) = rt.exec.get().tier_table()
+        && (!crate::unit_hot::looks(rt) || rt.exec.get().polls_each_unit())
         && let Some(used) = rt.look.sampled(fi, role)
         && !(same_as_caller && used == Use::Count)
     {
@@ -1817,6 +1819,22 @@ pub(crate) fn installed(fi: &FunctionInfo) -> bool {
     TierWord(fi.tier.get()).state() == TierState::Installed
 }
 
+/// (`unit_hot.rs`) The slot of `fi` has code of its unit now. With a tier manager that counts as T1 code.
+pub(crate) fn got_unit_code(rt: &Runtime, fi: &FunctionInfo) {
+    if rt.exec.get().tier_table().is_some() {
+        let word = TierWord(fi.tier.get()).with_state(TierState::Installed);
+        set_word(rt, fi, word.0);
+    }
+}
+
+/// (`unit_hot.rs`) `fi` lost the code of its unit for good and runs its bytecode: with a tier manager it starts
+/// as a function of no unit.
+pub(crate) fn lost_unit_code(rt: &Runtime, fi: &FunctionInfo) {
+    if rt.exec.get().tier_table().is_some() {
+        set_word(rt, fi, 0);
+    }
+}
+
 /// (`debug/park.rs`) The code of `fi` is out of its slot for good: it can get hot again.
 pub(crate) fn forget(rt: &Runtime, fi: &FunctionInfo) {
     let word = TierWord(fi.tier.get()).with_state(TierState::Idle);
@@ -1836,7 +1854,7 @@ pub use opt::{
     ARRAY_NEXT, CellRoots, LiveAccess, LiveCells, LiveNew, LiveRow, LiveRows, LiveTarget, SlotCode,
     TargetIs,
 };
-pub(crate) use opt::{after_text_poll, moved, text_polls};
+pub(crate) use opt::{after_text_poll, is_unit_code, moved, text_polls};
 
 // ---- the jumps out of the code range (`ep9_tier` `far.rs`) ------------------------------------
 // At the end of the file, so no line above moves.
@@ -1892,8 +1910,13 @@ impl FarJumps {
 
     /// Puts the addresses of this text into the words of [`CxWords::rt_inline`].
     fn write(&self, words: &mut [usize; RT_INLINE_CAP]) {
+        // `RT_STEPS` holds a data pointer (`&step_op::TABLE`), not a function pointer,
+        // so unit-style `step_stub` code (compiled with `cx_far_exit == 0`) dereferences it directly.
+        const STEPS: usize = crate::layout::RT_STEPS / size_of::<usize>();
         for (i, word) in words[..RT_ENTRIES].iter_mut().enumerate() {
-            *word = self.text + Self::STUB_LEN * (1 + i);
+            if i != STEPS {
+                *word = self.text + Self::STUB_LEN * (1 + i);
+            }
         }
         words[LEAVE_WORD] = self.text + Self::LEAVE;
         words[EXIT_WORD] = self.text;
@@ -2146,6 +2169,12 @@ impl FunctionRef<'_> {
     pub fn code_start(self) -> Option<usize> {
         installed(self.fi).then(|| self.fi.slot.entry())
     }
+
+    /// True if the code in its slot is the baseline code of its unit: T1 text that another program made. It counts
+    /// and records as T1 code.
+    pub fn has_unit_code(self) -> bool {
+        crate::unit_hot::came_with_the_vector(self.fi) && !crate::unit_hot::optimized(self.fi)
+    }
 }
 
 impl TierCx<'_> {
@@ -2154,6 +2183,19 @@ impl TierCx<'_> {
     pub fn runs(&self, f: FunctionRef<'_>) -> bool {
         let fp = self.rt.stack().fp();
         !fp.is_null() && core::ptr::eq(crate::error::FrameRef(fp).info(), f.fi)
+    }
+
+    /// Where the running frame, which polls in T0 at the end of a pass of the loop of `f` at `header`, goes on in
+    /// the baseline code of the unit of `f`: the address of a resume marker, for [`TierHooks::on_osr`]. 0: the
+    /// unit has none, or the frame does not show what the code takes for true.
+    pub fn unit_loop(&self, f: FunctionRef<'_>, header: u32) -> usize {
+        crate::unit_hot::baseline_loop(self.rt, f.fi, header).unwrap_or(0)
+    }
+
+    /// `f` leaves the optimized code of its unit, which writes no records, for its baseline code or its bytecode.
+    /// False: it runs other code.
+    pub fn leave_unit(&mut self, f: FunctionRef<'_>) -> bool {
+        crate::unit_hot::leave(self.rt, f.fi)
     }
 
     /// True if the receiver of the running frame is a cell.

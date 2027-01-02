@@ -384,7 +384,7 @@ async function check(p, name, cell) {
     return;
   }
   if (m.units) {
-    const bad = Object.entries(cell.counters.units).filter(([, o]) => o !== 'load' && (o !== 'native-n/a' || (m.native && !m.report)));
+    const bad = Object.entries(cell.counters.units).filter(([, o]) => o !== 'load' && (o !== 'native-n/a' || (m.native && (m.hybrid || !m.report))));
     const asked = Object.keys(cell.counters.units).length;
     if (bad.length) {
       cell.verdict = 'FALLBACK';
@@ -398,7 +398,7 @@ async function check(p, name, cell) {
   }
   if (m.native && cell.verdict === 'PASS' && p.hot) {
     const c = cell.counters;
-    const units = m.units && !m.report;
+    const units = m.hybrid || (m.units && !m.report);
     const functions = units ? (m.opt ? c.native?.opt : c.native?.functions) : m.opt ? c.t2?.functions : c.t1?.functions;
     // Code that is installed is not yet code that runs: the engine says into how many functions it went (0: no native code ran).
     const idle = units && c.native?.entered === 0;

@@ -1069,6 +1069,77 @@ mod tests {
         }
     }
 
+    /// Unit-style baseline code is compiled with `cx_far_exit == 0`, so its shared `step_stub`
+    /// calls load `&step_op::TABLE` from `CxWords::rt_inline[RT_STEPS / 8]`. Under `--hybrid`
+    /// with `FarJumps` active (Apple M1), `FarJumps::write` must preserve that data pointer
+    /// rather than overwriting it with a trampoline stub address.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn unit_style_step_stub_works_with_far_jumps_and_hybrid() {
+        use std::sync::atomic::AtomicU64;
+        let _l = lock();
+        static UNIT_COMPILED: AtomicU64 = AtomicU64::new(0);
+        fn compile_unit_style(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
+            if !matches!(f.tier().state(), TierState::Idle | TierState::Waiting) || !f.has_vector()
+            {
+                return;
+            }
+            // Deliberately keep `cx_far_exit = 0` (matching offline AOT unit code) even though
+            // `cx.far_jumps()` is true on this isolate, so `step_stub` reads `RT_STEPS`.
+            let lay = layout();
+            assert_eq!(lay.cx_far_exit, 0);
+            match compile(cx, f, lay, control, false, TestControls::default()) {
+                Ok(()) => {
+                    UNIT_COMPILED.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(cause) => cx.refuse(f, cause),
+            }
+        }
+        static UNIT_NESTED: TierHooks = TierHooks {
+            on_hot: |cx, f, _| compile_unit_style(cx, f, Control::Nested),
+            on_osr: enter_loop,
+            on_invalidate: |_, _| {},
+        };
+        static UNIT_THREADED: TierHooks = TierHooks {
+            on_hot: |cx, f, _| compile_unit_style(cx, f, Control::Threaded),
+            on_osr: enter_loop,
+            on_invalidate: |_, _| {},
+        };
+        // `f(0)` compiles `f` without warming the global ICs; `f(1)` then executes compiled
+        // unit-style code hitting both `< 26` opcodes (`LdaGlobal` 0x10, `LdaGlobalInsideTypeof`
+        // 0x11) and `>= 26` opcodes (`CreateClosure` 0x74) through `step_stub`.
+        const SRC: &str = "
+            var g = 40;
+            function f(k) {
+                if (k === 0) return 0;
+                let n = g + k;
+                if (typeof neverDefined !== 'undefined') return -1;
+                const inc = () => ++n;
+                return inc() + inc();
+            }
+            f(0) + f(1) + f(2);
+        ";
+        for (dispatch, hooks) in [
+            (Dispatch::Sibling, &UNIT_THREADED),
+            (Dispatch::Match, &UNIT_NESTED),
+        ] {
+            let exec = ExecOptions::hybrid()
+                .tier_hooks(hooks, TierStart::FirstEntry)
+                .far_jumps(Some(crate::far::made()));
+            let before = UNIT_COMPILED.load(Ordering::Relaxed);
+            let (want, got) = guarded(move || {
+                let t0 = run_under(dispatch, ExecOptions::jit(), SRC);
+                (t0, run_under(dispatch, exec, SRC))
+            });
+            assert_eq!(want, Ok(Some(172)), "{dispatch:?}: T0 result");
+            assert_eq!(got, want, "{dispatch:?}: hybrid+far_jumps against T0");
+            assert!(
+                UNIT_COMPILED.load(Ordering::Relaxed) > before,
+                "{dispatch:?}: unit-style T1 code did not compile"
+            );
+        }
+    }
+
     /// The test hook: the private `compile` with an int32 tag with bit 1 set, so code made by
     /// it gives 7 for `LdaSmi 5`.
     fn tagged(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {

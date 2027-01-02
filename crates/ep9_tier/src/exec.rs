@@ -6,10 +6,10 @@
 //! exec_options(preset, flags)       =  exec_options_for(preset, flags, Dispatch::DEFAULT)
 //! exec_options_for(preset, flags, dispatch)
 //!                                      reads the process permit (the first read fixes it)
-//!   flags OFF                       -> ExecOptions::jit() / jitless()   (the preset's own; no hooks)
+//!   flags OFF                       -> ExecOptions::jit() / hybrid() / jitless()  (the preset's own; no hooks)
 //!   T1 flag, no T1 in this build    -> Err (the jit feature is off, or the target has no T1)
 //!   T1 flag, the permit has no T1   -> Err (doc 13 L-P; set_permit before the first isolate)
-//!   T1 flag, preset not jit         -> Err (M-R6: never a silent drop)
+//!   T1 flag, preset jitless         -> Err (M-R6: never a silent drop)
 //!   --tier=baseline   (t1)          -> .tier_hooks(SAMPLED or SAMPLED_T, TierStart::Sampled)
 //!                                      .feedback(WINDOW): T0 records only what the tier needs
 //!                                      (a host that wants the profile of the run sets FULL)
@@ -63,7 +63,7 @@ impl TierFlags {
 }
 
 /// The execution options of the preset `preset` with the T1 flags `flags` (the module docs).
-/// With no flag: the preset's own options (`jit`: [`ExecOptions::jit`], else
+/// With no flag: the preset's own options ([`ExecOptions::jit`], [`ExecOptions::hybrid`],
 /// [`ExecOptions::jitless`]), so `exec_options(ExecOptions::default().preset(), TierFlags::OFF)`
 /// is `ExecOptions::default()`. With `force` and `t1` both on, `force` wins.
 ///
@@ -75,7 +75,7 @@ impl TierFlags {
 ///
 /// # Errors
 /// A T1 flag in a build with no T1 (the `jit` feature is off, or the target has no T1 code
-/// generator), with a process permit that has no T1, or with a preset that is not `jit`. The
+/// generator), with a process permit that has no T1, or with the `jitless` preset. The
 /// order is build, permit, preset (doc 13 L-A, L-P, L-B), so a jitless binary names its build.
 pub fn exec_options(preset: Preset, flags: TierFlags) -> Result<ExecOptions, &'static str> {
     exec_options_for(preset, flags, Dispatch::DEFAULT)
@@ -95,10 +95,10 @@ pub fn exec_options_for(
     dispatch: Dispatch,
 ) -> Result<ExecOptions, &'static str> {
     let permit = crate::permit::permit();
-    let base = if preset == Preset::JIT {
-        ExecOptions::jit()
-    } else {
-        ExecOptions::jitless()
+    let base = match preset {
+        Preset::JIT => ExecOptions::jit(),
+        Preset::HYBRID => ExecOptions::hybrid(),
+        _ => ExecOptions::jitless(),
     };
     if !flags.on() {
         return Ok(base);
@@ -127,8 +127,8 @@ fn with_hooks(
             "T1 is not in the process permit (ep9_tier::set_permit before the first isolate)",
         );
     }
-    if base.preset() != Preset::JIT {
-        return Err("T1 needs the jit preset");
+    if base.preset() == Preset::JITLESS {
+        return Err("T1 needs the jit or the hybrid preset");
     }
     let force = flags.force;
     let control = crate::t1::control_for(dispatch);
@@ -138,7 +138,10 @@ fn with_hooks(
             return Err("T2 is not in the process permit (ep9_tier::set_permit)");
         }
         let hooks = crate::t2::hooks(force, control);
-        return Ok(if force {
+        return Ok(if force && base.preset() == Preset::HYBRID {
+            // T2 takes a function from the baseline code of its unit.
+            base.tier_hooks(hooks, TierStart::EachUnit).sample_code()
+        } else if force {
             base.tier_hooks(hooks, TierStart::EachUnit)
         } else {
             (base.tier_hooks(hooks, TierStart::Sampled))
@@ -541,7 +544,7 @@ mod tests {
             for flags in [t1, force] {
                 assert_eq!(
                     exec_options(Preset::JITLESS, flags),
-                    Err("T1 needs the jit preset")
+                    Err("T1 needs the jit or the hybrid preset")
                 );
             }
             // Equal by the table's address and the start: the form N tables for the match loop,
@@ -586,6 +589,24 @@ mod tests {
                 exec_options(Preset::JIT, t1)
             );
             assert_ne!(exec_options(Preset::JIT, force), Ok(ExecOptions::jit()));
+            // The hybrid preset takes each tier, and its own options without one. T2 takes a function from the
+            // baseline code of its unit, so it gets the samples of code also when it is forced.
+            assert_eq!(
+                exec_options(Preset::HYBRID, TierFlags::OFF),
+                Ok(ExecOptions::hybrid())
+            );
+            let opt = |force| TierFlags {
+                t1: !force,
+                force,
+                opt: true,
+            };
+            for flags in [t1, force, opt(false), opt(true)] {
+                let hybrid = exec_options(Preset::HYBRID, flags).expect("a tier");
+                assert_eq!(hybrid.preset(), Preset::HYBRID, "{flags:?}");
+                assert!(hybrid.preset().runs_unit_code());
+                let jit = exec_options(Preset::JIT, flags).expect("a tier");
+                assert_eq!(hybrid.feedback_mode(), jit.feedback_mode(), "{flags:?}");
+            }
         }
     }
 

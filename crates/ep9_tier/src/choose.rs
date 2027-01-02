@@ -341,6 +341,15 @@ fn pays_as(
     pays && !(ask == Ask::Direct && cx.waits_for_records(f))
 }
 
+/// True if `f`, which runs T1 text that nobody asked [`pays`] about (the baseline code of its unit) and
+/// that T2 refused, does not lose by it: the whole function gains, or the loop of the frame that polls does. The text is there, so only the
+/// work counts.
+pub(crate) fn keeps(cx: &TierCx<'_>, f: FunctionRef<'_>, control: Control) -> bool {
+    let pass = || Pass::at(f, cx.offset(), &Weights::PASS).is_some_and(|p| p.gain > 0);
+    gain_from(f, control, 0, &Weights::CALL).is_some_and(|gain| gain >= 0)
+        || control == Control::Threaded && cx.runs(f) && pass()
+}
+
 /// What 1 pass of a loop gains, from its header to its back edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pass {

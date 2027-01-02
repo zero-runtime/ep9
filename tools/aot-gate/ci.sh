@@ -24,11 +24,13 @@ cargo build --release --locked -p ep9_opt --example random_programs
 cargo build --release --locked -p ep9_facts --example wrong_facts
 engines=(--ep9 "target/release/ep9$exe" --ep9c "target/ep9ct/release/ep9c$exe")
 # A mode that --must names fails when it is not built; each other one is only said.
-modes=t1,t2,bytecode,bytecode-t1,baseline,baseline-facts,opt-facts,opt-link,opt-both
+modes=t1,t2,bytecode,bytecode-t1,baseline,baseline-facts,opt-facts,opt-link,opt-both,hybrid,hybrid-t1
 rc=0
 node tools/aot-gate/run.mjs "${engines[@]}" --programs "${PROGRAMS:-short}" --must "$modes" ${STRICT:+"$STRICT"} \
   --out out/aot-gate.json --table out/aot-gate.md || rc=1
 [ ! -f out/aot-gate.md ] || cat out/aot-gate.md >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 node tools/aot-gate/random.mjs "${engines[@]}" --programs-tool "target/release/examples/random_programs$exe" \
-  --facts-tool "target/release/examples/wrong_facts$exe" --count "${COUNT:-40}" --must t1,t2,units,native,optimized || rc=1
+  --facts-tool "target/release/examples/wrong_facts$exe" --count "${COUNT:-40}" --must t1,t2,units,native,optimized,hybrid || rc=1
+# A debug client comes while a loop in the code of a unit runs.
+node tools/aot-gate/debugger.mjs "${engines[@]}" || rc=1
 exit "$rc"
