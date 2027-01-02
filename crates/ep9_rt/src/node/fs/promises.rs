@@ -7075,10 +7075,7 @@ pub(super) fn not_built<'s, const WHICH: u8>(
 #[inline(never)]
 fn run_not_built<'s>(cx: &mut Cx<'s>, which: u8) -> JsResult<Local<'s>> {
     let name = match which {
-        0 => "glob",
-        1 => "globSync",
         2 => "openAsBlob",
-        3 => "promises.glob",
         _ => "Utf8Stream",
     };
     Err(throw_not_built(cx, name))

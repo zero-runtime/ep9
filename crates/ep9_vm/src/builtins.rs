@@ -3110,7 +3110,7 @@ pub(crate) fn install_group(rt: &Runtime, realm: u64, g: u8) {
     } else {
         begin_realm_install(rt);
     }
-    let r = install_pass(rt, Pass::Group(g));
+    let r = crate::guard::with_storage(rt, || install_pass(rt, Pass::Group(g)));
     rt.builtins.install_list[0].init(val(saved));
     if other {
         load_realm_roots(rt, current);

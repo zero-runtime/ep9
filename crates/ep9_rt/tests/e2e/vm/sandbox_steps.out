@@ -1,0 +1,110 @@
+"var a = 1; a" => 1 {"a":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"var a; typeof a" => undefined {} 
+"let b = 2; b" => 2 {} 
+"function f() {}; typeof f" => function {"f":{"value":"fn","writable":true,"enumerable":true,"configurable":true}} 
+"const c = 1; class K {}; typeof K" => function {} 
+"x = 5; x" => 5 {"x":{"value":5,"writable":true,"enumerable":true,"configurable":true}} 
+"\"use strict\"; y = 5" => ReferenceError: y is not defined {} 
+"\"use strict\"; var y = 5; y" => 5 {"y":{"value":5,"writable":true,"enumerable":true,"configurable":true}} 
+"this.z = 1; z" => 1 {"z":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"globalThis.q = 1; q" => 1 {"q":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"delete globalThis.q" => true {} 
+"delete q" => true {} 
+"v = 1; delete v; typeof v" => undefined {} 
+"Object.defineProperty(this, \"d\", { value: 1 }); d" => 1 {"d":{"value":1,"writable":false,"enumerable":false,"configurable":false}} 
+"Object.defineProperty(this, \"d\", { get() { return 7; }, configurable: true }); d" => 7 {"d":{"get":"fn","enumerable":false,"configurable":true}} 
+"Object.defineProperty(this, \"d\", { value: 1, writable: true, enumerable: true, configurable: true }); d = 3; d" => 3 {"d":{"value":3,"writable":true,"enumerable":true,"configurable":true}} 
+"Object.defineProperty(this, \"d\", { value: 1 }); try { \"use strict\"; d = 5; } catch (e) { e.message } d" => 1 {"d":{"value":1,"writable":false,"enumerable":false,"configurable":false}} 
+"\"use strict\"; Object.defineProperty(this, \"d\", { value: 1 }); d = 5" => TypeError: Cannot assign to read only property 'd' of object '[object Object]' {"d":{"value":1,"writable":false,"enumerable":false,"configurable":false}} 
+"g" => 4 {"g":{"get":"fn","enumerable":true,"configurable":true}} 
+"g = 9; g" => 4 {"g":{"get":"fn","enumerable":true,"configurable":true}} 
+"\"use strict\"; g = 9" => 9 {"g":{"get":"fn","enumerable":true,"configurable":true}} 
+"g = 9; g" => undefined {"g":{"set":"fn","enumerable":true,"configurable":true},"w":{"value":9,"writable":true,"enumerable":true,"configurable":true}} 
+"ro = 2; ro" => 1 {"ro":{"value":1,"writable":false,"enumerable":false,"configurable":false}} 
+"\"use strict\"; ro = 2" => TypeError: Cannot redefine property: ro {"ro":{"value":1,"writable":false,"enumerable":false,"configurable":false}} 
+"var ro = 2; ro" => 1 {"ro":{"value":1,"writable":false,"enumerable":false,"configurable":false}} 
+"\"use strict\"; ro = 2" => TypeError: Cannot redefine property: ro {"ro":{"value":1,"writable":false,"enumerable":false,"configurable":true}} 
+"fz = 1; fz" => 1 {} 
+"var fz = 1; fz" => 1 {} 
+"\"use strict\"; var fz = 1; fz" => 1 {"a":{"value":1,"writable":false,"enumerable":true,"configurable":false}} 
+"a = 2; a" => 1 {"a":{"value":1,"writable":false,"enumerable":true,"configurable":false}} 
+"\"use strict\"; a = 2" => TypeError: Cannot redefine property: a {"a":{"value":1,"writable":false,"enumerable":true,"configurable":false}} 
+"p" => 1 {} 
+"p = 2; p" => 2 {"p":{"value":2,"writable":true,"enumerable":true,"configurable":true}} 
+"\"p\" in this" => false {} 
+"Object.keys(this)" => ["o"] {"o":{"value":1,"writable":false,"enumerable":true,"configurable":false}} 
+"this.hasOwnProperty(\"p\")" => false {} 
+"for (var i in this) ;i" => b {"a":{"value":1,"writable":true,"enumerable":true,"configurable":true},"b":{"value":2,"writable":true,"enumerable":true,"configurable":true},"i":{"value":"b","writable":true,"enumerable":true,"configurable":true}} 
+"Object.getOwnPropertyNames(this).filter((n) => /^[a-z]/.test(n) && n.length < 4)" => ["b","a"] {"1":{"value":1,"writable":true,"enumerable":true,"configurable":true},"2":{"value":1,"writable":true,"enumerable":true,"configurable":true},"b":{"value":1,"writable":true,"enumerable":true,"configurable":true},"a":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"Array = 5; Array" => 5 {"Array":{"value":5,"writable":true,"enumerable":true,"configurable":true}} 
+"Array === [].constructor" => false {"Array":{"value":"fn","writable":true,"enumerable":true,"configurable":true}} 
+"undefined = 1; typeof undefined" => undefined {} 
+"\"use strict\"; undefined = 1" => TypeError: Cannot assign to read only property 'undefined' of object '[object Object]' {} 
+"NaN = 2; NaN" => NaN {} 
+"var undefined = 1; undefined" => undefined {} 
+"Infinity" => 1 {"Infinity":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"this === globalThis" => true {} 
+"this.constructor.name" => Object {} 
+"Object.prototype.toString.call(this)" => [object Object] {} 
+"this.__proto__ = { zap: 1 }; typeof zap" => number {} 
+"Object.setPrototypeOf(this, null); typeof toString" => function {} 
+"Object.preventExtensions(this); nn = 1; typeof nn" => TypeError: Cannot prevent extensions {} 
+"Object.freeze(this)" => TypeError: Cannot freeze {"a":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"Object.isExtensible(this)" => true {} 
+"Object.seal(this); 1" => TypeError: Cannot seal {"a":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"0 in this" => true {"0":{"value":1,"writable":true,"enumerable":true,"configurable":true},"1":{"value":2,"writable":true,"enumerable":true,"configurable":true},"length":{"value":2,"writable":true,"enumerable":false,"configurable":false}} 
+"this[0] = 5; this[0]" => 5 {"0":{"value":5,"writable":true,"enumerable":true,"configurable":true},"1":{"value":2,"writable":true,"enumerable":true,"configurable":true},"length":{"value":2,"writable":true,"enumerable":false,"configurable":false}} 
+"this[5] = 5; this.length" => 6 {"0":{"value":1,"writable":true,"enumerable":true,"configurable":true},"1":{"value":2,"writable":true,"enumerable":true,"configurable":true},"5":{"value":5,"writable":true,"enumerable":true,"configurable":true},"length":{"value":6,"writable":true,"enumerable":false,"configurable":false}} 
+"delete this[0]; this[0]" => undefined {"1":{"value":2,"writable":true,"enumerable":true,"configurable":true},"length":{"value":2,"writable":true,"enumerable":false,"configurable":false}} 
+"this[1.5] = 1; this[\"-1\"] = 2; 3" => 3 {"1.5":{"value":1,"writable":true,"enumerable":true,"configurable":true},"-1":{"value":2,"writable":true,"enumerable":true,"configurable":true}} 
+"s = Symbol(\"a\"); this[s] = 1; this[s]" => 1 {"s":{"writable":true,"enumerable":true,"configurable":true}} 
+"this[Symbol.toStringTag] = \"T\"; String(this)" => [object T] {} 
+"this[Symbol.iterator]" => 4 {} 
+"self === this" => true TypeError 
+"me = this; me === this" => true TypeError 
+"inner = { a: this }; inner.a === this" => true TypeError false
+"x" => 1 {"x":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"y = 1; y" => 1 {} 
+"zz" => got zz {} 
+"var h = 1; h" => 1 {} 
+"delete this.q" => false {"q":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"eval(\"var e1 = 1\"); e1" => 1 {"e1":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"(0, eval)(\"var e2 = 1; function e3() {}\"); typeof e3" => function {"e3":{"value":"fn","writable":true,"enumerable":true,"configurable":true},"e2":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"new Function(\"fx = 1\")(); fx" => 1 {"fx":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"with ({ a: 1 }) { a = 2; nw = 3 } nw" => 3 {"nw":{"value":3,"writable":true,"enumerable":true,"configurable":true}} 
+"typeof nothing" => undefined {} 
+"nothing" => ReferenceError: nothing is not defined {} 
+"nothing()" => ReferenceError: nothing is not defined {} 
+"this.nothing" => undefined {} 
+"a++; a" => 2 {"a":{"value":2,"writable":true,"enumerable":true,"configurable":true}} 
+"a += \"x\"; a" => 1x {"a":{"value":"1x","writable":true,"enumerable":true,"configurable":true}} 
+"a ??= 5; b ??= 6; b" => 6 {"a":{"value":1,"writable":true,"enumerable":true,"configurable":true},"b":{"value":6,"writable":true,"enumerable":true,"configurable":true}} 
+"[a, b] = [b, a]; a" => 2 {"a":{"value":2,"writable":true,"enumerable":true,"configurable":true},"b":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"({ a, ...r } = { a: 5, c: 6 }); r" => {"c":6} {"a":{"value":5,"writable":true,"enumerable":true,"configurable":true},"r":{"value":{"c":6},"writable":true,"enumerable":true,"configurable":true}} 
+"Object.defineProperty(this, \"a\", { get: undefined }); a" => undefined {"a":{"enumerable":true,"configurable":true}} 
+"Object.defineProperty(this, \"a\", { enumerable: false }); Object.keys(this)" => [] {"a":{"value":1,"writable":true,"enumerable":false,"configurable":true}} 
+"Object.defineProperties(this, { a: { value: 1 }, b: { get() { return 2; } } }); [a, b]" => [1,2] {"a":{"value":1,"writable":false,"enumerable":false,"configurable":false},"b":{"get":"fn","enumerable":false,"configurable":false}} 
+"Object.assign(this, { a: 1, b: 2 }); a + b" => 3 {"a":{"value":1,"writable":true,"enumerable":true,"configurable":true},"b":{"value":2,"writable":true,"enumerable":true,"configurable":true}} 
+"Object.getOwnPropertyDescriptor(this, \"a\")" => {"value":1,"writable":true,"enumerable":true,"configurable":true} {"a":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"Object.getOwnPropertyDescriptor(this, \"Array\")" => {"writable":true,"enumerable":false,"configurable":true} {} 
+"Object.getOwnPropertyDescriptor(this, \"undefined\")" => {"writable":false,"enumerable":false,"configurable":false} {} 
+"Object.getOwnPropertyDescriptor(globalThis, \"globalThis\")" => {"value":{},"writable":true,"enumerable":false,"configurable":true} {} 
+"Reflect.set(this, \"a\", 1); a" => 1 {"a":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"Reflect.set(this, \"a\", 1, {}); typeof a" => undefined {} 
+"Reflect.get(this, \"g\", 5)" => object {"g":{"get":"fn","enumerable":true,"configurable":true}} 
+"Object.create(this).a" => 1 {"a":{"value":1,"writable":true,"enumerable":true,"configurable":true}} 
+"o = Object.create(this); o.a = 2; [a, o.a]" => [1,2] {"a":{"value":1,"writable":true,"enumerable":true,"configurable":true},"o":{"value":{"a":2},"writable":true,"enumerable":true,"configurable":true}} 
+"o = Object.create(this); o.nn = 2; typeof nn" => undefined {"o":{"value":{"nn":2},"writable":true,"enumerable":true,"configurable":true}} 
+"o = Object.create(this); \"a\" in o" => true {"a":{"value":1,"writable":true,"enumerable":true,"configurable":true},"o":{"value":{},"writable":true,"enumerable":true,"configurable":true}} 
+6 1 undefined
+Identifier 'a' has already been declared
+Identifier 'l' has already been declared
+Identifier 'l' has already been declared
+Identifier 'NaN' has already been declared
+5
+undefined
+9
+number
+true 1 true [ 'a' ] true
+1
+ReferenceError nn is not defined

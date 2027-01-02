@@ -594,6 +594,9 @@ fn initialize_global(cx: &mut Cx, name: u64, v: u64) -> Res<u64> {
 /// accessor) becomes the data property {w, e} here. GC point.
 fn create_global_function_binding(cx: &mut Cx, name: u64, v: u64) -> Res<()> {
     let g = cx.rt().global();
+    if crate::guard::is_guarded(g) {
+        return crate::guard::declare_function(cx, g, name, v);
+    }
     // Steps 3-5.
     let desc = match property::get_own_property(cx, g, name)? {
         None => Desc::data(v, attr::WRITABLE | attr::ENUMERABLE),

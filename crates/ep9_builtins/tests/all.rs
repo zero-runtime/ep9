@@ -54,6 +54,8 @@ mod generator;
 mod getter_direct;
 #[path = "global.rs"]
 mod global;
+#[path = "guarded_global.rs"]
+mod guarded_global;
 #[path = "import_hook.rs"]
 mod import_hook;
 #[path = "intern_at_load.rs"]

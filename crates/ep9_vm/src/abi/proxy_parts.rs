@@ -9,7 +9,7 @@ impl<'s> Cx<'s> {
     /// `None` for any other value. Runs no JS, never throws, never allocates.
     pub fn proxy_parts(&self, v: impl Into<Local<'s>>) -> Option<(Local<'s>, Local<'s>)> {
         let p = v.into().bits();
-        if !proxy::is_proxy(p) {
+        if !proxy::is_proxy(p) || crate::guard::is_guarded(p) {
             return None;
         }
         let handler: Local<'s> = Self::local(proxy::handler(p));

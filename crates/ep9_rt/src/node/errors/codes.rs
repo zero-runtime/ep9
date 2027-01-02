@@ -79,7 +79,9 @@ codes! {
     ChildProcessIpcRequired Error "ERR_CHILD_PROCESS_IPC_REQUIRED" "Forked processes must have an IPC channel, missing value 'ipc' in %s";
     ChildProcessStdioMaxbuffer RangeError "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" "%s maxBuffer length exceeded";
     ClosedMessagePort Error "ERR_CLOSED_MESSAGE_PORT" "Cannot send data on closed MessagePort";
+    ConsoleWritableStream TypeError "ERR_CONSOLE_WRITABLE_STREAM" "Console expects a writable stream instance for %s";
     ConstructCallRequired TypeError "ERR_CONSTRUCT_CALL_REQUIRED" "Class constructor %s cannot be invoked without `new`";
+    CpuProfileNotStarted Error "ERR_CPU_PROFILE_NOT_STARTED" "CPU profile not started";
     CryptoCustomEngine Error "ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED" "Custom engines not supported by this OpenSSL";
     CryptoHashFinalized Error "ERR_CRYPTO_HASH_FINALIZED" "Digest already called";
     CryptoHashUpdateFailed Error "ERR_CRYPTO_HASH_UPDATE_FAILED" "Hash update failed";
@@ -104,6 +106,7 @@ codes! {
     FsEisdir Error "ERR_FS_EISDIR" "Path is a directory";
     FsFileTooLarge RangeError "ERR_FS_FILE_TOO_LARGE" "File size (%s) is greater than 2 GiB";
     FsWatchQueueOverflow Error "ERR_FS_WATCH_QUEUE_OVERFLOW" "fs.watch() queued more than %s events";
+    HeapProfileStarted Error "ERR_HEAP_PROFILE_HAVE_BEEN_STARTED" "heap profiler have been started";
     HttpBodyNotAllowed Error "ERR_HTTP_BODY_NOT_ALLOWED" "Adding content for this request method or response status is not allowed.";
     HttpContentLengthMismatch Error "ERR_HTTP_CONTENT_LENGTH_MISMATCH" "Response body's content-length of %s byte(s) does not match the content-length of %s byte(s) set in header";
     HttpHeadersSent Error "ERR_HTTP_HEADERS_SENT" "Cannot %s headers after they are sent to the client";
@@ -134,6 +137,7 @@ codes! {
     InvalidHandleType TypeError "ERR_INVALID_HANDLE_TYPE" "This handle type cannot be sent";
     InvalidHttpToken TypeError "ERR_INVALID_HTTP_TOKEN" "%s must be a valid HTTP token [\"%s\"]";
     InvalidIpAddress TypeError "ERR_INVALID_IP_ADDRESS" "Invalid IP address: %s";
+    InvalidMimeSyntax TypeError "ERR_INVALID_MIME_SYNTAX" "";
     InvalidModuleSpecifier TypeError "ERR_INVALID_MODULE_SPECIFIER" "";
     InvalidPackageConfig Error "ERR_INVALID_PACKAGE_CONFIG" "";
     InvalidPackageTarget Error "ERR_INVALID_PACKAGE_TARGET" "";
@@ -159,11 +163,17 @@ codes! {
     MissingArgs TypeError "ERR_MISSING_ARGS" "";
     ModuleNotFound Error "ERR_MODULE_NOT_FOUND" "";
     MultipleCallback Error "ERR_MULTIPLE_CALLBACK" "Callback called multiple times";
+    NotBuildingSnapshot Error "ERR_NOT_BUILDING_SNAPSHOT" "Operation cannot be invoked when not building startup snapshot";
     OperationFailed Error "ERR_OPERATION_FAILED" "Operation failed: %s";
     OperationFailedType TypeError "ERR_OPERATION_FAILED" "Operation failed: %s";
     OutOfRange RangeError "ERR_OUT_OF_RANGE" "";
     PackageImportNotDefined TypeError "ERR_PACKAGE_IMPORT_NOT_DEFINED" "";
     PackagePathNotExported Error "ERR_PACKAGE_PATH_NOT_EXPORTED" "";
+    ParseArgsInvalidOptionValue TypeError "ERR_PARSE_ARGS_INVALID_OPTION_VALUE" "%s";
+    ParseArgsUnexpectedPositional TypeError "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL" "Unexpected argument '%s'. This command does not take positional arguments";
+    ParseArgsUnknownOption TypeError "ERR_PARSE_ARGS_UNKNOWN_OPTION" "";
+    PerformanceInvalidTimestamp TypeError "ERR_PERFORMANCE_INVALID_TIMESTAMP" "%s is not a valid timestamp";
+    PerformanceMeasureInvalidOptions TypeError "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS" "%s";
     ProtoAccess Error "ERR_PROTO_ACCESS" "Accessing Object.prototype.__proto__ has been disallowed with --disable-proto=throw";
     ProxyInvalidConfig Error "ERR_PROXY_INVALID_CONFIG" "%s";
     ProxyTunnel Error "ERR_PROXY_TUNNEL" "%s";
@@ -196,6 +206,7 @@ codes! {
     Synthetic Error "ERR_SYNTHETIC" "JavaScript Callstack";
     SystemError Error "ERR_SYSTEM_ERROR" "A system error occurred";
     TestFailure Error "ERR_TEST_FAILURE" "";
+    Throttled Error "ERR_THROTTLED" "The call was dropped by the throttled function";
     TlsAlpnCallbackInvalidResult TypeError "ERR_TLS_ALPN_CALLBACK_INVALID_RESULT" "ALPN callback returned a value (%s) that did not match any of the client's offered protocols (%s)";
     TlsAlpnCallbackWithProtocols TypeError "ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS" "The ALPNCallback and ALPNProtocols TLS options are mutually exclusive";
     TlsCertAltnameFormat SyntaxError "ERR_TLS_CERT_ALTNAME_FORMAT" "Invalid subject alternative name string";
@@ -230,8 +241,13 @@ codes! {
     VmDynamicImportCallbackMissingFlag TypeError "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG" "A dynamic import callback was invoked without --experimental-vm-modules";
     WorkerHandleNotTransferable Error "ERR_WORKER_HANDLE_NOT_TRANSFERABLE" "%s cannot be transferred in its current state; it must be a freshly created or accepted handle that has not started reading and has no pending writes";
     WorkerInitFailed Error "ERR_WORKER_INIT_FAILED" "Worker initialization failure: %s";
+    WorkerInvalidExecArgv Error "ERR_WORKER_INVALID_EXEC_ARGV" "Initiated Worker with %s: %s";
+    WorkerMessagingErrored Error "ERR_WORKER_MESSAGING_ERRORED" "The destination thread threw an error while processing the message";
     WorkerMessagingFailed Error "ERR_WORKER_MESSAGING_FAILED" "Cannot find the destination thread or listener";
     WorkerMessagingSameThread Error "ERR_WORKER_MESSAGING_SAME_THREAD" "Cannot sent a message to the same thread";
+    WorkerMessagingTimeout Error "ERR_WORKER_MESSAGING_TIMEOUT" "Sending a message to another thread timed out";
+    WorkerNotRunning Error "ERR_WORKER_NOT_RUNNING" "Worker instance not running";
+    WorkerOutOfMemory Error "ERR_WORKER_OUT_OF_MEMORY" "Worker terminated due to reaching memory limit: %s";
     WorkerPath TypeError "ERR_WORKER_PATH" "";
     WorkerUnserializableError Error "ERR_WORKER_UNSERIALIZABLE_ERROR" "Serializing an uncaught exception failed";
     WorkerUnsupportedOperation TypeError "ERR_WORKER_UNSUPPORTED_OPERATION" "%s is not supported in workers";
@@ -339,6 +355,7 @@ mod tests {
         "ERR_INVALID_ADDRESS",
         "ERR_INVALID_OBJECT_DEFINE_PROPERTY",
         "ERR_INVALID_URL_PATTERN",
+        "ERR_MESSAGE_TARGET_CONTEXT_UNAVAILABLE",
         "ERR_MISSING_OPTION",
         "ERR_MISSING_PASSPHRASE",
         "ERR_OSSL_EVP_INVALID_DIGEST",

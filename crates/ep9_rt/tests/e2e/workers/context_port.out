@@ -1,0 +1,13 @@
+false false true
+postMessage,start,close,ref,unref,hasRef MessagePort
+DataCloneError 25 () => 1 could not be cloned.
+true,DataCloneError,25,Symbol(q) could not be cloned.
+TypeError ERR_INVALID_ARG_TYPE Invalid context argument
+TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+false Array
+[
+  'true,{"a":{}},0,true,message',
+  'true,{"p":{}},1,true,message',
+  'false,"end",0,true,message'
+] true
+closed

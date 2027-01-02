@@ -82,7 +82,7 @@ impl Options {
     /// What `--lazy-files` comes to with the other flags: the listing and the facts are of whole
     /// units.
     pub fn files_mode(&self) -> LazyEval {
-        let whole = self.print_bytecode || self.facts_out.is_some();
+        let whole = self.print_bytecode || self.facts_out.is_some() || self.debug_stress;
         if whole || self.lazy_eval == LazyEval::Off {
             LazyEval::Off
         } else {

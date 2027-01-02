@@ -1,0 +1,11 @@
+true TLSv1.3 undefined
+server has 0123456789
+bye true
+hello true
+200 GET /on-a-pair true
+http HttpClient true GET 200
+http HttpClient true GET 200
+http HttpRequest true GET 200
+http HttpRequest true GET 200
+net connect true 127.0.0.1
+net connect true 127.0.0.1

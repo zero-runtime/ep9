@@ -736,7 +736,7 @@ impl<'s> Cx<'s> {
         if !rt.jobs.agent().can_block() {
             return Err(self.throw_type_error("Atomics.wait cannot be called in this context"));
         }
-        let word = std::sync::Arc::clone(&rt.terminate);
+        let word = &rt.terminate;
         let stop = || word.load(Ordering::Relaxed) & crate::interp::interrupt::TERMINATE != 0;
         let r = ab::wait_sync(rt, b, byte_index, t, v, wait_timeout(timeout_ms), stop);
         let text = match self.buffer_result(r)? {

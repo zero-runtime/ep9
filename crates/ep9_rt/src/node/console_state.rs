@@ -18,7 +18,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::Instant;
 
-use ep9_vm::{Args, Cx, HostFn, JsResult, Local, ObjectClass};
+use ep9_vm::{
+    Args, CollectionCursor, Cx, GlobalId, HostFn, IteratorPart, JsObject, JsResult, Local,
+    ObjectClass,
+};
 
 use super::console::{STDERR, STDOUT, colored, format_with, plain, write_line};
 use super::inspect::{self, Options};
@@ -34,10 +37,22 @@ pub(crate) struct State {
     pub(super) indent: Cell<usize>,
     counts: RefCell<HashMap<String, u64>>,
     timers: RefCell<HashMap<String, Instant>>,
+    /// The files (1, 2) whose stream the program replaced by `console._stdout = ..`, and the record with the streams.
+    pub(super) own: Cell<u8>,
+    pub(super) data: Cell<Option<GlobalId>>,
+}
+
+impl State {
+    /// The timers that run, each with its start in milliseconds since `zero`.
+    pub(super) fn timers(&self, zero: Instant) -> Vec<(String, f64)> {
+        let ms = |t: &Instant| t.duration_since(zero).as_secs_f64() * 1000.0;
+        let timers = self.timers.borrow();
+        timers.iter().map(|(l, t)| (l.clone(), ms(t))).collect()
+    }
 }
 
 /// The methods, for `object_of`.
-pub(super) const METHODS: [(&str, u32, HostFn); 12] = [
+pub(super) const METHODS: [(&str, u32, HostFn); 11] = [
     ("time", 0, time),
     ("timeEnd", 0, time_end),
     ("timeLog", 0, time_log),
@@ -49,7 +64,6 @@ pub(super) const METHODS: [(&str, u32, HostFn); 12] = [
     ("groupEnd", 0, group_end),
     ("table", 0, table),
     ("groupCollapsed", 0, group),
-    ("timeStamp", 0, time_stamp),
 ];
 
 /// `console.group(...label)`: writes the label if there is one, then adds 2 spaces.
@@ -96,16 +110,6 @@ fn clear<'s>(
     Ok(Local::undefined())
 }
 
-/// `console.timeStamp()`: for an inspector only, as in node.
-fn time_stamp<'s>(
-    _cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(Local::undefined())
-}
-
 /// The label argument: `default` for undefined, else its string.
 fn label<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<String> {
     let v = args.get(0);
@@ -116,7 +120,7 @@ fn label<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<String> {
 }
 
 /// `process.emitWarning(text)`.
-fn warn(cx: &mut Cx<'_>, text: &str) -> JsResult<()> {
+pub(super) fn warn(cx: &mut Cx<'_>, text: &str) -> JsResult<()> {
     let g = cx.global();
     let process = cx.get(g, "process")?;
     let emit = cx.get_v(process, "emitWarning")?;
@@ -233,7 +237,7 @@ fn write_time<'s>(
 }
 
 /// node's `formatTime`: `12.345ms`, `1.500s`, `1:02.345 (m:ss.mmm)`, `1:02:03.456 (h:mm:ss.mmm)`.
-fn time_text(ms: f64) -> String {
+pub(super) fn time_text(ms: f64) -> String {
     if ms < 1000.0 {
         // (`Number(ms.toFixed(3))`: no zeros at the end)
         let text = format!("{ms:.3}");
@@ -332,6 +336,24 @@ fn table<'s>(
         crate::inspect::console(cx, &args, 0);
         return Ok(Local::undefined());
     };
+    let colors = super::stdio::colors(cx, STDOUT, false)?;
+    let options = cx.new_object();
+    if colors {
+        cx.create_data_property_or_throw(options, "colors", Local::boolean(true))?;
+    }
+    let text = table_text(cx, o, properties, Some(options))?;
+    write_line(cx, STDOUT, text)?;
+    crate::inspect::console(cx, &args, 0);
+    Ok(Local::undefined())
+}
+
+/// The box of `console.table(o, properties)`. `options`: what `inspect` gets for a cell.
+pub(super) fn table_text<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    properties: Local<'s>,
+    options: Option<Local<'s, JsObject>>,
+) -> JsResult<String> {
     let class = cx.object_class(o);
     let columns = match class {
         Some(class @ (ObjectClass::Map | ObjectClass::Set)) => {
@@ -339,9 +361,9 @@ fn table<'s>(
             let mut cur = cx.collection_cursor(o, class)?;
             while let Some((key, value)) = cx.collection_next(&mut cur) {
                 index.push(index.len().to_string());
-                keys.push(cell(cx, key)?);
+                keys.push(cell(cx, key, options)?);
                 if class == ObjectClass::Map {
-                    values.push(cell(cx, value)?);
+                    values.push(cell(cx, value, options)?);
                 }
             }
             let index = Column::new("(iteration index)", index);
@@ -354,15 +376,59 @@ fn table<'s>(
                 _ => vec![index, Column::new("Values", keys)],
             }
         }
-        _ => rows(cx, o.into(), properties)?,
+        _ => match cx.collection_iterator_rest(o) {
+            Some((part, cursor)) => {
+                let flat = class == Some(ObjectClass::SetIterator);
+                iterator_rows(cx, (part, flat), cursor, options)?
+            }
+            None => rows(cx, o.into(), properties, options)?,
+        },
     };
-    write_line(cx, STDOUT, draw(&columns))?;
-    crate::inspect::console(cx, &args, 0);
-    Ok(Local::undefined())
+    Ok(draw(&columns))
+}
+
+/// The columns of what the iterator of a Map or Set has left. `flat`: a pair makes two rows (node's table of a Set
+/// Iterator).
+fn iterator_rows<'s>(
+    cx: &mut Cx<'s>,
+    (part, flat): (IteratorPart, bool),
+    cursor: Option<CollectionCursor<'s>>,
+    options: Option<Local<'s, JsObject>>,
+) -> JsResult<Vec<Column>> {
+    let (mut index, mut keys, mut values) = (Vec::new(), Vec::new(), Vec::new());
+    let mut cursor = cursor;
+    while let Some((key, value)) = cursor.as_mut().and_then(|c| cx.collection_next(c)) {
+        index.push(index.len().to_string());
+        if part != IteratorPart::Item {
+            keys.push(cell(cx, key, options)?);
+        }
+        if part == IteratorPart::Entry && flat {
+            index.push(index.len().to_string());
+            keys.push(cell(cx, key, options)?);
+        } else if part != IteratorPart::Key {
+            values.push(cell(cx, value, options)?);
+        }
+    }
+    let part = if flat { IteratorPart::Key } else { part };
+    let index = Column::new("(iteration index)", index);
+    Ok(match part {
+        IteratorPart::Key => vec![index, Column::new("Values", keys)],
+        IteratorPart::Item => vec![index, Column::new("Values", values)],
+        IteratorPart::Entry => vec![
+            index,
+            Column::new("Key", keys),
+            Column::new("Values", values),
+        ],
+    })
 }
 
 /// The columns of an object whose own keys are the rows.
-fn rows<'s>(cx: &mut Cx<'s>, o: Local<'s>, properties: Local<'s>) -> JsResult<Vec<Column>> {
+fn rows<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s>,
+    properties: Local<'s>,
+    options: Option<Local<'s, JsObject>>,
+) -> JsResult<Vec<Column>> {
     let index = keys(cx, o)?;
     // (with no row, node reads no name)
     let picked = match properties.is_undefined() {
@@ -378,7 +444,7 @@ fn rows<'s>(cx: &mut Cx<'s>, o: Local<'s>, properties: Local<'s>) -> JsResult<Ve
         let row = item.as_object();
         if row.is_none() && picked.is_none() {
             has_values = true;
-            values.set(i, cell(cx, item)?);
+            values.set(i, cell(cx, item, options)?);
             continue;
         }
         let fields = match &picked {
@@ -390,7 +456,7 @@ fn rows<'s>(cx: &mut Cx<'s>, o: Local<'s>, properties: Local<'s>) -> JsResult<Ve
             let text = match row {
                 Some(row) if cx.get_own_property(row, field.as_str())?.is_some() => {
                     let v = cx.get(row, field.as_str())?;
-                    cell(cx, v)?
+                    cell(cx, v, options)?
                 }
                 _ => String::new(),
             };
@@ -446,7 +512,11 @@ fn names<'s>(cx: &mut Cx<'s>, list: Local<'s>) -> JsResult<Vec<String>> {
 
 /// The text of a cell: node's `inspect(v, { depth, maxArrayLength: 3, breakLength: Infinity })`,
 /// where an object that is no array and has more than 2 keys shows only its type.
-fn cell<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
+fn cell<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+    options: Option<Local<'s, JsObject>>,
+) -> JsResult<String> {
     let mut depth = 0;
     let list = cx.is_array(v) || cx.typed_array_element(v).is_some();
     if v.is_object() && !v.is_callable() && !list && keys(cx, v)?.len() > 2 {
@@ -456,8 +526,8 @@ fn cell<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
     cx.create_data_property_or_throw(opts, "depth", Local::int32(depth))?;
     cx.create_data_property_or_throw(opts, "maxArrayLength", Local::int32(3))?;
     cx.create_data_property_or_throw(opts, "breakLength", Local::number(f64::INFINITY))?;
-    if super::stdio::colors(cx, STDOUT, false)? {
-        cx.create_data_property_or_throw(opts, "colors", Local::boolean(true))?;
+    if let Some(from) = options {
+        inspect::copy_data_properties(cx, opts, from)?;
     }
     let o = Options::from_call(cx, 2, opts.into(), Local::undefined(), Local::undefined())?;
     inspect::inspect_with(cx, v, &o)

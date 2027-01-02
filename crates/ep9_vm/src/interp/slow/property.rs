@@ -222,13 +222,11 @@ pub(crate) fn global_value(cx: &mut Cx, name: u64, in_typeof: bool) -> u64 {
         }
     }
     let r = (|| -> Res<u64> {
-        if !property::has(cx, g, name)? {
-            if in_typeof {
-                return Ok(UNDEFINED);
-            }
-            return Err(throw_name_now(cx, NameMsg::NotDefined, name));
+        match crate::guard::read_name(cx, g, name)? {
+            Some(v) => Ok(v),
+            None if in_typeof => Ok(UNDEFINED),
+            None => Err(throw_name_now(cx, NameMsg::NotDefined, name)),
         }
-        property::get(cx, g, name)
     })();
     ret(r)
 }
@@ -309,8 +307,12 @@ fn set_global(cx: &mut Cx, fp: *mut u64, name: u64, v: u64) -> u64 {
     }
     let s = strict(fp);
     let r = (|| -> Res<u64> {
-        if s && !property::has(cx, g, name)? {
+        if s && !crate::guard::has_name(cx, g, name)? {
             return Err(throw_name_now(cx, NameMsg::NotDefined, name));
+        }
+        if crate::guard::is_guarded(g) {
+            crate::guard::store_name(cx, g, name, v, s)?;
+            return Ok(v);
         }
         property::set(cx, g, name, v, s)?;
         Ok(v)

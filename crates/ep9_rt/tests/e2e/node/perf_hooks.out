@@ -1,0 +1,131 @@
+Performance,PerformanceEntry,PerformanceMark,PerformanceMeasure,PerformanceObserver,PerformanceObserverEntryList,PerformanceResourceTiming,monitorEventLoopDelay,eventLoopUtilization,timerify,createHistogram,createSlidingWindowHistogram,importHistogram,performance,constants { NODE_PERFORMANCE_GC_MAJOR: 4, NODE_PERFORMANCE_GC_MINOR: 1, NODE_PERFORMANCE_GC_MINOR_MARK_SWEEP: 2, NODE_PERFORMANCE_GC_INCREMENTAL: 8, NODE_PERFORMANCE_GC_WEAKCB: 16, NODE_PERFORMANCE_GC_FLAGS_NO: 0, NODE_PERFORMANCE_GC_FLAGS_CONSTRUCT_RETAINED: 2, NODE_PERFORMANCE_GC_FLAGS_FORCED: 4, NODE_PERFORMANCE_GC_FLAGS_SYNCHRONOUS_PHANTOM_PROCESSING: 8, NODE_PERFORMANCE_GC_FLAGS_ALL_AVAILABLE_GARBAGE: 16, NODE_PERFORMANCE_GC_FLAGS_ALL_EXTERNAL_MEMORY: 32, NODE_PERFORMANCE_GC_FLAGS_SCHEDULE_IDLE: 64 }
+Performance 0 Performance clearMarks,clearMeasures,clearResourceTimings,constructor,eventLoopUtilization,getEntries,getEntriesByName,getEntriesByType,mark,markResourceTiming,measure,nodeTiming,now,onresourcetimingbufferfull,setResourceTimingBufferSize,timeOrigin,timerify,toJSON
+PerformanceEntry 0 PerformanceEntry constructor,duration,entryType,name,startTime,toJSON
+PerformanceMark 1 PerformanceMark constructor,detail,toJSON
+PerformanceMeasure 0 PerformanceMeasure constructor,detail,toJSON
+PerformanceObserver 1 PerformanceObserver constructor,disconnect,observe,takeRecords
+PerformanceObserverEntryList 0 PerformanceObserverEntryList constructor,getEntries,getEntriesByName,getEntriesByType
+PerformanceResourceTiming 0 PerformanceResourceTiming connectEnd,connectStart,constructor,contentEncoding,contentType,decodedBodySize,deliveryType,domainLookupEnd,domainLookupStart,duration,encodedBodySize,fetchStart,finalResponseHeadersStart,firstInterimResponseStart,initiatorType,name,nextHopProtocol,redirectEnd,redirectStart,renderBlockingStatus,requestStart,responseEnd,responseStart,responseStatus,secureConnectionStart,startTime,toJSON,transferSize,workerStart
+monitorEventLoopDelay 0 monitorEventLoopDelay 
+eventLoopUtilization 2 eventLoopUtilization 
+timerify 1 timerify 
+createHistogram 0 createHistogram 
+createSlidingWindowHistogram 1 createSlidingWindowHistogram 
+importHistogram 1 importHistogram 
+constructor,clearMarks,clearMeasures,clearResourceTimings,getEntries,getEntriesByName,getEntriesByType,mark,measure,now,setResourceTimingBufferSize,timeOrigin,toJSON,eventLoopUtilization,nodeTiming,markResourceTiming,timerify,onresourcetimingbufferfull [object Performance] true nodeTiming,timeOrigin,eventLoopUtilization name,entryType,startTime,duration,nodeStart,v8Start,environment,loopStart,loopExit,bootstrapComplete,idleTime,uvMetricsInfo
+new perf TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+new entry TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+new res TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+new list TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+new measure TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+mark [] TypeError ERR_MISSING_ARGS The "name" argument must be specified
+new mark [] TypeError ERR_MISSING_ARGS The "name" argument must be specified
+mark [ 'a' ] [ 'a', 'mark', 'number', 0, null, true, [ 'name', 'entryType', 'startTime', 'duration', 'detail' ] ]
+new mark [ 'a' ] "PerformanceMark { name: 'a', entryType: 'mark', , duration: 0, detail: null }"
+mark [ 'a', null ] [ 'a', 'mark', 'number', 0, null, true, [ 'name', 'entryType', 'startTime', 'duration', 'detail' ] ]
+new mark [ 'a', null ] "PerformanceMark { name: 'a', entryType: 'mark', , duration: 0, detail: null }"
+mark [ 'a', 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+new mark [ 'a', 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+mark [ 'a', {} ] [ 'a', 'mark', 'number', 0, null, true, [ 'name', 'entryType', 'startTime', 'duration', 'detail' ] ]
+new mark [ 'a', {} ] "PerformanceMark { name: 'a', entryType: 'mark', , duration: 0, detail: null }"
+mark [ 'a', { startTime: 5 } ] [ 'a', 'mark', 'number', 0, null, true, [ 'name', 'entryType', 'startTime', 'duration', 'detail' ] ]
+new mark [ 'a', { startTime: 5 } ] "PerformanceMark { name: 'a', entryType: 'mark', , duration: 0, detail: null }"
+mark [ 'a', { startTime: -1 } ] TypeError ERR_PERFORMANCE_INVALID_TIMESTAMP -1 is not a valid timestamp
+new mark [ 'a', { startTime: -1 } ] TypeError ERR_PERFORMANCE_INVALID_TIMESTAMP -1 is not a valid timestamp
+mark [ 'a', { startTime: 'x' } ] TypeError ERR_INVALID_ARG_TYPE The "startTime" argument must be of type number. Received type string ('x')
+new mark [ 'a', { startTime: 'x' } ] TypeError ERR_INVALID_ARG_TYPE The "startTime" argument must be of type number. Received type string ('x')
+mark [ 'a', { detail: { a: 1 } } ] [ 'a', 'mark', 'number', 0, { a: 1 }, true, [ 'name', 'entryType', 'startTime', 'duration', 'detail' ] ]
+new mark [ 'a', { detail: { a: 1 } } ] "PerformanceMark { name: 'a', entryType: 'mark', , duration: 0, detail: { a: 1 } }"
+mark [ 'a', { detail: [Function: detail] } ] DataCloneError 25 () => 1 could not be cloned.
+new mark [ 'a', { detail: [Function: detail] } ] DataCloneError 25 () => 1 could not be cloned.
+mark [ 'a', { startTime: NaN } ] [ 'a', 'mark', 'number', 0, null, true, [ 'name', 'entryType', 'startTime', 'duration', 'detail' ] ]
+new mark [ 'a', { startTime: NaN } ] "PerformanceMark { name: 'a', entryType: 'mark', , duration: 0, detail: null }"
+mark [ Symbol(x) ] TypeError undefined Cannot convert a Symbol value to a string
+new mark [ Symbol(x) ] TypeError undefined Cannot convert a Symbol value to a string
+mark [ 'nodeStart' ] TypeError ERR_INVALID_ARG_VALUE The argument 'name' is invalid. Received 'nodeStart'
+new mark [ 'nodeStart' ] TypeError ERR_INVALID_ARG_VALUE The argument 'name' is invalid. Received 'nodeStart'
+mark [ 5 ] [ '5', 'mark', 'number', 0, null, true, [ 'name', 'entryType', 'startTime', 'duration', 'detail' ] ]
+new mark [ 5 ] "PerformanceMark { name: '5', entryType: 'mark', , duration: 0, detail: null }"
+measure [] TypeError ERR_MISSING_ARGS The "name" argument must be specified
+measure [ 'm' ] [ 'm', 'measure', null, false, 'F' ]
+measure [ 'm', 'b' ] [ 'm', 'measure', null, 10, 'F' ]
+measure [ 'm', 'b', 'c' ] [ 'm', 'measure', null, 10, 20 ]
+measure [ 'm', 'zz' ] SyntaxError 12 The "zz" performance mark has not been set
+measure [ 'm', 'b', 'zz' ] SyntaxError 12 The "zz" performance mark has not been set
+measure [ 'm', 1, 5 ] [ 'm', 'measure', null, 0, 5 ]
+measure [ 'm', undefined, 'c' ] [ 'm', 'measure', null, 0, 30 ]
+measure [ 'm', {} ] [ 'm', 'measure', null, 0, 'F' ]
+measure [ 'm', { start: 1 } ] [ 'm', 'measure', null, 1, 'F' ]
+measure [ 'm', { start: 1, end: 4, detail: 'd' } ] [ 'm', 'measure', 'd', 1, 3 ]
+measure [ 'm', { start: 1, duration: 5 } ] [ 'm', 'measure', null, 1, 5 ]
+measure [ 'm', { end: 9, duration: 5 } ] [ 'm', 'measure', null, 4, 5 ]
+measure [ 'm', { start: 1, end: 2, duration: 1 } ] TypeError ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS Must not have options.start, options.end, and options.duration specified
+measure [ 'm', { start: 'b', end: 'c' } ] [ 'm', 'measure', null, 10, 20 ]
+measure [ 'm', { start: 1 }, 'c' ] TypeError ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS endMark must not be specified
+measure [ 'm', { duration: 5 } ] [ 'm', 'measure', null, 0, 'F' ]
+measure [ 'm', { detail: 1 } ] [ 'm', 'measure', 1, 0, 'F' ]
+measure [ 'm', null ] [ 'm', 'measure', null, 0, 'F' ]
+measure [ 'm', { start: -5 } ] TypeError ERR_PERFORMANCE_INVALID_TIMESTAMP -5 is not a valid timestamp
+measure [ 'm', 'nodeStart', 'c' ] [ 'm', 'measure', null, 'F', 'F' ]
+entries [ 24, 15, 0, 9, 0 ]
+getEntriesByName TypeError ERR_MISSING_ARGS The "name" argument must be specified
+getEntriesByType TypeError ERR_MISSING_ARGS The "type" argument must be specified
+clearMarks 'undefined'
+clearMeasures 'undefined'
+clearResourceTimings 'undefined'
+setResourceTimingBufferSize TypeError ERR_MISSING_ARGS The "maxSize" argument must be specified
+now 'number'
+markResourceTiming Error ERR_INTERNAL_ASSERTION cache must be an empty string or 'local'
+This is caused by either a bug in Node.js or incorrect usage of Node.js internals.
+Please open an issue with this stack trace at https://github.com/nodejs/node/issues
+
+timerify TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received undefined
+eventLoopUtilization 'object'
+detached TypeError ERR_INVALID_THIS Value of "this" must be of type Performance
+detached mark TypeError ERR_INVALID_THIS Value of "this" must be of type Performance
+left 0
+PO [] TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+PO [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (1)
+PO [ {} ] TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received an instance of Object
+PO [ [Function (anonymous)] ] 'PerformanceObserver { connected: false, pending: false, entryTypes: [], buffer: [] }'
+types [
+  'dns',     'function',
+  'gc',      'http',
+  'http2',   'mark',
+  'measure', 'net',
+  'quic',    'resource'
+]
+observe [] TypeError ERR_MISSING_ARGS The "options.entryTypes" and "options.type" arguments must be specified
+observe [ {} ] TypeError ERR_MISSING_ARGS The "options.entryTypes" and "options.type" arguments must be specified
+observe [ { entryTypes: 1 } ] TypeError ERR_INVALID_ARG_TYPE The "options.entryTypes" property must be string[]. Received type number (1)
+observe [ { entryTypes: [] } ] undefined
+observe [ { entryTypes: [ 'x' ] } ] undefined
+observe [ { type: 'x' } ] undefined
+observe [ { type: 'mark', entryTypes: [ 'mark' ] } ] TypeError ERR_INVALID_ARG_VALUE The property 'options.entryTypes' options.entryTypes can not set with options.type together. Received [ 'mark' ]
+observe [ { type: 'mark', buffered: true } ] undefined
+observe [ { type: 1 } ] undefined
+observe [ null ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+observe [ { entryTypes: [ 'mark', 'x' ] } ] undefined
+switch InvalidModificationError 13 PerformanceObserver can not change to multiple observations
+[ 'm3' ]
+[ 'sync', [ 'm1mark,qmeasure,m2mark', 1, 1, true, true, undefined, 'PerformanceObserverEntryList' ], [ '', 0, 0, true, true, undefined, 'PerformanceObserverEntryList' ] ]
+buffered early,m1,m2,m3,m4
+mt,nt,1,2,2,im,2,0
+3 timerified add 2
+5 true
+fn add function [ 1, 2 ] true
+fn K function [ 5 ] true
+fn K function [ 1 ] true
+7
+throws Error undefined tt
+1
+bad tim TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1)
+bad h TypeError ERR_INVALID_ARG_TYPE The "options.histogram" property must be an instance of RecordableHistogram. Received an instance of Object
+bad o TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+twice false
+fn  function [] true
+fn  function [] true
+PerformanceResourceTiming { name: 'http://a', entryType: 'resource', startTime: 1, duration: 8, initiatorType: 'fetch', nextHopProtocol: 'h1', workerStart: 0, redirectStart: 0, redirectEnd: 0, fetchStart: 1, domainLookupStart: 1, domainLookupEnd: 2, connectStart: 3, connectEnd: 4, secureConnectionStart: 5, requestStart: 2, finalResponseHeadersStart: 3, firstInterimResponseStart: 0, responseStart: 3, responseEnd: 9, transferSize: 305, encodedBodySize: 5, decodedBodySize: 6, deliveryType: '', responseStatus: 200, renderBlockingStatus: 'non-blocking', contentType: '', contentEncoding: '' } { name: 'http://a', entryType: 'resource', startTime: 1, duration: 8, initiatorType: 'fetch', nextHopProtocol: 'h1', workerStart: 0, redirectStart: 0, redirectEnd: 0, fetchStart: 1, domainLookupStart: 1, domainLookupEnd: 2, connectStart: 3, connectEnd: 4, secureConnectionStart: 5, requestStart: 2, finalResponseHeadersStart: 3, firstInterimResponseStart: 0, responseStart: 3, responseEnd: 9, transferSize: 305, encodedBodySize: 5, decodedBodySize: 6, deliveryType: '', responseStatus: 200, renderBlockingStatus: 'non-blocking', contentType: '', contentEncoding: '' }
+full resourcetimingbufferfull
+http://a
+0

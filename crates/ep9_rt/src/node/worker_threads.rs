@@ -37,6 +37,8 @@
 )]
 
 mod io;
+pub(super) mod locks;
+mod moved;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -44,17 +46,18 @@ use std::sync::Arc;
 
 use ep9_vm::{
     Args, Cx, ErrorKind, HostFn, HostTable, IntrinsicId, JsKey, JsObject, JsResult, Local,
-    ObjectClass, PropAttrs, Throw, WellKnownSymbol,
+    ObjectClass, PropAttrs, Throw,
 };
 
 use super::async_hooks::scope::{self, Held};
-use super::errors::{self, Code, validate};
+use super::errors::{self, Code};
 use super::event_target::data::{Data, Item};
 use super::event_target::{LazyGlobal, MESSAGE_EVENT, fail, js, lazy_names};
 use super::message_event;
+use super::worker::threads::PostMessageToThread;
 use super::{get, global_value, shared, throw_code};
 use crate::clone;
-use crate::flow::{self, Flow, FlowState, Got, Next};
+use crate::flow;
 use crate::keep;
 use crate::loop_::Signal;
 use crate::port::{End, GroupNames, Letter, Message, Sent};
@@ -62,6 +65,8 @@ use crate::state::{self, Shared};
 
 /// The `K.mods` key of the record of `io.rs`. Not a module id.
 pub(crate) const RECORD: &str = "ep9:worker_io";
+/// The record [`Wt`] of the exports: a program can replace each of them.
+const DATA: &str = "ep9:worker_threads";
 /// The `K.mods` key of the marks. Not a module id.
 const MARKS: &str = "ep9:transfer_marks";
 
@@ -211,6 +216,12 @@ enum Io {
     // classes and functions that are made or read at their first use
     CloseEvent,
     PlainEvent,
+    /// WeakMap: the global object of a context ─► its record (`moved.rs`).
+    Contexts,
+    /// Map: id ─► the record of the context of a port.
+    Moved,
+    /// The record of the context whose message is read now: the new ports are of it.
+    Inside,
     /// How many items a record has.
     Len,
 }
@@ -232,9 +243,10 @@ fn io_of_k<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Option<Data<
         return Ok(None);
     };
     let f = cx.get_v(record, "isOpen")?.as_function();
-    let data = f
-        .filter(|f| cx.runs_host(*f, host_is_open))
-        .and_then(|f| Data::from(cx.closure_data(f)));
+    let data = match f {
+        Some(f) if keep::runs_host_main(cx, f, host_is_open)? => Data::from(cx.closure_data(f)),
+        _ => None,
+    };
     match data {
         Some(io) => Ok(Some(io)),
         None => Err(broken(cx)),
@@ -382,6 +394,17 @@ pub(crate) fn open_ports<'s>(
     let Some(io) = io_of_k(cx, k)? else {
         return Err(broken(cx));
     };
+    open_ports_in(cx, io, ends)
+}
+
+fn open_ports_in<'s>(
+    cx: &mut Cx<'s>,
+    io: Data<'s>,
+    ends: Vec<Arc<End>>,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    if ends.is_empty() {
+        return Ok(None);
+    }
     let list = cx.new_array();
     for (i, end) in (0u64..).zip(ends) {
         let port = new_port(cx, io, end, true)?;
@@ -399,6 +422,10 @@ pub(crate) fn close_ports<'s>(
     let Some(io) = io_of_k(cx, k)? else {
         return Err(broken(cx));
     };
+    close_ports_in(cx, io, ports)
+}
+
+fn close_ports_in<'s>(cx: &mut Cx<'s>, io: Data<'s>, ports: Local<'s, JsObject>) -> JsResult<()> {
     let name = brand(cx, io)?;
     let rt = shared(cx)?;
     for i in 0..clone::array_len(cx, ports)? {
@@ -431,13 +458,26 @@ fn new_port<'s>(
     };
     rt.threads.ports.borrow_mut().insert(id, port);
     let name = brand(cx, io)?;
-    let proto = io.object(cx, Io::PortProto)?;
+    let inside = io.item(cx, Io::Inside).as_array();
+    // (node's constructor runs onInitSymbol in the main realm, which calls unref(); a port in a
+    //  vm.Context has no onInitSymbol, so its handle starts ref'd)
+    if inside.is_none() {
+        rt.lp.set_handle_ref(id, false);
+    }
+    let proto = match inside {
+        Some(record) => moved::proto(cx, record)?,
+        None => io.object(cx, Io::PortProto)?,
+    };
     let key = Local::number(f64::from(id));
     let o = cx.new_private_object(proto, name, key);
     let ports = io.object(cx, Io::Ports)?;
     cx.collection_set(ports, ObjectClass::Map, key, o)?;
     scope::hold(cx, Held::Handle(id), "MESSAGEPORT", o)?;
-    if let Err(t) = io::init(cx, io, o.into()) {
+    let made = match inside {
+        Some(record) => moved::enter(cx, io, key, record),
+        None => io::init(cx, io, o.into()),
+    };
+    if let Err(t) = made {
         rt.lp.close_handle(id);
         return Err(t);
     }
@@ -556,7 +596,10 @@ fn post_message<'s>(
 
 /// The second argument of `postMessage` (`GetTransferList`): undefined, null, an iterable, or an object
 /// with an iterable `transfer`. A JS array of any values, or `None` for no list.
-fn transfer_list<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Local<'s, JsObject>>> {
+pub(super) fn transfer_list<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+) -> JsResult<Option<Local<'s, JsObject>>> {
     if v.is_undefined_or_null() {
         return Ok(None);
     }
@@ -788,9 +831,21 @@ pub(crate) fn again(rt: &Shared, id: u32) {
 /// message moved nothing).
 fn open<'s>(cx: &mut Cx<'s>, io: Data<'s>, m: &Message) -> JsResult<(Local<'s>, Local<'s>)> {
     let k = io.object(cx, Io::K)?;
+    open_in(cx, io, k, m, false)
+}
+
+/// The same with the keep table `k` of another realm (`moved.rs`).
+fn open_in<'s>(
+    cx: &mut Cx<'s>,
+    io: Data<'s>,
+    k: Local<'s, JsObject>,
+    m: &Message,
+    in_context: bool,
+) -> JsResult<(Local<'s>, Local<'s>)> {
     let cargo = m.take_cargo();
-    let ports = open_ports(cx, k, cargo.ends)?;
+    let ports = open_ports_in(cx, io, cargo.ends)?;
     let r = match clone::open_stores(cx, cargo.stores) {
+        Ok(moved) if in_context => clone::read_in_context(cx, k, &m.wire, moved, ports),
         Ok(moved) => clone::read(cx, k, &m.wire, moved, ports),
         Err(t) => Err(t),
     };
@@ -799,7 +854,7 @@ fn open<'s>(cx: &mut Cx<'s>, io: Data<'s>, m: &Message) -> JsResult<(Local<'s>, 
         (Ok(v), None) => Ok((v, Local::undefined())),
         (Err(t), ports) => {
             if let Some(ports) = ports {
-                close_ports(cx, k, ports)?;
+                close_ports_in(cx, io, ports)?;
             }
             Err(t)
         }
@@ -824,6 +879,13 @@ pub(crate) fn deliver<'s>(
     let Some(port) = cx.collection_get(ports, ObjectClass::Map, key)? else {
         return Err(broken(cx));
     };
+    if let Some(record) = moved::of(cx, io, id)? {
+        return scope::run_held(cx, Held::Handle(id), |cx| {
+            moved::deliver(cx, io, record, port, m)?;
+            failed.set(false);
+            Ok(())
+        });
+    }
     scope::run_held(cx, Held::Handle(id), |cx| {
         match open(cx, io, m) {
             Ok((value, ports)) => {
@@ -854,7 +916,11 @@ fn receive<'s>(cx: &mut Cx<'s>, io: Data<'s>, port: Local<'s>) -> JsResult<Local
     };
     match end.take(false) {
         Some(Letter::Message(m)) => {
-            let (value, _) = open(cx, io, &m)?;
+            // (the value is of the context that the port was moved to)
+            let value = match moved::of(cx, io, id)? {
+                Some(record) => moved::read(cx, io, record, &m)?,
+                None => open(cx, io, &m)?.0,
+            };
             let o = cx.new_object();
             cx.create_data_property_or_throw(o, "message", value)?;
             Ok(o.into())
@@ -888,10 +954,15 @@ pub(crate) fn closed<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> Js
     let key = Local::number(f64::from(id));
     let port = cx.collection_get(ports, ObjectClass::Map, key)?;
     cx.collection_delete(ports, ObjectClass::Map, key)?;
+    let in_context = moved::of(cx, io, id)?.is_some();
+    moved::forget(cx, io, id)?;
     if let Some(port) = port {
         scope::run_held(cx, Held::Handle(id), |cx| {
             scope::let_go(cx, Held::Handle(id));
-            io::closed(cx, io, port)
+            match in_context {
+                true => Ok(()),
+                false => io::closed(cx, io, port),
+            }
         })?;
     }
     Ok(())
@@ -1001,6 +1072,16 @@ enum Wt {
     InitialWorkerData,
     BroadcastChannel,
     Locks,
+    /// What `locks.rs` keeps: Map: the number of a request ─► its callback and its promise.
+    Requests,
+    /// Map: the number of a lock of this thread ─► the promise of its request.
+    Granted,
+    LastRequest,
+    LockProto,
+    LockName,
+    LockMode,
+    /// The channels of `diagnostics_channel`.
+    Channels,
     Len,
 }
 
@@ -1011,49 +1092,12 @@ impl Item for Wt {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn unbuilt(cx: &mut Cx<'_>, name: &str) -> Throw {
-    let args = [name];
-    errors::throw_with(cx, Code::MethodNotImplemented, &args)
-}
-
-fn lock_manager_table(t: &mut HostTable) {
-    t.file(WT_FILE);
-    t.class("LockManager", 0, new_lock_manager);
-    t.method("request", 2, lock_request).enumerable();
-    t.method("query", 0, lock_query).enumerable();
-    t.text(WellKnownSymbol::TO_STRING_TAG, "LockManager");
-}
-
-fn new_lock_manager<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    if nt.is_undefined() {
-        return Err(fail::no_new(cx, &args, "LockManager"));
+/// Another thread made a lock free, or took one: the requests of this thread go on.
+pub(crate) fn locks_changed<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
+    match keep::mods_get(cx, k, DATA)?.and_then(Data::from) {
+        Some(wt) => locks::run(cx, wt),
+        None => Ok(()),
     }
-    Err(fail::illegal_constructor(cx))
-}
-
-fn lock_request<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(flow::promise_of(cx, |cx| Err(unbuilt(cx, "locks.request()")))?.into())
-}
-
-fn lock_query<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(flow::promise_of(cx, |cx| Err(unbuilt(cx, "locks.query()")))?.into())
 }
 
 /// `setEnvironmentData(key, value)`.
@@ -1088,54 +1132,7 @@ fn get_environment_data<'s>(
     Ok(js::made(this, nt, val))
 }
 
-/// `async function postMessageToThread(id, value, transferList, timeout)` (node's
-/// `lib/internal/worker/messaging.js` for a single-thread process; throws `ERR_METHOD_NOT_IMPLEMENTED`
-/// when another thread exists).
-struct PostMessageToThread;
-
-impl Flow for PostMessageToThread {
-    fn step<'s>(
-        cx: &mut Cx<'s>,
-        state: FlowState<'s>,
-        at: u32,
-        got: Got<'s>,
-    ) -> JsResult<Next<'s>> {
-        match at {
-            0 => {
-                let id = state.get(cx, 0);
-                let transfer_list = state.get(cx, 1);
-                let mut timeout = state.get(cx, 2);
-                let Some(wt) = Data::from(state.get(cx, 3)) else {
-                    return Err(broken(cx));
-                };
-                if transfer_list.is_number() && timeout.is_undefined() {
-                    timeout = transfer_list;
-                }
-                if !timeout.is_undefined() {
-                    validate::number(cx, timeout, "timeout".into(), Some(0.0), None)?;
-                }
-                let thread_id = wt.item(cx, Wt::ThreadId);
-                if id.is_number() && id.as_number() == thread_id.as_number() {
-                    return Err(errors::throw_with(cx, Code::WorkerMessagingSameThread, &[]));
-                }
-                let is_main = wt.item(cx, Wt::IsMainThread).as_bool().unwrap_or(true);
-                let has_workers = match Data::from(wt.item(cx, Wt::WorkerData)) {
-                    Some(wk) => super::worker::has_workers(cx, wk),
-                    None => false,
-                };
-                if !is_main || has_workers {
-                    return Err(unbuilt(cx, "postMessageToThread()"));
-                }
-                Ok(flow::wait(Local::undefined(), 1))
-            }
-            _ => {
-                got.value(cx)?;
-                Err(errors::throw_with(cx, Code::WorkerMessagingFailed, &[]))
-            }
-        }
-    }
-}
-
+/// `async function postMessageToThread(id, value, transferList, timeout)` (`worker/threads.rs`).
 fn post_message_to_thread<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
@@ -1143,11 +1140,20 @@ fn post_message_to_thread<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let wt = Data::of(cx, &args)?;
-    let items = [args.get(0), args.get(2), args.get(3), wt.value()];
-    Ok(flow::start::<PostMessageToThread>(cx, (args.callee(), this), &items)?.into())
+    let items = [
+        args.get(0),
+        args.get(1),
+        args.get(2),
+        args.get(3),
+        wt.item(cx, Wt::ThreadId),
+        wt.item(cx, Wt::K),
+        Local::undefined(),
+    ];
+    let place = (args.callee(), this);
+    Ok(flow::start::<PostMessageToThread>(cx, place, &items)?.into())
 }
 
-/// The checks of `MessagePort::MoveToContext` (`src/node_messaging.cc`); the move is not built.
+/// The checks of `MessagePort::MoveToContext` (`src/node_messaging.cc`), and the move (`moved.rs`).
 fn move_message_port_to_context<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -1181,18 +1187,15 @@ fn move_message_port_to_context<'s>(
             "ERR_INVALID_ARG_TYPE",
         ));
     }
-    let vm = get(cx, k, "node:vm")?;
-    let is_ctx = js::get(cx, vm, "isContext")?;
-    let is_ctx_val = js::call(cx, is_ctx, vm, &[sandbox])?;
-    if !cx.to_boolean(is_ctx_val) {
+    let Some(g) = super::vm::global_of(cx, k, sandbox)? else {
         return Err(throw_code(
             cx,
             ErrorKind::TypeError,
             "Invalid context argument",
             "ERR_INVALID_ARG_TYPE",
         ));
-    }
-    Err(unbuilt(cx, "moveMessagePortToContext()"))
+    };
+    moved::into_context(cx, io, id, g)
 }
 
 fn exports_table(t: &mut HostTable) {
@@ -1349,13 +1352,14 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let broadcast_channel = cx.get_v(io_rec, "BroadcastChannel")?;
     wt.put(cx, Wt::BroadcastChannel, broadcast_channel)?;
 
-    let lock_class = cx.new_host_class(lock_manager_table, wt.value(), None)?;
+    let lock_class = cx.new_host_class(locks::manager_table, wt.value(), None)?;
     let lock_proto = cx.get(lock_class, "prototype")?;
     let locks = cx.new_object_with_proto(lock_proto);
     wt.put(cx, Wt::Locks, locks)?;
 
     let exports = cx.new_object();
     cx.define_host_members(exports, exports_table, wt.value())?;
+    keep::mods_set(cx, k, DATA, wt.value())?;
     Ok(exports.into())
 }
 

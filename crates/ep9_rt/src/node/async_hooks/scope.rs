@@ -78,6 +78,8 @@ pub(crate) struct State {
     /// The record of `node:async_hooks` ([`Item`]), once a program loaded it.
     record: Cell<Option<GlobalId>>,
     pub(crate) counts: hooks::Counts,
+    /// The lists of `v8.promiseHooks`, while one has a hook.
+    pub(super) program: Cell<Option<GlobalId>>,
     /// What the sources of [`hold`] keep: each a root of a record of [`keep`].
     held: RefCell<HashMap<Held, GlobalId>>,
     /// How often `AsyncLocalStorage.prototype.disable` changed a frame in its place.
@@ -94,6 +96,7 @@ impl Default for State {
             stack: RefCell::default(),
             record: Cell::new(None),
             counts: hooks::Counts::default(),
+            program: Cell::new(None),
             held: RefCell::default(),
             disabled: Cell::new(0),
             quiet: Cell::new(false),

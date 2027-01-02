@@ -1,0 +1,275 @@
+parseArgs undefined { values: [Object: null prototype] {}, positionals: [] }
+parseArgs null TypeError undefined Cannot convert undefined or null to object
+parseArgs 1 { values: [Object: null prototype] {}, positionals: [] }
+parseArgs 'x' { values: [Object: null prototype] {}, positionals: [] }
+parseArgs {} { values: [Object: null prototype] {}, positionals: [] }
+parseArgs [] { values: [Object: null prototype] {}, positionals: [] }
+parseArgs { args: 1 } TypeError ERR_INVALID_ARG_TYPE The "args" argument must be an instance of Array. Received type number (1)
+parseArgs { args: 'x' } TypeError ERR_INVALID_ARG_TYPE The "args" argument must be an instance of Array. Received type string ('x')
+parseArgs { args: [ 1 ] } TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL Unexpected argument '1'. This command does not take positional arguments
+parseArgs { args: [], strict: 1 } TypeError ERR_INVALID_ARG_TYPE The "strict" argument must be of type boolean. Received type number (1)
+parseArgs { args: [], allowPositionals: 1 } TypeError ERR_INVALID_ARG_TYPE The "allowPositionals" argument must be of type boolean. Received type number (1)
+parseArgs { args: [], tokens: 'x' } TypeError ERR_INVALID_ARG_TYPE The "tokens" argument must be of type boolean. Received type string ('x')
+parseArgs { args: [], allowNegative: 1 } TypeError ERR_INVALID_ARG_TYPE The "allowNegative" argument must be of type boolean. Received type number (1)
+parseArgs { args: [], options: 1 } TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+parseArgs { args: [], options: { a: 1 } } TypeError ERR_INVALID_ARG_TYPE The "options.a" property must be of type object. Received type number (1)
+parseArgs { args: [], options: { a: {} } } TypeError ERR_INVALID_ARG_TYPE The "options.a.type" property must be ('string|boolean'). Received undefined
+parseArgs { args: [], options: { a: { type: 'x' } } } TypeError ERR_INVALID_ARG_TYPE The "options.a.type" property must be ('string|boolean'). Received type string ('x')
+parseArgs { args: [], options: { a: { type: 'string', short: 'ab' } } } TypeError ERR_INVALID_ARG_VALUE The property 'options.a.short' must be a single character. Received 'ab'
+parseArgs { args: [], options: { a: { type: 'string', short: 1 } } } TypeError ERR_INVALID_ARG_TYPE The "options.a.short" property must be of type string. Received type number (1)
+parseArgs { args: [], options: { a: { type: 'string', multiple: 1 } } } TypeError ERR_INVALID_ARG_TYPE The "options.a.multiple" property must be of type boolean. Received type number (1)
+parseArgs { args: [], options: { a: { type: 'string', default: 1 } } } TypeError ERR_INVALID_ARG_TYPE The "options.a.default" property must be of type string. Received type number (1)
+parseArgs { args: [], options: { a: { type: 'boolean', default: 'x' } } } TypeError ERR_INVALID_ARG_TYPE The "options.a.default" property must be of type boolean. Received type string ('x')
+parseArgs { args: [], options: { a: { type: 'string', multiple: true, default: 'x' } } } TypeError ERR_INVALID_ARG_TYPE The "options.a.default" property must be an instance of Array. Received type string ('x')
+parseArgs {
+  args: [],
+  options: { a: { type: 'string', multiple: true, default: [ 1 ] } }
+} TypeError ERR_INVALID_ARG_TYPE The "options.a.default[0]" property must be of type string. Received type number (1)
+parseArgs {
+  args: [],
+  options: { a: { type: 'string', default: 'd' }, b: { type: 'boolean', multiple: true, default: [ true ] } }
+} { values: [Object: null prototype] { a: 'd', b: [ true ] }, positionals: [] }
+parseArgs { args: [], options: { a: { type: 'string', description: 'x', default: undefined } } } { values: [Object: null prototype] {}, positionals: [] }
+["-f"]{} { values: [Object: null prototype] { foo: true }, positionals: [] }
+["-f"]{"strict":false} { values: [Object: null prototype] { foo: true }, positionals: [] }
+["-f"]{"allowPositionals":true} { values: [Object: null prototype] { foo: true }, positionals: [] }
+["-f"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { foo: true }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '-f', index: 0, value: undefined, inlineValue: undefined } ] }
+["-f"]{"strict":false,"tokens":true} { values: [Object: null prototype] { foo: true }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '-f', index: 0, value: undefined, inlineValue: undefined } ] }
+["--foo"]{} { values: [Object: null prototype] { foo: true }, positionals: [] }
+["--foo"]{"strict":false} { values: [Object: null prototype] { foo: true }, positionals: [] }
+["--foo"]{"allowPositionals":true} { values: [Object: null prototype] { foo: true }, positionals: [] }
+["--foo"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { foo: true }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '--foo', index: 0, value: undefined, inlineValue: undefined } ] }
+["--foo"]{"strict":false,"tokens":true} { values: [Object: null prototype] { foo: true }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '--foo', index: 0, value: undefined, inlineValue: undefined } ] }
+["--foo=1"]{} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-f, --foo' does not take an argument
+["--foo=1"]{"strict":false} { values: [Object: null prototype] { foo: '1' }, positionals: [] }
+["--foo=1"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-f, --foo' does not take an argument
+["--foo=1"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-f, --foo' does not take an argument
+["--foo=1"]{"strict":false,"tokens":true} { values: [Object: null prototype] { foo: '1' }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '--foo', index: 0, value: '1', inlineValue: true } ] }
+["--foo="]{} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-f, --foo' does not take an argument
+["--foo="]{"strict":false} { values: [Object: null prototype] { foo: '' }, positionals: [] }
+["--foo="]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-f, --foo' does not take an argument
+["--foo="]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-f, --foo' does not take an argument
+["--foo="]{"strict":false,"tokens":true} { values: [Object: null prototype] { foo: '' }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '--foo', index: 0, value: '', inlineValue: true } ] }
+["-f=1"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-='
+["-f=1"]{"strict":false} { values: [Object: null prototype] { '1': true, foo: true, '=': true }, positionals: [] }
+["-f=1"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-='. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-="
+["-f=1"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-='. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-="
+["-f=1"]{"strict":false,"tokens":true} { values: [Object: null prototype] { '1': true, foo: true, '=': true }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '-f', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: '=', rawName: '-=', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: '1', rawName: '-1', index: 0, value: undefined, inlineValue: undefined } ] }
+["-fb","x"]{} { values: [Object: null prototype] { foo: true, bar: 'x' }, positionals: [] }
+["-fb","x"]{"strict":false} { values: [Object: null prototype] { foo: true, bar: 'x' }, positionals: [] }
+["-fb","x"]{"allowPositionals":true} { values: [Object: null prototype] { foo: true, bar: 'x' }, positionals: [] }
+["-fb","x"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { foo: true, bar: 'x' }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '-f', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: 'bar', rawName: '-b', index: 0, value: 'x', inlineValue: false } ] }
+["-fb","x"]{"strict":false,"tokens":true} { values: [Object: null prototype] { foo: true, bar: 'x' }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '-f', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: 'bar', rawName: '-b', index: 0, value: 'x', inlineValue: false } ] }
+["-fbx"]{} { values: [Object: null prototype] { foo: true, bar: 'x' }, positionals: [] }
+["-fbx"]{"strict":false} { values: [Object: null prototype] { foo: true, bar: 'x' }, positionals: [] }
+["-fbx"]{"allowPositionals":true} { values: [Object: null prototype] { foo: true, bar: 'x' }, positionals: [] }
+["-fbx"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { foo: true, bar: 'x' }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '-f', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: 'bar', rawName: '-b', index: 0, value: 'x', inlineValue: true } ] }
+["-fbx"]{"strict":false,"tokens":true} { values: [Object: null prototype] { foo: true, bar: 'x' }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '-f', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: 'bar', rawName: '-b', index: 0, value: 'x', inlineValue: true } ] }
+["-bf"]{} { values: [Object: null prototype] { bar: 'f' }, positionals: [] }
+["-bf"]{"strict":false} { values: [Object: null prototype] { bar: 'f' }, positionals: [] }
+["-bf"]{"allowPositionals":true} { values: [Object: null prototype] { bar: 'f' }, positionals: [] }
+["-bf"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { bar: 'f' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '-b', index: 0, value: 'f', inlineValue: true } ] }
+["-bf"]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: 'f' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '-b', index: 0, value: 'f', inlineValue: true } ] }
+["-b"]{} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-b, --bar <value>' argument missing
+["-b"]{"strict":false} { values: [Object: null prototype] { bar: true }, positionals: [] }
+["-b"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-b, --bar <value>' argument missing
+["-b"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-b, --bar <value>' argument missing
+["-b"]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: true }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '-b', index: 0, value: undefined, inlineValue: undefined } ] }
+["--bar"]{} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-b, --bar <value>' argument missing
+["--bar"]{"strict":false} { values: [Object: null prototype] { bar: true }, positionals: [] }
+["--bar"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-b, --bar <value>' argument missing
+["--bar"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-b, --bar <value>' argument missing
+["--bar"]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: true }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: undefined, inlineValue: undefined } ] }
+["--bar="]{} { values: [Object: null prototype] { bar: '' }, positionals: [] }
+["--bar="]{"strict":false} { values: [Object: null prototype] { bar: '' }, positionals: [] }
+["--bar="]{"allowPositionals":true} { values: [Object: null prototype] { bar: '' }, positionals: [] }
+["--bar="]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { bar: '' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: '', inlineValue: true } ] }
+["--bar="]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: '' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: '', inlineValue: true } ] }
+["--bar=x=y"]{} { values: [Object: null prototype] { bar: 'x=y' }, positionals: [] }
+["--bar=x=y"]{"strict":false} { values: [Object: null prototype] { bar: 'x=y' }, positionals: [] }
+["--bar=x=y"]{"allowPositionals":true} { values: [Object: null prototype] { bar: 'x=y' }, positionals: [] }
+["--bar=x=y"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { bar: 'x=y' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: 'x=y', inlineValue: true } ] }
+["--bar=x=y"]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: 'x=y' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: 'x=y', inlineValue: true } ] }
+["--bar","-x"]{} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '--bar' argument is ambiguous.
+Did you forget to specify the option argument for '--bar'?
+To specify an option argument starting with a dash use '--bar=-XYZ'.
+["--bar","-x"]{"strict":false} { values: [Object: null prototype] { bar: '-x' }, positionals: [] }
+["--bar","-x"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '--bar' argument is ambiguous.
+Did you forget to specify the option argument for '--bar'?
+To specify an option argument starting with a dash use '--bar=-XYZ'.
+["--bar","-x"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '--bar' argument is ambiguous.
+Did you forget to specify the option argument for '--bar'?
+To specify an option argument starting with a dash use '--bar=-XYZ'.
+["--bar","-x"]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: '-x' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: '-x', inlineValue: false } ] }
+["--bar","--foo"]{} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '--bar' argument is ambiguous.
+Did you forget to specify the option argument for '--bar'?
+To specify an option argument starting with a dash use '--bar=-XYZ'.
+["--bar","--foo"]{"strict":false} { values: [Object: null prototype] { bar: '--foo' }, positionals: [] }
+["--bar","--foo"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '--bar' argument is ambiguous.
+Did you forget to specify the option argument for '--bar'?
+To specify an option argument starting with a dash use '--bar=-XYZ'.
+["--bar","--foo"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '--bar' argument is ambiguous.
+Did you forget to specify the option argument for '--bar'?
+To specify an option argument starting with a dash use '--bar=-XYZ'.
+["--bar","--foo"]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: '--foo' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: '--foo', inlineValue: false } ] }
+["--bar=-x"]{} { values: [Object: null prototype] { bar: '-x' }, positionals: [] }
+["--bar=-x"]{"strict":false} { values: [Object: null prototype] { bar: '-x' }, positionals: [] }
+["--bar=-x"]{"allowPositionals":true} { values: [Object: null prototype] { bar: '-x' }, positionals: [] }
+["--bar=-x"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { bar: '-x' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: '-x', inlineValue: true } ] }
+["--bar=-x"]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: '-x' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: '-x', inlineValue: true } ] }
+["-b-x"]{} { values: [Object: null prototype] { bar: '-x' }, positionals: [] }
+["-b-x"]{"strict":false} { values: [Object: null prototype] { bar: '-x' }, positionals: [] }
+["-b-x"]{"allowPositionals":true} { values: [Object: null prototype] { bar: '-x' }, positionals: [] }
+["-b-x"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { bar: '-x' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '-b', index: 0, value: '-x', inlineValue: true } ] }
+["-b-x"]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: '-x' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '-b', index: 0, value: '-x', inlineValue: true } ] }
+["-b","-"]{} { values: [Object: null prototype] { bar: '-' }, positionals: [] }
+["-b","-"]{"strict":false} { values: [Object: null prototype] { bar: '-' }, positionals: [] }
+["-b","-"]{"allowPositionals":true} { values: [Object: null prototype] { bar: '-' }, positionals: [] }
+["-b","-"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { bar: '-' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '-b', index: 0, value: '-', inlineValue: false } ] }
+["-b","-"]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: '-' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '-b', index: 0, value: '-', inlineValue: false } ] }
+["-"]{} TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL Unexpected argument '-'. This command does not take positional arguments
+["-"]{"strict":false} { values: [Object: null prototype] {}, positionals: [ '-' ] }
+["-"]{"allowPositionals":true} { values: [Object: null prototype] {}, positionals: [ '-' ] }
+["-"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] {}, positionals: [ '-' ], tokens: [ { kind: 'positional', index: 0, value: '-' } ] }
+["-"]{"strict":false,"tokens":true} { values: [Object: null prototype] {}, positionals: [ '-' ], tokens: [ { kind: 'positional', index: 0, value: '-' } ] }
+["--"]{} { values: [Object: null prototype] {}, positionals: [] }
+["--"]{"strict":false} { values: [Object: null prototype] {}, positionals: [] }
+["--"]{"allowPositionals":true} { values: [Object: null prototype] {}, positionals: [] }
+["--"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] {}, positionals: [], tokens: [ { kind: 'option-terminator', index: 0 } ] }
+["--"]{"strict":false,"tokens":true} { values: [Object: null prototype] {}, positionals: [], tokens: [ { kind: 'option-terminator', index: 0 } ] }
+["--","--foo"]{} TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL Unexpected argument '--foo'. This command does not take positional arguments
+["--","--foo"]{"strict":false} { values: [Object: null prototype] {}, positionals: [ '--foo' ] }
+["--","--foo"]{"allowPositionals":true} { values: [Object: null prototype] {}, positionals: [ '--foo' ] }
+["--","--foo"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] {}, positionals: [ '--foo' ], tokens: [ { kind: 'option-terminator', index: 0 }, { kind: 'positional', index: 1, value: '--foo' } ] }
+["--","--foo"]{"strict":false,"tokens":true} { values: [Object: null prototype] {}, positionals: [ '--foo' ], tokens: [ { kind: 'option-terminator', index: 0 }, { kind: 'positional', index: 1, value: '--foo' } ] }
+["a","--foo","b"]{} TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL Unexpected argument 'a'. This command does not take positional arguments
+["a","--foo","b"]{"strict":false} { values: [Object: null prototype] { foo: true }, positionals: [ 'a', 'b' ] }
+["a","--foo","b"]{"allowPositionals":true} { values: [Object: null prototype] { foo: true }, positionals: [ 'a', 'b' ] }
+["a","--foo","b"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { foo: true }, positionals: [ 'a', 'b' ], tokens: [ { kind: 'positional', index: 0, value: 'a' }, { kind: 'option', name: 'foo', rawName: '--foo', index: 1, value: undefined, inlineValue: undefined }, { kind: 'positional', index: 2, value: 'b' } ] }
+["a","--foo","b"]{"strict":false,"tokens":true} { values: [Object: null prototype] { foo: true }, positionals: [ 'a', 'b' ], tokens: [ { kind: 'positional', index: 0, value: 'a' }, { kind: 'option', name: 'foo', rawName: '--foo', index: 1, value: undefined, inlineValue: undefined }, { kind: 'positional', index: 2, value: 'b' } ] }
+["--m","x"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--m'
+["--m","x"]{"strict":false} { values: [Object: null prototype] { m: true }, positionals: [ 'x' ] }
+["--m","x"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--m'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--m"
+["--m","x"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--m'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--m"
+["--m","x"]{"strict":false,"tokens":true} { values: [Object: null prototype] { m: true }, positionals: [ 'x' ], tokens: [ { kind: 'option', name: 'm', rawName: '--m', index: 0, value: undefined, inlineValue: undefined }, { kind: 'positional', index: 1, value: 'x' } ] }
+["--multi","1","-m2","--multi=3"]{} { values: [Object: null prototype] { multi: [ '1', '2', '3' ] }, positionals: [] }
+["--multi","1","-m2","--multi=3"]{"strict":false} { values: [Object: null prototype] { multi: [ '1', '2', '3' ] }, positionals: [] }
+["--multi","1","-m2","--multi=3"]{"allowPositionals":true} { values: [Object: null prototype] { multi: [ '1', '2', '3' ] }, positionals: [] }
+["--multi","1","-m2","--multi=3"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { multi: [ '1', '2', '3' ] }, positionals: [], tokens: [ { kind: 'option', name: 'multi', rawName: '--multi', index: 0, value: '1', inlineValue: false }, { kind: 'option', name: 'multi', rawName: '-m', index: 2, value: '2', inlineValue: true }, { kind: 'option', name: 'multi', rawName: '--multi', index: 3, value: '3', inlineValue: true } ] }
+["--multi","1","-m2","--multi=3"]{"strict":false,"tokens":true} { values: [Object: null prototype] { multi: [ '1', '2', '3' ] }, positionals: [], tokens: [ { kind: 'option', name: 'multi', rawName: '--multi', index: 0, value: '1', inlineValue: false }, { kind: 'option', name: 'multi', rawName: '-m', index: 2, value: '2', inlineValue: true }, { kind: 'option', name: 'multi', rawName: '--multi', index: 3, value: '3', inlineValue: true } ] }
+["--unknown"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--unknown'
+["--unknown"]{"strict":false} { values: [Object: null prototype] { unknown: true }, positionals: [] }
+["--unknown"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--unknown'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--unknown"
+["--unknown"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--unknown'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--unknown"
+["--unknown"]{"strict":false,"tokens":true} { values: [Object: null prototype] { unknown: true }, positionals: [], tokens: [ { kind: 'option', name: 'unknown', rawName: '--unknown', index: 0, value: undefined, inlineValue: undefined } ] }
+["--unknown=x"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--unknown'
+["--unknown=x"]{"strict":false} { values: [Object: null prototype] { unknown: 'x' }, positionals: [] }
+["--unknown=x"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--unknown'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--unknown"
+["--unknown=x"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--unknown'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--unknown"
+["--unknown=x"]{"strict":false,"tokens":true} { values: [Object: null prototype] { unknown: 'x' }, positionals: [], tokens: [ { kind: 'option', name: 'unknown', rawName: '--unknown', index: 0, value: 'x', inlineValue: true } ] }
+["-x"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-x'
+["-x"]{"strict":false} { values: [Object: null prototype] { x: true }, positionals: [] }
+["-x"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-x"
+["-x"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-x"
+["-x"]{"strict":false,"tokens":true} { values: [Object: null prototype] { x: true }, positionals: [], tokens: [ { kind: 'option', name: 'x', rawName: '-x', index: 0, value: undefined, inlineValue: undefined } ] }
+["-fx"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-x'
+["-fx"]{"strict":false} { values: [Object: null prototype] { foo: true, x: true }, positionals: [] }
+["-fx"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-x"
+["-fx"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-x"
+["-fx"]{"strict":false,"tokens":true} { values: [Object: null prototype] { foo: true, x: true }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '-f', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: 'x', rawName: '-x', index: 0, value: undefined, inlineValue: undefined } ] }
+["-xyz"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-x'
+["-xyz"]{"strict":false} { values: [Object: null prototype] { x: true, y: true, z: true }, positionals: [] }
+["-xyz"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-x"
+["-xyz"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-x"
+["-xyz"]{"strict":false,"tokens":true} { values: [Object: null prototype] { x: true, y: true, z: true }, positionals: [], tokens: [ { kind: 'option', name: 'x', rawName: '-x', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: 'y', rawName: '-y', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: 'z', rawName: '-z', index: 0, value: undefined, inlineValue: undefined } ] }
+["--no-foo"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--no-foo'
+["--no-foo"]{"strict":false} { values: [Object: null prototype] { 'no-foo': true }, positionals: [] }
+["--no-foo"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--no-foo'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--no-foo"
+["--no-foo"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { foo: false }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '--no-foo', index: 0, value: undefined, inlineValue: undefined } ] }
+["--no-foo"]{"strict":false,"tokens":true} { values: [Object: null prototype] { 'no-foo': true }, positionals: [], tokens: [ { kind: 'option', name: 'no-foo', rawName: '--no-foo', index: 0, value: undefined, inlineValue: undefined } ] }
+["--no-bar"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--no-bar'
+["--no-bar"]{"strict":false} { values: [Object: null prototype] { 'no-bar': true }, positionals: [] }
+["--no-bar"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--no-bar'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--no-bar"
+["--no-bar"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--no-bar'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--no-bar"
+["--no-bar"]{"strict":false,"tokens":true} { values: [Object: null prototype] { 'no-bar': true }, positionals: [], tokens: [ { kind: 'option', name: 'no-bar', rawName: '--no-bar', index: 0, value: undefined, inlineValue: undefined } ] }
+["--no-color"]{} { values: [Object: null prototype] { 'no-color': true }, positionals: [] }
+["--no-color"]{"strict":false} { values: [Object: null prototype] { 'no-color': true }, positionals: [] }
+["--no-color"]{"allowPositionals":true} { values: [Object: null prototype] { 'no-color': true }, positionals: [] }
+["--no-color"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { color: false }, positionals: [], tokens: [ { kind: 'option', name: 'color', rawName: '--no-color', index: 0, value: undefined, inlineValue: undefined } ] }
+["--no-color"]{"strict":false,"tokens":true} { values: [Object: null prototype] { 'no-color': true }, positionals: [], tokens: [ { kind: 'option', name: 'no-color', rawName: '--no-color', index: 0, value: undefined, inlineValue: undefined } ] }
+["--color","--no-color"]{} { values: [Object: null prototype] { color: true, 'no-color': true }, positionals: [] }
+["--color","--no-color"]{"strict":false} { values: [Object: null prototype] { color: true, 'no-color': true }, positionals: [] }
+["--color","--no-color"]{"allowPositionals":true} { values: [Object: null prototype] { color: true, 'no-color': true }, positionals: [] }
+["--color","--no-color"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { color: false }, positionals: [], tokens: [ { kind: 'option', name: 'color', rawName: '--color', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: 'color', rawName: '--no-color', index: 1, value: undefined, inlineValue: undefined } ] }
+["--color","--no-color"]{"strict":false,"tokens":true} { values: [Object: null prototype] { color: true, 'no-color': true }, positionals: [], tokens: [ { kind: 'option', name: 'color', rawName: '--color', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: 'no-color', rawName: '--no-color', index: 1, value: undefined, inlineValue: undefined } ] }
+["--no-foo=1"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--no-foo'
+["--no-foo=1"]{"strict":false} { values: [Object: null prototype] { 'no-foo': '1' }, positionals: [] }
+["--no-foo=1"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--no-foo'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--no-foo"
+["--no-foo=1"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE Option '-f, --foo' does not take an argument
+["--no-foo=1"]{"strict":false,"tokens":true} { values: [Object: null prototype] { 'no-foo': '1' }, positionals: [], tokens: [ { kind: 'option', name: 'no-foo', rawName: '--no-foo', index: 0, value: '1', inlineValue: true } ] }
+["--__proto__"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--__proto__'
+["--__proto__"]{"strict":false} { values: [Object: null prototype] {}, positionals: [] }
+["--__proto__"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--__proto__'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--__proto__"
+["--__proto__"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--__proto__'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--__proto__"
+["--__proto__"]{"strict":false,"tokens":true} { values: [Object: null prototype] {}, positionals: [], tokens: [ { kind: 'option', name: '__proto__', rawName: '--__proto__', index: 0, value: undefined, inlineValue: undefined } ] }
+["--=x"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--=x'
+["--=x"]{"strict":false} { values: [Object: null prototype] { '=x': true }, positionals: [] }
+["--=x"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--=x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--=x"
+["--=x"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '--=x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--=x"
+["--=x"]{"strict":false,"tokens":true} { values: [Object: null prototype] { '=x': true }, positionals: [], tokens: [ { kind: 'option', name: '=x', rawName: '--=x', index: 0, value: undefined, inlineValue: undefined } ] }
+["---a"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '---a'
+["---a"]{"strict":false} { values: [Object: null prototype] { '-a': true }, positionals: [] }
+["---a"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '---a'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "---a"
+["---a"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '---a'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "---a"
+["---a"]{"strict":false,"tokens":true} { values: [Object: null prototype] { '-a': true }, positionals: [], tokens: [ { kind: 'option', name: '-a', rawName: '---a', index: 0, value: undefined, inlineValue: undefined } ] }
+["-é"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-é'
+["-é"]{"strict":false} { values: [Object: null prototype] { 'é': true }, positionals: [] }
+["-é"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-é'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-é"
+["-é"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-é'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-é"
+["-é"]{"strict":false,"tokens":true} { values: [Object: null prototype] { 'é': true }, positionals: [], tokens: [ { kind: 'option', name: 'é', rawName: '-é', index: 0, value: undefined, inlineValue: undefined } ] }
+["-f","-f"]{} { values: [Object: null prototype] { foo: true }, positionals: [] }
+["-f","-f"]{"strict":false} { values: [Object: null prototype] { foo: true }, positionals: [] }
+["-f","-f"]{"allowPositionals":true} { values: [Object: null prototype] { foo: true }, positionals: [] }
+["-f","-f"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { foo: true }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '-f', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: 'foo', rawName: '-f', index: 1, value: undefined, inlineValue: undefined } ] }
+["-f","-f"]{"strict":false,"tokens":true} { values: [Object: null prototype] { foo: true }, positionals: [], tokens: [ { kind: 'option', name: 'foo', rawName: '-f', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option', name: 'foo', rawName: '-f', index: 1, value: undefined, inlineValue: undefined } ] }
+["--bar","a","--bar","b"]{} { values: [Object: null prototype] { bar: 'b' }, positionals: [] }
+["--bar","a","--bar","b"]{"strict":false} { values: [Object: null prototype] { bar: 'b' }, positionals: [] }
+["--bar","a","--bar","b"]{"allowPositionals":true} { values: [Object: null prototype] { bar: 'b' }, positionals: [] }
+["--bar","a","--bar","b"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { bar: 'b' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: 'a', inlineValue: false }, { kind: 'option', name: 'bar', rawName: '--bar', index: 2, value: 'b', inlineValue: false } ] }
+["--bar","a","--bar","b"]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: 'b' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: 'a', inlineValue: false }, { kind: 'option', name: 'bar', rawName: '--bar', index: 2, value: 'b', inlineValue: false } ] }
+["--bar",""]{} { values: [Object: null prototype] { bar: '' }, positionals: [] }
+["--bar",""]{"strict":false} { values: [Object: null prototype] { bar: '' }, positionals: [] }
+["--bar",""]{"allowPositionals":true} { values: [Object: null prototype] { bar: '' }, positionals: [] }
+["--bar",""]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { bar: '' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: '', inlineValue: false } ] }
+["--bar",""]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: '' }, positionals: [], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: '', inlineValue: false } ] }
+[""," "]{} TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL Unexpected argument ''. This command does not take positional arguments
+[""," "]{"strict":false} { values: [Object: null prototype] {}, positionals: [ '', ' ' ] }
+[""," "]{"allowPositionals":true} { values: [Object: null prototype] {}, positionals: [ '', ' ' ] }
+[""," "]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] {}, positionals: [ '', ' ' ], tokens: [ { kind: 'positional', index: 0, value: '' }, { kind: 'positional', index: 1, value: ' ' } ] }
+[""," "]{"strict":false,"tokens":true} { values: [Object: null prototype] {}, positionals: [ '', ' ' ], tokens: [ { kind: 'positional', index: 0, value: '' }, { kind: 'positional', index: 1, value: ' ' } ] }
+["-m","a","pos"]{} TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL Unexpected argument 'pos'. This command does not take positional arguments
+["-m","a","pos"]{"strict":false} { values: [Object: null prototype] { multi: [ 'a' ] }, positionals: [ 'pos' ] }
+["-m","a","pos"]{"allowPositionals":true} { values: [Object: null prototype] { multi: [ 'a' ] }, positionals: [ 'pos' ] }
+["-m","a","pos"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { multi: [ 'a' ] }, positionals: [ 'pos' ], tokens: [ { kind: 'option', name: 'multi', rawName: '-m', index: 0, value: 'a', inlineValue: false }, { kind: 'positional', index: 2, value: 'pos' } ] }
+["-m","a","pos"]{"strict":false,"tokens":true} { values: [Object: null prototype] { multi: [ 'a' ] }, positionals: [ 'pos' ], tokens: [ { kind: 'option', name: 'multi', rawName: '-m', index: 0, value: 'a', inlineValue: false }, { kind: 'positional', index: 2, value: 'pos' } ] }
+["-1"]{} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-1'
+["-1"]{"strict":false} { values: [Object: null prototype] { '1': true }, positionals: [] }
+["-1"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-1'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-1"
+["-1"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-1'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-1"
+["-1"]{"strict":false,"tokens":true} { values: [Object: null prototype] { '1': true }, positionals: [], tokens: [ { kind: 'option', name: '1', rawName: '-1', index: 0, value: undefined, inlineValue: undefined } ] }
+["--foo","--","--bar"]{} TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL Unexpected argument '--bar'. This command does not take positional arguments
+["--foo","--","--bar"]{"strict":false} { values: [Object: null prototype] { foo: true }, positionals: [ '--bar' ] }
+["--foo","--","--bar"]{"allowPositionals":true} { values: [Object: null prototype] { foo: true }, positionals: [ '--bar' ] }
+["--foo","--","--bar"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { foo: true }, positionals: [ '--bar' ], tokens: [ { kind: 'option', name: 'foo', rawName: '--foo', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option-terminator', index: 1 }, { kind: 'positional', index: 2, value: '--bar' } ] }
+["--foo","--","--bar"]{"strict":false,"tokens":true} { values: [Object: null prototype] { foo: true }, positionals: [ '--bar' ], tokens: [ { kind: 'option', name: 'foo', rawName: '--foo', index: 0, value: undefined, inlineValue: undefined }, { kind: 'option-terminator', index: 1 }, { kind: 'positional', index: 2, value: '--bar' } ] }
+["\ud800","-😀"]{} TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL Unexpected argument '�'. This command does not take positional arguments
+["\ud800","-😀"]{"strict":false} { values: [Object: null prototype] { '\ud83d': true, '\ude00': true }, positionals: [ '\ud800' ] }
+["\ud800","-😀"]{"allowPositionals":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-�'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-\ud83d"
+["\ud800","-😀"]{"allowNegative":true,"allowPositionals":true,"tokens":true} TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION Unknown option '-�'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-\ud83d"
+["\ud800","-😀"]{"strict":false,"tokens":true} { values: [Object: null prototype] { '\ud83d': true, '\ude00': true }, positionals: [ '\ud800' ], tokens: [ { kind: 'positional', index: 0, value: '\ud800' }, { kind: 'option', name: '\ud83d', rawName: '-\ud83d', index: 1, value: undefined, inlineValue: undefined }, { kind: 'option', name: '\ude00', rawName: '-\ude00', index: 1, value: undefined, inlineValue: undefined } ] }
+["--bar","x","--","--","y"]{} TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL Unexpected argument '--'. This command does not take positional arguments
+["--bar","x","--","--","y"]{"strict":false} { values: [Object: null prototype] { bar: 'x' }, positionals: [ '--', 'y' ] }
+["--bar","x","--","--","y"]{"allowPositionals":true} { values: [Object: null prototype] { bar: 'x' }, positionals: [ '--', 'y' ] }
+["--bar","x","--","--","y"]{"allowNegative":true,"allowPositionals":true,"tokens":true} { values: [Object: null prototype] { bar: 'x' }, positionals: [ '--', 'y' ], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: 'x', inlineValue: false }, { kind: 'option-terminator', index: 2 }, { kind: 'positional', index: 3, value: '--' }, { kind: 'positional', index: 4, value: 'y' } ] }
+["--bar","x","--","--","y"]{"strict":false,"tokens":true} { values: [Object: null prototype] { bar: 'x' }, positionals: [ '--', 'y' ], tokens: [ { kind: 'option', name: 'bar', rawName: '--bar', index: 0, value: 'x', inlineValue: false }, { kind: 'option-terminator', index: 2 }, { kind: 'positional', index: 3, value: '--' }, { kind: 'positional', index: 4, value: 'y' } ] }
+proto null

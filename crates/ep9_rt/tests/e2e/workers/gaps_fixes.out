@@ -1,0 +1,7 @@
+nowarn_no_execArgv: 0 false
+tls_min_no_execArgv: true TLSv1.3
+split_conflict: true ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid execArgv flags: either --tls-min-v1.3 or --tls-max-v1.2 can be used, not both
+cli_vs_env_cipher: 0 main:NEW_CIPHER|worker:NEW_CIPHER
+pmtt_mut_tl: true false
+pending_q: 0 REJ:ERR_WORKER_NOT_RUNNING REJ:ERR_WORKER_NOT_RUNNING
+stdout_destroy: 0

@@ -1,0 +1,181 @@
+Object.defineProperty(this, "a", { enumerable: false }); a 1 { value: 1, writable: true, enumerable: false, configurable: true } {"value":1,"writable":true,"enumerable":false,"configurable":true}
+Object.defineProperty(this, "a", { enumerable: false }); a undefined {
+  value: undefined,
+  writable: false,
+  enumerable: false,
+  configurable: false
+} {"writable":false,"enumerable":false,"configurable":false}
+Object.defineProperty(this, "a", { enumerable: false }); a undefined {
+  value: undefined,
+  writable: false,
+  enumerable: false,
+  configurable: true
+} {"writable":false,"enumerable":false,"configurable":true}
+Object.defineProperty(this, "a", { enumerable: false }); a Cannot redefine property: a { value: 1, writable: false, enumerable: true, configurable: false } {"value":1,"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", { writable: false }); a undefined {
+  value: undefined,
+  writable: false,
+  enumerable: true,
+  configurable: true
+} {"writable":false,"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { writable: false }); a undefined {
+  value: undefined,
+  writable: false,
+  enumerable: false,
+  configurable: false
+} {"writable":false,"enumerable":false,"configurable":false}
+Object.defineProperty(this, "a", { writable: false }); a undefined {
+  value: undefined,
+  writable: false,
+  enumerable: true,
+  configurable: true
+} {"writable":false,"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { writable: false }); a 1 { value: 1, writable: false, enumerable: true, configurable: false } {"value":1,"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", { configurable: false }); a 1 { value: 1, writable: true, enumerable: true, configurable: false } {"value":1,"writable":true,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", { configurable: false }); a undefined {
+  value: undefined,
+  writable: false,
+  enumerable: false,
+  configurable: false
+} {"writable":false,"enumerable":false,"configurable":false}
+Object.defineProperty(this, "a", { configurable: false }); a undefined {
+  value: undefined,
+  writable: false,
+  enumerable: true,
+  configurable: false
+} {"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", { configurable: false }); a 1 { value: 1, writable: false, enumerable: true, configurable: false } {"value":1,"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", {}); a undefined {
+  value: undefined,
+  writable: true,
+  enumerable: true,
+  configurable: true
+} {"writable":true,"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", {}); a undefined {
+  value: undefined,
+  writable: false,
+  enumerable: false,
+  configurable: false
+} {"writable":false,"enumerable":false,"configurable":false}
+Object.defineProperty(this, "a", {}); a undefined {
+  value: undefined,
+  writable: false,
+  enumerable: true,
+  configurable: true
+} {"writable":false,"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", {}); a 1 { value: 1, writable: false, enumerable: true, configurable: false } {"value":1,"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", { value: 2 }); a 2 { value: 2, writable: true, enumerable: true, configurable: true } {"value":2,"writable":true,"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { value: 2 }); a 2 { value: 2, writable: false, enumerable: false, configurable: false } {"value":2,"writable":false,"enumerable":false,"configurable":false}
+Object.defineProperty(this, "a", { value: 2 }); a 2 { value: 2, writable: false, enumerable: true, configurable: true } {"value":2,"writable":false,"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { value: 2 }); a Cannot redefine property: a { value: 1, writable: false, enumerable: true, configurable: false } {"value":1,"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", { value: 2, enumerable: false }); a 2 { value: 2, writable: true, enumerable: false, configurable: true } {"value":2,"writable":true,"enumerable":false,"configurable":true}
+Object.defineProperty(this, "a", { value: 2, enumerable: false }); a 2 { value: 2, writable: false, enumerable: false, configurable: false } {"value":2,"writable":false,"enumerable":false,"configurable":false}
+Object.defineProperty(this, "a", { value: 2, enumerable: false }); a 2 { value: 2, writable: false, enumerable: false, configurable: true } {"value":2,"writable":false,"enumerable":false,"configurable":true}
+Object.defineProperty(this, "a", { value: 2, enumerable: false }); a Cannot redefine property: a { value: 1, writable: false, enumerable: true, configurable: false } {"value":1,"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", { get: undefined }); a undefined {
+  get: undefined,
+  set: undefined,
+  enumerable: true,
+  configurable: true
+} {"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { get: undefined }); a undefined {
+  get: undefined,
+  set: undefined,
+  enumerable: false,
+  configurable: false
+} {"enumerable":false,"configurable":false}
+Object.defineProperty(this, "a", { get: undefined }); a undefined {
+  get: undefined,
+  set: undefined,
+  enumerable: true,
+  configurable: true
+} {"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { get: undefined }); a Cannot redefine property: a { value: 1, writable: false, enumerable: true, configurable: false } {"value":1,"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", { get() { return 5 } }); a 5 {
+  get: [Function: get],
+  set: undefined,
+  enumerable: true,
+  configurable: true
+} {"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { get() { return 5 } }); a 5 {
+  get: [Function: get],
+  set: undefined,
+  enumerable: false,
+  configurable: false
+} {"enumerable":false,"configurable":false}
+Object.defineProperty(this, "a", { get() { return 5 } }); a 5 {
+  get: [Function: get],
+  set: undefined,
+  enumerable: true,
+  configurable: true
+} {"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { get() { return 5 } }); a Cannot redefine property: a { value: 1, writable: false, enumerable: true, configurable: false } {"value":1,"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", { set(v) {} }); a undefined {
+  get: undefined,
+  set: [Function: set],
+  enumerable: true,
+  configurable: true
+} {"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { set(v) {} }); a undefined {
+  get: undefined,
+  set: [Function: set],
+  enumerable: false,
+  configurable: false
+} {"enumerable":false,"configurable":false}
+Object.defineProperty(this, "a", { set(v) {} }); a undefined {
+  get: undefined,
+  set: [Function: set],
+  enumerable: true,
+  configurable: true
+} {"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { set(v) {} }); a Cannot redefine property: a { value: 1, writable: false, enumerable: true, configurable: false } {"value":1,"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", { value: undefined }); a undefined {
+  value: undefined,
+  writable: true,
+  enumerable: true,
+  configurable: true
+} {"writable":true,"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { value: undefined }); a undefined {
+  value: undefined,
+  writable: false,
+  enumerable: false,
+  configurable: false
+} {"writable":false,"enumerable":false,"configurable":false}
+Object.defineProperty(this, "a", { value: undefined }); a undefined {
+  value: undefined,
+  writable: false,
+  enumerable: true,
+  configurable: true
+} {"writable":false,"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { value: undefined }); a Cannot redefine property: a { value: 1, writable: false, enumerable: true, configurable: false } {"value":1,"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "a", { writable: false, value: 7 }); a 7 { value: 7, writable: false, enumerable: true, configurable: true } {"value":7,"writable":false,"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { writable: false, value: 7 }); a 7 { value: 7, writable: false, enumerable: false, configurable: false } {"value":7,"writable":false,"enumerable":false,"configurable":false}
+Object.defineProperty(this, "a", { writable: false, value: 7 }); a 7 { value: 7, writable: false, enumerable: true, configurable: true } {"value":7,"writable":false,"enumerable":true,"configurable":true}
+Object.defineProperty(this, "a", { writable: false, value: 7 }); a Cannot redefine property: a { value: 1, writable: false, enumerable: true, configurable: false } {"value":1,"writable":false,"enumerable":true,"configurable":false}
+Object.defineProperty(this, "Array", { enumerable: true }); typeof Array undefined {
+  Array: {
+    value: undefined,
+    writable: false,
+    enumerable: true,
+    configurable: false
+  }
+}
+var v; Object.defineProperty(this, "v", { enumerable: false }); v Cannot redefine property: v {
+  v: {
+    value: undefined,
+    writable: false,
+    enumerable: false,
+    configurable: false
+  }
+}
+Object.defineProperty(this, "Array", { writable: false }); typeof Array undefined {
+  Array: {
+    value: undefined,
+    writable: false,
+    enumerable: false,
+    configurable: false
+  }
+}
+Object.defineProperty(this, "Array", { value: 5 }); typeof Array number {
+  Array: { value: 5, writable: false, enumerable: false, configurable: false }
+}

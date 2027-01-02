@@ -1,0 +1,110 @@
+true 2
+1 ok 3
+2 ok 3
+3 ok 3
+[ [ 3, 4, true ] ] null 0 2 f
+6 no AbortError ABORT_ERR The operation was aborted why
+7 no AbortError ABORT_ERR The operation was aborted undefined
+[ [ 3, 4, true ] ] true true undefined
+l1 no TypeError undefined t undefined
+l2 no AbortError ABORT_ERR The debounced call was superseded undefined
+l3 no RangeError undefined r3 undefined
+l4 no RangeError undefined r4 undefined
+s1 no AbortError ABORT_ERR The operation was aborted bye
+s2 no AbortError ABORT_ERR The operation was aborted bye
+AbortError bye
+n0 ok 1
+n1 ok 2
+n2 ok 3
+[ 'call1', 'call2', 'call3' ]
+true null 0 0  1
+2 3 false 2
+t0 ok 0
+t1 ok 2
+t2 no AbortError ABORT_ERR The operation was aborted over
+t3 no AbortError ABORT_ERR The operation was aborted over
+t4 no AbortError ABORT_ERR The operation was aborted over
+[ [ 0, true ], [ 1, true ] ] 0 0 true
+true null 0 0  1
+2 3 false 2
+t0 ok 0
+t1 ok 2
+t2 no AbortError ABORT_ERR The operation was aborted over
+t3 no AbortError ABORT_ERR The operation was aborted over
+t4 no AbortError ABORT_ERR The operation was aborted over
+[ [ 0, true ], [ 1, true ] ] 0 0 true
+[ 1, 2, 3 ] [ 1, 2, 3 ]
+2 2 2
+c4 no Error ERR_THROTTLED The call was dropped by the throttled function undefined
+c5 no Error ERR_THROTTLED The call was dropped by the throttled function undefined
+c0 ok 0
+2 2 1
+c1 no Error undefined odd undefined
+2 2 0
+c2 ok 2
+1 1 0
+c3 no Error undefined odd undefined
+0 0 0
+d2 no Error ERR_THROTTLED The call was dropped by the throttled function undefined
+[ 'code' ] Error [ERR_THROTTLED]: The call was dropped by the throttled function
+d1 ok 1
+a2 no AbortError ABORT_ERR The operation was aborted mid
+a3 no AbortError ABORT_ERR The operation was aborted mid
+a0 ok 0
+a1 ok 1
+0
+e1 no AbortError ABORT_ERR The operation was aborted undefined
+e0 no undefined undefined undefined undefined
+RangeError ERR_OUT_OF_RANGE The value of "limit" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+RangeError ERR_OUT_OF_RANGE The value of "interval" is out of range. It must be >= 0 && <= 2147483647. Received -1
+RangeError ERR_OUT_OF_RANGE The value of "limit" is out of range. It must be an integer. Received 1.5
+RangeError ERR_OUT_OF_RANGE The value of "options.concurrency" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+TypeError ERR_INVALID_ARG_TYPE The "options.concurrency" property must be of type number. Received type string ('1')
+RangeError ERR_OUT_OF_RANGE The value of "options.maxPending" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+TypeError ERR_INVALID_ARG_VALUE The property 'options.overflow' must be one of: 'queue', 'drop'. Received 'x'
+TypeError ERR_INVALID_ARG_TYPE The "options.strict" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received an instance of Object
+RangeError ERR_OUT_OF_RANGE The value of "limit" is out of range. It must be >= 1 && <= 9007199254740991. Received 9_007_199_254_740_992
+RangeError ERR_OUT_OF_RANGE The value of "interval" is out of range. It must be >= 0 && <= 2147483647. Received 2147483648
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+RangeError ERR_OUT_OF_RANGE The value of "wait" is out of range. It must be >= 0 && <= 2147483647. Received 2147483648
+TypeError ERR_INVALID_ARG_TYPE The "options.leading" property must be of type boolean. Received type number (0)
+TypeError ERR_INVALID_ARG_TYPE The "options.rejectOnCancel" property must be of type boolean. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+RangeError ERR_OUT_OF_RANGE The value of "wait" is out of range. It must be an integer. Received NaN
+ok
+ok
+[
+  'length,number,undefined,false,false,true',
+  'name,string,undefined,false,false,true',
+  'cancel,function,undefined,true,true,true',
+  'flush,function,undefined,true,true,true',
+  'ref,function,undefined,true,true,true',
+  'unref,function,undefined,true,true,true',
+  'pending,function,undefined,,false,false',
+  'pendingCount,function,undefined,,false,false'
+] [
+  'length,number,undefined,false,false,true',
+  'name,string,undefined,false,false,true',
+  'cancel,function,undefined,true,true,true',
+  'hasImmediateCapacity,function,undefined,true,true,true',
+  'ref,function,undefined,true,true,true',
+  'unref,function,undefined,true,true,true',
+  'pending,function,undefined,,false,false',
+  'pendingCount,function,undefined,,false,false',
+  'activeCount,function,undefined,,false,false'
+]
+[
+  [ 0, 'ERR_INVALID_ARG_TYPE' ],
+  [ 1, 'ERR_INVALID_ARG_TYPE' ],
+  [ 2, 'ERR_INVALID_ARG_TYPE' ],
+  [ 3, 'ERR_INVALID_ARG_TYPE' ],
+  [ 4, 'ERR_INVALID_ARG_TYPE' ],
+  'one',
+  'two',
+  [ 5, undefined ],
+  'three'
+]
+aborted abort
+exit object

@@ -116,6 +116,7 @@ abi: impl<'s> Cx<'s> :: pub fn collection_delete(&mut self, impl Into<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn collection_get(&mut self, impl Into<Local<'s>>, ObjectClass, impl Into<Local<'s>>) -> JsResult<Option<Local<'s>>>
 abi: impl<'s> Cx<'s> :: pub fn collection_has(&mut self, impl Into<Local<'s>>, ObjectClass, impl Into<Local<'s>>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn collection_iterator_next(&mut self, impl Into<Local<'s>>, ObjectClass) -> JsResult<Option<Local<'s>>>
+abi: impl<'s> Cx<'s> :: pub fn collection_iterator_rest(&self, Local<'s, JsObject>) -> Option<(IteratorPart, Option<CollectionCursor<'s>>)>
 abi: impl<'s> Cx<'s> :: pub fn collection_next(&mut self, &mut CollectionCursor<'s>) -> Option<(Local<'s>, Local<'s>)>
 abi: impl<'s> Cx<'s> :: pub fn collection_set(&mut self, impl Into<Local<'s>>, ObjectClass, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn collection_size(&mut self, impl Into<Local<'s>>, ObjectClass) -> JsResult<usize>
@@ -182,6 +183,7 @@ abi: impl<'s> Cx<'s> :: pub fn iterator_close<T>(&mut self, &IteratorRecord<'s>,
 abi: impl<'s> Cx<'s> :: pub fn iterator_step_value(&mut self, &mut IteratorRecord<'s>) -> JsResult<Option<Local<'s>>>
 abi: impl<'s> Cx<'s> :: pub fn key(&mut self, &str) -> Local<'s, JsKey>
 abi: impl<'s> Cx<'s> :: pub fn key_for(&self, Local<'s, JsSymbol>) -> Option<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn key_index(&self, Local<'s, JsKey>) -> Option<u32>
 abi: impl<'s> Cx<'s> :: pub fn known_instance(&self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<bool>
 abi: impl<'s> Cx<'s> :: pub fn local_tz_offset_ms(&mut self, f64, bool) -> f64
 abi: impl<'s> Cx<'s> :: pub fn math_random(&mut self) -> f64
@@ -359,6 +361,7 @@ embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub enum Why { Start, B
 embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub struct Frame { one line per pub field }
 embed (not core): #[derive(Debug)] #[repr(C)] pub struct DispatchSlot { .. }
 embed (not core): #[derive(Debug)] pub struct CodeUse<'r> { .. }
+embed (not core): #[derive(Debug)] pub struct GlobalHooks { one line per pub field }
 embed (not core): #[derive(Debug, Default)] pub struct RangeRegistry { .. }
 embed (not core): #[repr(C)] #[derive(Debug)] pub struct RuntimeTable { one line per pub field }
 embed (not core): #[repr(C)] pub struct NativeCx { .. }
@@ -373,6 +376,17 @@ embed (not core): Frame field 00: pub function: String
 embed (not core): Frame field 01: pub place: Place
 embed (not core): Frame field 02: pub start: Place
 embed (not core): Frame field 03: pub writable: bool
+embed (not core): GlobalHooks field 00: pub own: for<'s> fn(&mut Cx<'s>, &Guarded<'s>, Local<'s, JsKey>) -> JsResult<Option<PropertyDescriptor<'s>>>
+embed (not core): GlobalHooks field 01: pub define: for<'s> fn(&mut Cx<'s>, &Guarded<'s>, Local<'s, JsKey>, PropertyDescriptor<'s>) -> JsResult<bool>
+embed (not core): GlobalHooks field 02: pub has: for<'s> fn(&mut Cx<'s>, &Guarded<'s>, Local<'s, JsKey>) -> JsResult<bool>
+embed (not core): GlobalHooks field 03: pub binds: for<'s> fn(&mut Cx<'s>, &Guarded<'s>, Local<'s, JsKey>) -> JsResult<bool>
+embed (not core): GlobalHooks field 04: pub get: for<'s> fn(&mut Cx<'s>, &Guarded<'s>, Local<'s, JsKey>, Local<'s>) -> JsResult<Option<Local<'s>>>
+embed (not core): GlobalHooks field 05: pub set: for<'s> fn(&mut Cx<'s>, &Guarded<'s>, Local<'s, JsKey>, Local<'s>, Local<'s>) -> JsResult<bool>
+embed (not core): GlobalHooks field 06: pub delete: for<'s> fn(&mut Cx<'s>, &Guarded<'s>, Local<'s, JsKey>) -> JsResult<bool>
+embed (not core): GlobalHooks field 07: pub keys: for<'s> fn(&mut Cx<'s>, &Guarded<'s>) -> JsResult<Local<'s, JsArray>>
+embed (not core): Guarded field 00: pub outer: Local<'s, JsObject>
+embed (not core): Guarded field 01: pub inner: Local<'s, JsObject>
+embed (not core): Guarded field 02: pub data: Local<'s>
 embed (not core): RuntimeTable field 00: pub poll: RtFn0
 embed (not core): RuntimeTable field 01: pub call_any: RtFn1
 embed (not core): RuntimeTable field 02: pub add: RtFn2
@@ -722,6 +736,7 @@ path: ep9_vm::Exception = isolate::Exception
 path: ep9_vm::ExecOptions = exec::ExecOptions
 path: ep9_vm::Feedback = exec::Feedback
 path: ep9_vm::FlatStr = abi::FlatStr
+path: ep9_vm::GlobalHooks = guard::GlobalHooks
 path: ep9_vm::HostCx = host::HostCx
 path: ep9_vm::HostFn = abi::HostFn
 path: ep9_vm::InterruptHandle = isolate::InterruptHandle
@@ -732,6 +747,7 @@ path: ep9_vm::IntrinsicValue = builtins::IntrinsicValue
 path: ep9_vm::Isolate = isolate::Isolate
 path: ep9_vm::IsolateConfig = isolate::IsolateConfig
 path: ep9_vm::IsolateError = isolate::IsolateError
+path: ep9_vm::IteratorPart = abi::IteratorPart
 path: ep9_vm::IteratorRecord = abi::IteratorRecord
 path: ep9_vm::JsArray = abi::JsArray
 path: ep9_vm::JsFunction = abi::JsFunction
@@ -782,6 +798,7 @@ path: ep9_vm::abi::Downcast
 path: ep9_vm::abi::FlatStr
 path: ep9_vm::abi::HostFn
 path: ep9_vm::abi::IntoKey
+path: ep9_vm::abi::IteratorPart
 path: ep9_vm::abi::IteratorRecord
 path: ep9_vm::abi::JsArray
 path: ep9_vm::abi::JsFunction
@@ -987,6 +1004,7 @@ embed (not core): impl JsonText :: pub fn push_units(&mut self, &[u16])
 embed (not core): #[doc(hidden)] pub const STRING_CHAR_CODE_AT: HostFn
 embed (not core): #[doc(hidden)] pub fn vm_stack_addresses(&Isolate) -> core::ops::Range<usize>
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum DenseFind { Found(u64), Absent, Stop(u64) }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum IteratorPart { Key, Item, Entry }
 abi: #[derive(Clone, Copy, Debug)] pub enum DenseShift<'s> { Done(Local<'s>), Stop { len: u64, first: Local<'s>, k: u64 } }
 abi: impl<'s> Cx<'s> :: pub fn dense_shift(&mut self, impl Into<Local<'s, JsObject>>) -> JsResult<Option<DenseShift<'s>>>
 abi: impl<'s> Cx<'s> :: pub fn dense_index_of(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>, u64, u64) -> JsResult<DenseFind>
@@ -1173,6 +1191,7 @@ embed (not core): pub const RT_CONSTRUCT_FRAME: usize
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct LazyEvalHooks { one line per pub field }
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct LiveNew<'t> { one line per pub field }
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct EvalNote<'a> { one line per pub field }
+embed (not core): #[derive(Clone, Copy, Debug)] pub struct Guarded<'s> { one line per pub field }
 embed (not core): EvalNote field 00: pub script: Option<u32>
 embed (not core): EvalNote field 01: pub context: Option<&'a EvalContext>
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct UnitNote<'a> { one line per pub field }
@@ -1469,6 +1488,7 @@ abi: impl<'s> Cx<'s> :: pub fn async_iterator_close(&mut self, &IteratorRecord<'
 abi: impl<'s> Cx<'s> :: pub fn await_host(&mut self, impl Into<Local<'s>>, HostStep, Local<'s, JsArray>) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn clear_dead_stack(&self)
 abi: impl<'s> Cx<'s> :: pub fn find_key(&self, impl Into<Local<'s>>, u64, Local<'s, JsKey>) -> Option<Option<u64>>
+abi: impl<'s> Cx<'s> :: pub fn find_property(&mut self, impl Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl Into<Local<'s>>) -> JsResult<Option<Local<'s>>>
 abi: impl<'s> Cx<'s> :: pub fn memo_get(&self, Local<'s, JsArray>, Local<'s, JsKey>) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn memo_put(&mut self, Local<'s, JsArray>, Local<'s, JsKey>, impl Into<Local<'s>>)
 abi: impl<'s> Cx<'s> :: pub fn new_aggregate_error(&mut self, impl Into<Local<'s, JsObject>>) -> JsResult<Local<'s>>
@@ -1521,6 +1541,7 @@ embed (not core): impl TierCx<'_> :: pub fn has_context(&self, Option<i32>, u32,
 embed (not core): impl TierCx<'_> :: pub fn receiver_is_cell(&self) -> bool
 embed (not core): impl TierCx<'_> :: pub fn runs(&self, FunctionRef<'_>) -> bool
 abi: impl<'s> Cx<'s> :: pub fn run_script_in_wrapper(&mut self, VerifiedUnit, &str, u32) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn run_script_of(&mut self, VerifiedUnit, &str, u32, Option<(&str, Local<'s, JsObject>)>) -> JsResult<Local<'s>>
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] #[non_exhaustive] pub enum ModuleFailure<'a> { Host, Attribute { key: &'a str, value: &'a str, referrer: &'a str, specifier: &'a str }, Export { module: &'a str, importer: &'a str, specifier: &'a str, name: &'a str }, Ambiguous { importer: &'a str, specifier: &'a str, name: &'a str }, Json { module: &'a str, message: &'a str } }
 embed (not core): #[derive(Debug)] pub enum RequiredModule<'s> { Done(Local<'s, JsObject>), Async, Running { module: String, importer: Option<(String, String)> } }
 embed (not core): impl Isolate :: pub fn set_module_error_hook(&mut self, Option<for<'s> fn(&mut Cx<'s>, ModuleFailure<'_>) -> JsResult<()>>)
@@ -1535,6 +1556,7 @@ abi: #[derive(Clone, Copy, Debug)] pub struct ThrownAt(_)
 abi: #[derive(Clone, Copy, Debug, Default)] pub struct DenseRead { .. }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum SetOp { Union, Intersection, Difference, SymmetricDifference, IsSubsetOf, IsSupersetOf, IsDisjointFrom }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum TypedFind { Found(u64), Absent, Steps }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct HeapSizes { pub committed: usize, pub large: usize, pub used: usize, pub external: usize, pub limit: usize }
 abi: impl<'s> Cx<'s> :: pub fn bind_plain_this(&mut self, impl Into<Local<'s, JsFunction>>, impl Into<Local<'s>>) -> Option<Local<'s, JsFunction>>
 abi: impl<'s> Cx<'s> :: pub fn dense_concat_list(&mut self, impl Into<Local<'s, JsObject>>, &[Local<'s>], BuiltinId) -> JsResult<Option<Local<'s, JsArray>>>
 abi: impl<'s> Cx<'s> :: pub fn dense_concat_one(&mut self, impl Into<Local<'s, JsObject>>, Local<'s>, BuiltinId) -> JsResult<Option<Local<'s, JsArray>>>
@@ -1632,6 +1654,7 @@ embed (not core): pub fn site_text(Option<usize>, bool) -> &'static [u8]
 embed (not core): pub fn access_text(bool) -> &'static [u8]
 embed (not core): pub fn construct_text() -> &'static [u8]
 abi: impl<'s> Cx<'s> :: pub fn heap_bytes(&mut self) -> (usize, usize)
+abi: impl<'s> Cx<'s> :: pub fn heap_sizes(&mut self) -> HeapSizes
 abi: impl<'s> Cx<'s> :: pub fn local_tz_changed(&mut self)
 abi: impl<'s> Cx<'s> :: pub fn poll_interrupt_now(&mut self) -> JsResult<()>
 embed (not core): RuntimeTableTail field 14: pub access_frame: RtFn3
@@ -1800,6 +1823,7 @@ abi: impl<'s> Cx<'s> :: pub fn drop_global(&mut self, GlobalId) -> bool
 abi: impl<'s> Cx<'s> :: pub fn drop_weak(&mut self, WeakId) -> bool
 abi: impl<'s> Cx<'s> :: pub fn free_dead_buffers(&mut self)
 abi: impl<'s> Cx<'s> :: pub fn global_value(&self, GlobalId) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn guard_global(&mut self, Local<'s, JsObject>, &'static GlobalHooks, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn handle_base(&mut self) -> usize
 abi: impl<'s> Cx<'s> :: pub fn handle_cut(&mut self, u32)
 abi: impl<'s> Cx<'s> :: pub fn handle_get(&self, u32) -> Option<Local<'s>>
@@ -1818,10 +1842,13 @@ abi: impl<'s> Cx<'s> :: pub fn weak_value(&self, WeakId) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub unsafe fn new_array_buffer_on(&mut self, impl Into<Local<'s>>, *mut u8, usize) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub unsafe fn new_shared_array_buffer_on(&mut self, impl Into<Local<'s>>, *mut u8, usize, Box<dyn FnOnce() + Send>) -> JsResult<Local<'s, JsObject>>
 path: ep9_vm::GlobalId = abi::GlobalId
+path: ep9_vm::Guarded = guard::Guarded
 path: ep9_vm::HANDLE_STACK_SLOTS = abi::HANDLE_STACK_SLOTS
+path: ep9_vm::HeapSizes = abi::HeapSizes
 path: ep9_vm::WeakId = abi::WeakId
 path: ep9_vm::abi::GlobalId
 path: ep9_vm::abi::HANDLE_STACK_SLOTS
+path: ep9_vm::abi::HeapSizes
 path: ep9_vm::abi::WeakId
 abi: impl<'s> Cx<'s> :: pub fn dense_list(&mut self, impl Into<Local<'s, JsObject>>) -> JsResult<Option<Local<'s, JsArray>>>
 abi: impl<'s> Cx<'s> :: pub fn dense_replace_run(&mut self, impl Into<Local<'s>>, u64, u64, &[Local<'s>], u64) -> Option<u64>

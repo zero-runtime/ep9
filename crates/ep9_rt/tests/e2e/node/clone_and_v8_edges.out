@@ -1,0 +1,17 @@
+bl_clone: true true true true true true false
+bl_shared: true true 5 5
+bl_cleared: 0 0 false
+bl_v8: Object
+bl_uncloneable: ERR:DataCloneError
+sa4_clone: true 127.0.0.1 ipv4 80 0
+sa6_clone: true ::1 ipv6 8080 123
+sa_v8: Object
+sa_uncloneable: ERR:DataCloneError
+worker_net_clone: true true true
+fetch_Headers: ERR:DataCloneError OK:Object
+fetch_Request: ERR:DataCloneError OK:Object
+fetch_Response: ERR:DataCloneError OK:Object
+v8_det_ta: ERR:TypeError
+v8_det_buf: ERR:TypeError
+v8_det_dv: ERR:TypeError
+v8_oob_dv: ERR:TypeError

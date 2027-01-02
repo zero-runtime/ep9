@@ -43,12 +43,13 @@
 use ep9_vm::{Args, Cx, JsArray, JsResult, Local, WellKnownSymbol};
 
 use super::super::errors::{self, Code, host, validate};
+use super::super::perf_hooks::{self, Type};
 use super::super::{timers, uv};
 use super::address::version_of;
 use super::socket::{self, handle_of, method};
 use super::{
     It, N, blocklist, call_m, emit, errno, get, handle, int32, is_a, is_pipe_name, is_true,
-    port_of, read, read_at, text, timer_call, write, write_at,
+    port_of, read, read_at, tell, text, timer_call, write, write_at,
 };
 use crate::net::sock::SockKind;
 
@@ -168,6 +169,7 @@ fn connect_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResu
     };
     let options = cx.get_index(list, 0)?;
     let callback = cx.get_index(list, 1)?;
+    tell(cx, "net.client.socket", &[("socket", this)])?;
     if !callback.is_null() {
         let event = cx.key("connect").value();
         call_m(cx, this, "once", &[event, callback])?;
@@ -367,7 +369,22 @@ fn to_address<'s>(cx: &mut Cx<'s>, n: N<'s>, socket: Local<'s>, mut t: Target<'s
         let e = failed(cx, socket, status, t.address, t.port)?;
         return destroy(cx, socket, e);
     }
-    Ok(())
+    time(cx, socket, t.address, t.port)
+}
+
+/// For an observer of 'net'.
+fn time<'s>(
+    cx: &mut Cx<'s>,
+    socket: Local<'s>,
+    address: Local<'s>,
+    port: Local<'s>,
+) -> JsResult<()> {
+    perf_hooks::start(cx, socket, ("connect", Type::Net), |cx| {
+        let o = cx.new_object();
+        super::define(cx, o, "host", address)?;
+        super::define(cx, o, "port", port)?;
+        Ok(o)
+    })
 }
 
 /// `internalConnect(socket, path)`.
@@ -476,7 +493,7 @@ fn finish<'s>(
             call_m(cx, socket, "read", &[Local::int32(0)])?;
         }
     }
-    Ok(())
+    perf_hooks::stop(cx, socket, Type::Net, |_, _| Ok(()))
 }
 
 /// Gives the connection the options that the socket got before.
@@ -1081,6 +1098,8 @@ fn after_attempt<'s>(
         }
         return Ok(none);
     }
+    let (address, port) = (read(cx, req, "address")?, read(cx, req, "port")?);
+    time(cx, socket, address, port)?;
     let handle = read(cx, socket, "_handle")?;
     let both = [args.get(3), args.get(4)].map(|v| cx.to_boolean(v));
     finish(cx, n, status, handle, req, both)?;

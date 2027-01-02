@@ -660,14 +660,12 @@ fn ignore_matcher<'s>(cx: &mut Cx<'s>, data: Local<'s>, ignore: Local<'s>) -> Js
             let expected = ["string", "RegExp", "Function"];
             return Err(checks::invalid_arg_type(cx, front_rec, name, &expected, v));
         }
-        // (a list: a pattern of `glob.rs`)
-        let v = match v.as_string() {
-            Some(text) => {
-                let text = cx.to_rust_string(text)?;
-                glob::compile(cx, &text)?.into()
-            }
-            None => v,
-        };
+        // (a pattern of `glob.rs`: one with an error throws now)
+        if let Some(text) = v.as_string() {
+            let text = cx.to_rust_string(text)?;
+            let k = checks::keep(cx, front_rec)?;
+            glob::cached(cx, k, &text, glob::Rules::IGNORE)?;
+        }
         let at = cx.get(parts, "length")?.as_number().unwrap_or(0.0) as u64;
         cx.create_data_property_index_or_throw(parts, at, v)
     };
@@ -701,12 +699,15 @@ fn is_ignored<'s>(
         let Some(matcher) = cx.dense_element(list, i) else {
             break;
         };
-        let hit = if let Some(pattern) = matcher.as_array() {
+        let hit = if let Some(pattern) = matcher.as_string() {
             let Some(name) = name.as_string() else {
                 return Err(cx.throw_type_error("p.split is not a function"));
             };
-            let name = cx.to_rust_string(name)?;
-            glob::matches(cx, pattern, &name)?
+            let (name, pattern) = (cx.to_rust_string(name)?, cx.to_rust_string(pattern)?);
+            let [front_rec] = slots(cx, data, FRONT)?;
+            let k = checks::keep(cx, front_rec)?;
+            let (compiled, exps) = glob::cached(cx, k, &pattern, glob::Rules::IGNORE)?;
+            glob::matches(cx, &compiled, exps, &name)?
         } else if matcher.is_callable() {
             let hit = cx.call(matcher, Local::undefined(), &[name])?;
             cx.to_boolean(hit)

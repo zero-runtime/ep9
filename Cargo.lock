@@ -485,6 +485,7 @@ dependencies = [
  "ep9_heap",
  "ep9_http",
  "ep9_inspector",
+ "ep9_math",
  "ep9_napi",
  "ep9_os",
  "ep9_platform",

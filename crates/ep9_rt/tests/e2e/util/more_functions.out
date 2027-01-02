@@ -1,0 +1,252 @@
+diff [] []
+diff ["a"] TypeError ERR_INVALID_ARG_TYPE The "expected" argument must be of type string. Received undefined
+diff ["a","b"] [ [ 1, 'a' ], [ -1, 'b' ] ]
+diff ["abc","abd"] [ [ 0, 'a' ], [ 0, 'b' ], [ 1, 'c' ], [ -1, 'd' ] ]
+diff ["",""] []
+diff ["","x"] [ [ -1, 'x' ] ]
+diff [["a","b"],["a","c","b"]] [ [ 0, 'a' ], [ -1, 'c' ], [ 0, 'b' ] ]
+diff [1,2] TypeError ERR_INVALID_ARG_TYPE The "actual" argument must be of type string. Received type number (1)
+diff ["a",["a"]] [ [ 0, 'a' ] ]
+diff [["a",1],["a"]] TypeError ERR_INVALID_ARG_TYPE The "actual[1]" argument must be of type string. Received type number (1)
+diff [[1],["a"]] TypeError ERR_INVALID_ARG_TYPE The "actual[0]" argument must be of type string. Received type number (1)
+diff ["a\nb","a\nc"] [ [ 0, 'a' ], [ 0, '\n' ], [ 1, 'b' ], [ -1, 'c' ] ]
+diff ["héllo","hello"] [ [ 0, 'h' ], [ 1, 'é' ], [ -1, 'e' ], [ 0, 'l' ], [ 0, 'l' ], [ 0, 'o' ] ]
+diff ["😀a","😁a"] [ [ 0, '\ud83d' ], [ 1, '\ude00' ], [ -1, '\ude01' ], [ 0, 'a' ] ]
+diff [["x","y","y","y","y","y"],["y","y","y","y","y","y"]] [ [ 1, 'x' ], [ 0, 'y' ], [ 0, 'y' ], [ 0, 'y' ], [ 0, 'y' ], [ 0, 'y' ], [ -1, 'y' ] ]
+diff ["abcabba","cbabac"] [
+  [ 1, 'a' ],  [ 1, 'b' ],
+  [ 0, 'c' ],  [ -1, 'b' ],
+  [ 0, 'a' ],  [ 0, 'b' ],
+  [ 1, 'b' ],  [ 0, 'a' ],
+  [ -1, 'c' ]
+]
+sig [] TypeError ERR_INVALID_ARG_VALUE The argument 'signalCode' must be one of: .. Received undefined
+sig ["a"] TypeError ERR_INVALID_ARG_VALUE The argument 'signalCode' must be one of: .. Received 'a'
+sig [null] TypeError ERR_INVALID_ARG_VALUE The argument 'signalCode' must be one of: .. Received null
+sig ["SIGINT"] 130
+sig ["SIGKILL"] 137
+sig ["SIGXX"] TypeError ERR_INVALID_ARG_VALUE The argument 'signalCode' must be one of: .. Received 'SIGXX'
+sig [2] TypeError ERR_INVALID_ARG_VALUE The argument 'signalCode' must be one of: .. Received 2
+sig ["sigint"] TypeError ERR_INVALID_ARG_VALUE The argument 'signalCode' must be one of: .. Received 'sigint'
+debounce [] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received undefined
+debounce [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1)
+debounce [ null ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received null
+debounce [ {} ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received an instance of Object
+debounce [ [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "wait" argument must be of type number. Received undefined
+debounce [ [Function (anonymous)], 'x' ] TypeError ERR_INVALID_ARG_TYPE The "wait" argument must be of type number. Received type string ('x')
+debounce [ [Function (anonymous)], -1 ] RangeError ERR_OUT_OF_RANGE The value of "wait" is out of range. It must be >= 0 && <= 2147483647. Received -1
+debounce [ [Function (anonymous)], 1.5 ] RangeError ERR_OUT_OF_RANGE The value of "wait" is out of range. It must be an integer. Received 1.5
+debounce [ [Function (anonymous)], 5, 1 ] TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+debounce [ [Function (anonymous)], 5, {} ] 'function'
+debounce [ 'a', 'b' ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type string ('a')
+throttle [] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received undefined
+throttle [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1)
+throttle [ null ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received null
+throttle [ {} ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received an instance of Object
+throttle [ [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "limit" argument must be of type number. Received undefined
+throttle [ [Function (anonymous)], 'x' ] TypeError ERR_INVALID_ARG_TYPE The "limit" argument must be of type number. Received type string ('x')
+throttle [ [Function (anonymous)], -1 ] RangeError ERR_OUT_OF_RANGE The value of "limit" is out of range. It must be >= 1 && <= 9007199254740991. Received -1
+throttle [ [Function (anonymous)], 1.5 ] RangeError ERR_OUT_OF_RANGE The value of "limit" is out of range. It must be an integer. Received 1.5
+throttle [ [Function (anonymous)], 5, 1 ] 'function'
+throttle [ [Function (anonymous)], 5, {} ] TypeError ERR_INVALID_ARG_TYPE The "interval" argument must be of type number. Received an instance of Object
+throttle [ 'a', 'b' ] TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type string ('a')
+aborted [] 0
+aborted [ 1 ] 0
+aborted [ null ] 0
+aborted [ {} ] 0
+aborted [ [Function (anonymous)] ] 0
+aborted [ [Function (anonymous)], 'x' ] 0
+aborted [ [Function (anonymous)], -1 ] 0
+aborted [ [Function (anonymous)], 1.5 ] 0
+aborted [ [Function (anonymous)], 5, 1 ] 0
+aborted [ [Function (anonymous)], 5, {} ] 0
+aborted [ 'a', 'b' ] 0
+transferableAbortSignal [] TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received undefined
+transferableAbortSignal [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received type number (1)
+transferableAbortSignal [ null ] TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received null
+transferableAbortSignal [ {} ] TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received an instance of Object
+transferableAbortSignal [ [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received function 
+transferableAbortSignal [ [Function (anonymous)], 'x' ] TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received function 
+transferableAbortSignal [ [Function (anonymous)], -1 ] TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received function 
+transferableAbortSignal [ [Function (anonymous)], 1.5 ] TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received function 
+transferableAbortSignal [ [Function (anonymous)], 5, 1 ] TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received function 
+transferableAbortSignal [ [Function (anonymous)], 5, {} ] TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received function 
+transferableAbortSignal [ 'a', 'b' ] TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received type string ('a')
+transferableAbortController [] 0
+transferableAbortController [ 1 ] 0
+transferableAbortController [ null ] 0
+transferableAbortController [ {} ] 0
+transferableAbortController [ [Function (anonymous)] ] 0
+transferableAbortController [ [Function (anonymous)], 'x' ] 0
+transferableAbortController [ [Function (anonymous)], -1 ] 0
+transferableAbortController [ [Function (anonymous)], 1.5 ] 0
+transferableAbortController [ [Function (anonymous)], 5, 1 ] 0
+transferableAbortController [ [Function (anonymous)], 5, {} ] 0
+transferableAbortController [ 'a', 'b' ] 0
+setTraceSigInt [] 'undefined'
+setTraceSigInt [ 1 ] 'undefined'
+setTraceSigInt [ null ] 'undefined'
+setTraceSigInt [ {} ] 'undefined'
+setTraceSigInt [ [Function (anonymous)] ] 'undefined'
+setTraceSigInt [ [Function (anonymous)], 'x' ] 'undefined'
+setTraceSigInt [ [Function (anonymous)], -1 ] 'undefined'
+setTraceSigInt [ [Function (anonymous)], 1.5 ] 'undefined'
+setTraceSigInt [ [Function (anonymous)], 5, 1 ] 'undefined'
+setTraceSigInt [ [Function (anonymous)], 5, {} ] 'undefined'
+setTraceSigInt [ 'a', 'b' ] 'undefined'
+parseEnv [] TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received undefined
+parseEnv [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received type number (1)
+parseEnv [ null ] TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received null
+parseEnv [ {} ] TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received an instance of Object
+parseEnv [ [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received function 
+parseEnv [ [Function (anonymous)], 'x' ] TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received function 
+parseEnv [ [Function (anonymous)], -1 ] TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received function 
+parseEnv [ [Function (anonymous)], 1.5 ] TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received function 
+parseEnv [ [Function (anonymous)], 5, 1 ] TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received function 
+parseEnv [ [Function (anonymous)], 5, {} ] TypeError ERR_INVALID_ARG_TYPE The "content" argument must be of type string. Received function 
+parseEnv [ 'a', 'b' ] 0
+stripVTControlCharacters [] TypeError ERR_INVALID_ARG_TYPE The "str" argument must be of type string. Received undefined
+stripVTControlCharacters [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "str" argument must be of type string. Received type number (1)
+stripVTControlCharacters [ null ] TypeError ERR_INVALID_ARG_TYPE The "str" argument must be of type string. Received null
+stripVTControlCharacters [ {} ] TypeError ERR_INVALID_ARG_TYPE The "str" argument must be of type string. Received an instance of Object
+stripVTControlCharacters [ [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "str" argument must be of type string. Received function 
+stripVTControlCharacters [ [Function (anonymous)], 'x' ] TypeError ERR_INVALID_ARG_TYPE The "str" argument must be of type string. Received function 
+stripVTControlCharacters [ [Function (anonymous)], -1 ] TypeError ERR_INVALID_ARG_TYPE The "str" argument must be of type string. Received function 
+stripVTControlCharacters [ [Function (anonymous)], 1.5 ] TypeError ERR_INVALID_ARG_TYPE The "str" argument must be of type string. Received function 
+stripVTControlCharacters [ [Function (anonymous)], 5, 1 ] TypeError ERR_INVALID_ARG_TYPE The "str" argument must be of type string. Received function 
+stripVTControlCharacters [ [Function (anonymous)], 5, {} ] TypeError ERR_INVALID_ARG_TYPE The "str" argument must be of type string. Received function 
+stripVTControlCharacters [ 'a', 'b' ] 'string'
+toUSVString [] 'string'
+toUSVString [ 1 ] 'string'
+toUSVString [ null ] 'string'
+toUSVString [ {} ] 'string'
+toUSVString [ [Function (anonymous)] ] 'string'
+toUSVString [ [Function (anonymous)], 'x' ] 'string'
+toUSVString [ [Function (anonymous)], -1 ] 'string'
+toUSVString [ [Function (anonymous)], 1.5 ] 'string'
+toUSVString [ [Function (anonymous)], 5, 1 ] 'string'
+toUSVString [ [Function (anonymous)], 5, {} ] 'string'
+toUSVString [ 'a', 'b' ] 'string'
+styleText [] TypeError ERR_INVALID_ARG_TYPE The "text" argument must be of type string. Received undefined
+styleText [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "text" argument must be of type string. Received undefined
+styleText [ null ] TypeError ERR_INVALID_ARG_TYPE The "text" argument must be of type string. Received undefined
+styleText [ {} ] TypeError ERR_INVALID_ARG_TYPE The "text" argument must be of type string. Received undefined
+styleText [ [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "text" argument must be of type string. Received undefined
+styleText [ [Function (anonymous)], 'x' ] TypeError ERR_INVALID_ARG_VALUE The argument 'format' must be one of: 'reset', 'bold', 'dim', 'italic', 'underline', 'blink', 'inverse', 'hidden', 'strikethrough', 'doubleunderline', 'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white', 'bgBlack', 'bgRed', 'bgGreen', 'bgYellow', 'bgBlue', 'bgMagenta', 'bgCyan', 'bgWhite', 'framed', 'overlined', 'gray', 'redBright', 'greenBright', 'yellowBright', 'blueBright', 'magentaBright', 'cyanBright', 'whiteBright', 'bgGray', 'bgRedBright', 'bgGreenBright', 'bgYellowBright', 'bgBlueBright', 'bgMagentaBright', 'bgCyanBright', 'bgWhiteBright', 'grey', 'blackBright', 'bgGrey', 'bgBlackBright', 'faint', 'crossedout', 'strikeThrough', 'crossedOut', 'conceal', 'swapColors', 'swapcolors', 'doubleUnderline'. Received [Function (anonymous)]
+styleText [ [Function (anonymous)], -1 ] TypeError ERR_INVALID_ARG_TYPE The "text" argument must be of type string. Received type number (-1)
+styleText [ [Function (anonymous)], 1.5 ] TypeError ERR_INVALID_ARG_TYPE The "text" argument must be of type string. Received type number (1.5)
+styleText [ [Function (anonymous)], 5, 1 ] TypeError ERR_INVALID_ARG_TYPE The "text" argument must be of type string. Received type number (5)
+styleText [ [Function (anonymous)], 5, {} ] TypeError ERR_INVALID_ARG_TYPE The "text" argument must be of type string. Received type number (5)
+styleText [ 'a', 'b' ] TypeError ERR_INVALID_ARG_VALUE The argument 'format' must be one of: 'reset', 'bold', 'dim', 'italic', 'underline', 'blink', 'inverse', 'hidden', 'strikethrough', 'doubleunderline', 'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white', 'bgBlack', 'bgRed', 'bgGreen', 'bgYellow', 'bgBlue', 'bgMagenta', 'bgCyan', 'bgWhite', 'framed', 'overlined', 'gray', 'redBright', 'greenBright', 'yellowBright', 'blueBright', 'magentaBright', 'cyanBright', 'whiteBright', 'bgGray', 'bgRedBright', 'bgGreenBright', 'bgYellowBright', 'bgBlueBright', 'bgMagentaBright', 'bgCyanBright', 'bgWhiteBright', 'grey', 'blackBright', 'bgGrey', 'bgBlackBright', 'faint', 'crossedout', 'strikeThrough', 'crossedOut', 'conceal', 'swapColors', 'swapcolors', 'doubleUnderline'. Received 'a'
+getSystemErrorMap [] 0
+getSystemErrorMap [ 1 ] 0
+getSystemErrorMap [ null ] 0
+getSystemErrorMap [ {} ] 0
+getSystemErrorMap [ [Function (anonymous)] ] 0
+getSystemErrorMap [ [Function (anonymous)], 'x' ] 0
+getSystemErrorMap [ [Function (anonymous)], -1 ] 0
+getSystemErrorMap [ [Function (anonymous)], 1.5 ] 0
+getSystemErrorMap [ [Function (anonymous)], 5, 1 ] 0
+getSystemErrorMap [ [Function (anonymous)], 5, {} ] 0
+getSystemErrorMap [ 'a', 'b' ] 0
+getSystemErrorName [] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received undefined
+getSystemErrorName [ 1 ] RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received 1
+getSystemErrorName [ null ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received null
+getSystemErrorName [ {} ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received an instance of Object
+getSystemErrorName [ [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorName [ [Function (anonymous)], 'x' ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorName [ [Function (anonymous)], -1 ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorName [ [Function (anonymous)], 1.5 ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorName [ [Function (anonymous)], 5, 1 ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorName [ [Function (anonymous)], 5, {} ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorName [ 'a', 'b' ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received type string ('a')
+getSystemErrorMessage [] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received undefined
+getSystemErrorMessage [ 1 ] RangeError ERR_OUT_OF_RANGE The value of "err" is out of range. It must be a negative integer. Received 1
+getSystemErrorMessage [ null ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received null
+getSystemErrorMessage [ {} ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received an instance of Object
+getSystemErrorMessage [ [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorMessage [ [Function (anonymous)], 'x' ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorMessage [ [Function (anonymous)], -1 ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorMessage [ [Function (anonymous)], 1.5 ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorMessage [ [Function (anonymous)], 5, 1 ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorMessage [ [Function (anonymous)], 5, {} ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received function 
+getSystemErrorMessage [ 'a', 'b' ] TypeError ERR_INVALID_ARG_TYPE The "err" argument must be of type number. Received type string ('a')
+deprecate [] TypeError undefined Object prototype may only be an Object or null: undefined
+deprecate [ 1 ] TypeError undefined Object prototype may only be an Object or null: 1
+deprecate [ null ] TypeError undefined Cannot read properties of null (reading 'prototype')
+deprecate [ {} ] 'function'
+deprecate [ [Function (anonymous)] ] 'function'
+deprecate [ [Function (anonymous)], 'x' ] 'function'
+deprecate [ [Function (anonymous)], -1 ] 'function'
+deprecate [ [Function (anonymous)], 1.5 ] 'function'
+deprecate [ [Function (anonymous)], 5, 1 ] TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (1)
+deprecate [ [Function (anonymous)], 5, {} ] TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received an instance of Object
+deprecate [ 'a', 'b' ] TypeError undefined Object prototype may only be an Object or null: a
+promisify [] TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received undefined
+promisify [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received type number (1)
+promisify [ null ] TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received null
+promisify [ {} ] TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received an instance of Object
+promisify [ [Function (anonymous)] ] 'function'
+promisify [ [Function (anonymous)], 'x' ] 'function'
+promisify [ [Function (anonymous)], -1 ] 'function'
+promisify [ [Function (anonymous)], 1.5 ] 'function'
+promisify [ [Function (anonymous)], 5, 1 ] 'function'
+promisify [ [Function (anonymous)], 5, {} ] 'function'
+promisify [ 'a', 'b' ] TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received type string ('a')
+callbackify [] TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received undefined
+callbackify [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received type number (1)
+callbackify [ null ] TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received null
+callbackify [ {} ] TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received an instance of Object
+callbackify [ [Function (anonymous)] ] 'function'
+callbackify [ [Function (anonymous)], 'x' ] 'function'
+callbackify [ [Function (anonymous)], -1 ] 'function'
+callbackify [ [Function (anonymous)], 1.5 ] 'function'
+callbackify [ [Function (anonymous)], 5, 1 ] 'function'
+callbackify [ [Function (anonymous)], 5, {} ] 'function'
+callbackify [ 'a', 'b' ] TypeError ERR_INVALID_ARG_TYPE The "original" argument must be of type function. Received type string ('a')
+inherits [] TypeError ERR_INVALID_ARG_TYPE The "ctor" argument must be of type function. Received undefined
+inherits [ 1 ] TypeError ERR_INVALID_ARG_TYPE The "superCtor" argument must be of type function. Received undefined
+inherits [ null ] TypeError ERR_INVALID_ARG_TYPE The "ctor" argument must be of type function. Received null
+inherits [ {} ] TypeError ERR_INVALID_ARG_TYPE The "superCtor" argument must be of type function. Received undefined
+inherits [ [Function (anonymous)] ] TypeError ERR_INVALID_ARG_TYPE The "superCtor" argument must be of type function. Received undefined
+inherits [ [Function (anonymous)], 'x' ] TypeError ERR_INVALID_ARG_TYPE The "superCtor.prototype" property must be of type object. Received undefined
+inherits [ [Function (anonymous)], -1 ] TypeError ERR_INVALID_ARG_TYPE The "superCtor.prototype" property must be of type object. Received undefined
+inherits [ [Function (anonymous)], 1.5 ] TypeError ERR_INVALID_ARG_TYPE The "superCtor.prototype" property must be of type object. Received undefined
+inherits [ [Function (anonymous)], 5, 1 ] TypeError ERR_INVALID_ARG_TYPE The "superCtor.prototype" property must be of type object. Received undefined
+inherits [ [Function (anonymous)], 5, {} ] TypeError ERR_INVALID_ARG_TYPE The "superCtor.prototype" property must be of type object. Received undefined
+inherits [ 'a', 'b' ] TypeError ERR_INVALID_ARG_TYPE The "superCtor.prototype" property must be of type object. Received undefined
+isArray [] 'boolean'
+isArray [ 1 ] 'boolean'
+isArray [ null ] 'boolean'
+isArray [ {} ] 'boolean'
+isArray [ [Function (anonymous)] ] 'boolean'
+isArray [ [Function (anonymous)], 'x' ] 'boolean'
+isArray [ [Function (anonymous)], -1 ] 'boolean'
+isArray [ [Function (anonymous)], 1.5 ] 'boolean'
+isArray [ [Function (anonymous)], 5, 1 ] 'boolean'
+isArray [ [Function (anonymous)], 5, {} ] 'boolean'
+isArray [ 'a', 'b' ] 'boolean'
+isDeepStrictEqual [] 'boolean'
+isDeepStrictEqual [ 1 ] 'boolean'
+isDeepStrictEqual [ null ] 'boolean'
+isDeepStrictEqual [ {} ] 'boolean'
+isDeepStrictEqual [ [Function (anonymous)] ] 'boolean'
+isDeepStrictEqual [ [Function (anonymous)], 'x' ] 'boolean'
+isDeepStrictEqual [ [Function (anonymous)], -1 ] 'boolean'
+isDeepStrictEqual [ [Function (anonymous)], 1.5 ] 'boolean'
+isDeepStrictEqual [ [Function (anonymous)], 5, 1 ] 'boolean'
+isDeepStrictEqual [ [Function (anonymous)], 5, {} ] 'boolean'
+isDeepStrictEqual [ 'a', 'b' ] 'boolean'
+debuglog [] 'function'
+debuglog [ 1 ] 'function'
+debuglog [ null ] 'function'
+debuglog [ {} ] 'function'
+debuglog [ [Function (anonymous)] ] 'function'
+debuglog [ [Function (anonymous)], 'x' ] 'function'
+debuglog [ [Function (anonymous)], -1 ] 'function'
+debuglog [ [Function (anonymous)], 1.5 ] 'function'
+debuglog [ [Function (anonymous)], 5, 1 ] 'function'
+debuglog [ [Function (anonymous)], 5, {} ] 'function'
+debuglog [ 'a', 'b' ] 'function'
+[ [ 1, 'é' ], [ 0, 'a' ], [ 1, '漢字' ], [ 0, '' ], [ -1, '漢' ] ] [ [ 1, 'a' ], [ 0, 'é' ], [ 0, '漢' ], [ -1, 'a' ] ] [ [ -1, 'x' ] ] [ [ 1, 'x' ] ] [ [ 1, 'ab' ], [ -1, 'a' ], [ -1, 'b' ] ]
+[ [ 1, 'abbbbbbbbbbbbbbbbbbbb' ], [ 0, 'c' ] ]

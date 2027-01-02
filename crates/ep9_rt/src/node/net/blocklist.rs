@@ -1,7 +1,7 @@
 //! `net.BlockList`: `lib/internal/blocklist.js` with the rules of `src/node_sockaddr.cc`.
 //!
 //! ```text
-//!  list { #blockList: [addresses, subnets, ranges] }     3 ArrayBuffers: they go with the object
+//!  list { #blockList: id } ─► Shared.block_lists[id] ─► Arc<Mutex<BlockListData>> (shared across clones & workers)
 //!
 //!  addresses, subnets   head | index (u32, twice the room) | entries (20 bytes, in the order of their adds)
 //!     check(a)          a in addresses? else a without its last bits in subnets, once for each length of a
@@ -19,10 +19,16 @@
     clippy::unreachable
 )]
 
-use ep9_vm::{Args, Cx, HostTable, IntrinsicId, JsArray, JsResult, Local, PropertyDescriptor};
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use ep9_vm::{
+    Args, Cx, HostTable, IntrinsicId, JsObject, JsResult, Local, PropertyDescriptor, WeakId,
+};
 
 use super::super::errors::{self, validate};
 use super::super::event_target::INSPECT;
+use super::super::shared;
 use super::address::{self, Plain};
 use super::{It, N, call_m, child_class, define, read, text};
 
@@ -251,87 +257,155 @@ fn is_between(a: &Plain, (start, end): &(Plain, Plain)) -> bool {
     fits && a.bytes >= start.bytes && a.bytes <= end.bytes
 }
 
-// ---- the list of an object ----------------------------------------------------------------------------------------
+// ---- the shared list of an object --------------------------------------------------------------------------------
 
-/// The places of the private record.
-const ADDRESSES: u64 = 0;
-const SUBNETS: u64 = 1;
-const RANGES: u64 = 2;
+/// Rule tables shared by a `BlockList` and its `structuredClone` / `postMessage` clones.
+#[derive(Default)]
+pub(crate) struct BlockListData {
+    addresses: Vec<u8>,
+    subnets: Vec<u8>,
+    ranges: Vec<u8>,
+}
 
-fn record<'s>(cx: &mut Cx<'s>, n: N<'s>, v: Local<'s>) -> JsResult<Option<Local<'s, JsArray>>> {
+pub(crate) type SharedBlockList = Arc<Mutex<BlockListData>>;
+
+fn lock(data: &SharedBlockList) -> MutexGuard<'_, BlockListData> {
+    data.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Per-runtime weak slab of live `BlockList` objects (freed after GC).
+#[derive(Default)]
+pub(crate) struct BlockLists {
+    live: RefCell<LiveLists>,
+}
+
+#[derive(Default)]
+struct LiveLists {
+    list: Vec<Option<Entry>>,
+    free: Vec<usize>,
+    count: usize,
+    sweep_at: usize,
+}
+
+struct Entry {
+    weak: WeakId,
+    data: SharedBlockList,
+}
+
+const FIRST_SWEEP: usize = 64;
+
+impl LiveLists {
+    fn put(&mut self, entry: Entry) -> usize {
+        self.count += 1;
+        let at = self.free.pop().unwrap_or(self.list.len());
+        match self.list.get_mut(at) {
+            Some(place) => *place = Some(entry),
+            None => self.list.push(Some(entry)),
+        }
+        at
+    }
+
+    fn take(&mut self, at: usize) -> Option<Entry> {
+        let entry = self.list.get_mut(at)?.take()?;
+        self.free.push(at);
+        self.count -= 1;
+        Some(entry)
+    }
+}
+
+fn sweep(cx: &mut Cx<'_>, rt: &crate::state::Shared) {
+    let lists = &rt.block_lists;
+    let dead: Vec<usize> = {
+        let live = lists.live.borrow();
+        if live.count < live.sweep_at.max(FIRST_SWEEP) {
+            return;
+        }
+        live.list
+            .iter()
+            .enumerate()
+            .filter_map(|(at, entry)| {
+                let entry = entry.as_ref()?;
+                cx.weak_value(entry.weak).is_none().then_some(at)
+            })
+            .collect()
+    };
+    for at in dead {
+        if let Some(entry) = lists.live.borrow_mut().take(at) {
+            cx.drop_weak(entry.weak);
+        }
+    }
+    let mut live = lists.live.borrow_mut();
+    live.sweep_at = live.count * 2;
+}
+
+fn attach<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    obj: Local<'s, JsObject>,
+    data: SharedBlockList,
+) -> JsResult<()> {
+    let rt = shared(cx)?;
+    sweep(cx, &rt);
+    let key = n.key(cx, It::PBlockList)?;
+    let weak = cx.new_weak(obj, 0);
+    let at = rt.block_lists.live.borrow_mut().put(Entry { weak, data });
+    cx.private_define(obj, key, Local::number(at as f64));
+    Ok(())
+}
+
+fn data_of<'s>(cx: &mut Cx<'s>, n: N<'s>, v: Local<'s>) -> JsResult<Option<SharedBlockList>> {
     if !v.is_object() {
         return Ok(None);
     }
     let key = n.key(cx, It::PBlockList)?;
-    Ok(cx.private_get(v, key).and_then(|v| v.as_array()))
+    let Some(at) = cx.private_get(v, key).and_then(|v| v.as_number()) else {
+        return Ok(None);
+    };
+    let rt = shared(cx)?;
+    let live = rt.block_lists.live.borrow();
+    Ok(live
+        .list
+        .get(at as usize)
+        .and_then(Option::as_ref)
+        .map(|entry| Arc::clone(&entry.data)))
 }
 
 fn list_of<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     args: &Args<'s>,
-) -> JsResult<(N<'s>, Local<'s, JsArray>)> {
+) -> JsResult<(N<'s>, SharedBlockList)> {
     let n = N::of(cx, args)?;
-    match record(cx, n, this)? {
+    match data_of(cx, n, this)? {
         Some(list) => Ok((n, list)),
         None => Err(cx.throw_type_error("Cannot read properties of undefined")),
     }
 }
 
-/// Runs `f` on the bytes at the place `i` of the record: none before the first rule.
-fn with<'s, R>(
-    cx: &mut Cx<'s>,
-    list: Local<'s, JsArray>,
-    i: u64,
-    f: impl FnOnce(&mut [u8]) -> R,
-) -> JsResult<R> {
-    match cx.dense_element(list, i).and_then(|v| v.as_object()) {
-        Some(buffer) => {
-            let len = cx.array_buffer_byte_length(buffer)?;
-            cx.fill_buffer_bytes(buffer, 0, len, f)
-        }
-        None => Ok(f(&mut [])),
+/// Adds the rules to the addresses or subnets table.
+fn add_rules(data: &SharedBlockList, is_addresses: bool, rules: &[Rule]) {
+    let mut guard = lock(data);
+    let slot = if is_addresses {
+        &mut guard.addresses
+    } else {
+        &mut guard.subnets
+    };
+    let mut t = Table(slot);
+    let needs = t.added() + rules.len();
+    if needs <= t.room() {
+        add_all(&mut t, rules, is_addresses);
+        return;
     }
-}
-
-/// Puts `bytes` at the place `i` of the record.
-fn keep<'s>(cx: &mut Cx<'s>, list: Local<'s, JsArray>, i: u64, bytes: &[u8]) -> JsResult<()> {
-    let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
-    let buffer = cx.new_array_buffer_with(proto, bytes)?;
-    cx.set_dense_item(list, i, buffer);
-    Ok(())
-}
-
-/// Adds the rules to the table at the place `i`.
-fn add_rules<'s>(
-    cx: &mut Cx<'s>,
-    list: Local<'s, JsArray>,
-    i: u64,
-    rules: &[Rule],
-) -> JsResult<()> {
-    let is_set = i == ADDRESSES;
-    let larger = with(cx, list, i, |b| {
-        let mut t = Table(b);
-        let needs = t.added() + rules.len();
-        if needs <= t.room() {
-            add_all(&mut t, rules, is_set);
-            return None;
-        }
-        // (the rules that were removed stay behind)
-        let room = (t.live() + rules.len()).max(4).next_power_of_two() * 2;
-        let mut bytes = vec![0; Table::size(room)];
-        set_word(&mut bytes, 8, room as u32);
-        let mut to = Table(&mut bytes);
-        for (_, rule) in t.rules() {
-            to.push(&rule);
-        }
-        add_all(&mut to, rules, is_set);
-        Some(bytes)
-    })?;
-    match larger {
-        Some(bytes) => keep(cx, list, i, &bytes),
-        None => Ok(()),
+    // (the rules that were removed stay behind)
+    let room = (t.live() + rules.len()).max(4).next_power_of_two() * 2;
+    let mut bytes = vec![0; Table::size(room)];
+    set_word(&mut bytes, 8, room as u32);
+    let mut to = Table(&mut bytes);
+    for (_, rule) in t.rules() {
+        to.push(&rule);
     }
+    add_all(&mut to, rules, is_addresses);
+    *slot = bytes;
 }
 
 /// `is_set`: a rule that is there already gets the family of the new one (node: the last one counts).
@@ -345,15 +419,13 @@ fn add_all(t: &mut Table<'_>, rules: &[Rule], is_set: bool) {
 }
 
 /// Is the address blocked?
-fn is_blocked<'s>(cx: &mut Cx<'s>, list: Local<'s, JsArray>, a: &Plain) -> JsResult<bool> {
-    if with(cx, list, ADDRESSES, |b| Table(b).has_address(a))?
-        || with(cx, list, SUBNETS, |b| Table(b).has_network(a))?
-    {
-        return Ok(true);
+fn is_blocked(data: &SharedBlockList, a: &Plain) -> bool {
+    let mut guard = lock(data);
+    if Table(&mut guard.addresses).has_address(a) || Table(&mut guard.subnets).has_network(a) {
+        return true;
     }
-    with(cx, list, RANGES, |b| {
-        (0..word(b, 0) as usize).any(|i| range_at(b, i).is_some_and(|r| is_between(a, &r)))
-    })
+    let b = &guard.ranges;
+    (0..word(b, 0) as usize).any(|i| range_at(b, i).is_some_and(|r| is_between(a, &r)))
 }
 
 /// `blockList.check(address, family)` for the address of a connection.
@@ -440,7 +512,30 @@ pub(super) fn get_class<'s>(
 
 /// `BlockList.isBlockList(v)`.
 pub(super) fn is_list<'s>(cx: &mut Cx<'s>, n: N<'s>, v: Local<'s>) -> JsResult<bool> {
-    Ok(record(cx, n, v)?.is_some())
+    Ok(data_of(cx, n, v)?.is_some())
+}
+
+/// Shares the backing rule tables of a `BlockList` for `structuredClone` / `postMessage`.
+pub(super) fn to_clone<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    v: Local<'s>,
+) -> JsResult<Option<SharedBlockList>> {
+    data_of(cx, n, v)
+}
+
+/// Rebuilds a `BlockList` instance sharing `data` with its source.
+pub(super) fn from_clone<'s>(
+    cx: &mut Cx<'s>,
+    n: N<'s>,
+    data: &SharedBlockList,
+) -> JsResult<Local<'s>> {
+    let ctor = class(cx, n)?;
+    let ctor_obj = cx.to_object(ctor)?;
+    let proto = cx.get(ctor_obj, "prototype")?;
+    let obj = cx.new_object_with_proto(proto);
+    attach(cx, n, obj, Arc::clone(data))?;
+    Ok(obj.into())
 }
 
 fn is_block_list<'s>(
@@ -466,9 +561,7 @@ fn construct<'s>(
     };
     let n = N::of(cx, &args)?;
     let this = cx.ordinary_create_from_constructor(target, IntrinsicId::ObjectPrototype)?;
-    let list = cx.new_record(&[Local::undefined(); 3]);
-    let key = n.key(cx, It::PBlockList)?;
-    cx.private_define(this, key, list);
+    attach(cx, n, this, Arc::new(Mutex::new(BlockListData::default())))?;
     Ok(this.into())
 }
 
@@ -526,7 +619,7 @@ fn add_address<'s>(
 ) -> JsResult<Local<'s>> {
     let (n, list) = list_of(cx, this, &args)?;
     let a = arg(cx, n, args.get(0), "address", args.get(1))?;
-    add_rules(cx, list, ADDRESSES, &[whole(a)])?;
+    add_rules(&list, true, &[whole(a)]);
     Ok(Local::undefined())
 }
 
@@ -569,7 +662,7 @@ fn add_addresses<'s>(
         rules.push(whole(a));
         i += 1;
     }
-    add_rules(cx, list, ADDRESSES, &rules)?;
+    add_rules(&list, true, &rules);
     Ok(Local::undefined())
 }
 
@@ -581,12 +674,11 @@ fn remove_address<'s>(
 ) -> JsResult<Local<'s>> {
     let (n, list) = list_of(cx, this, &args)?;
     let a = arg(cx, n, args.get(0), "address", args.get(1))?;
-    with(cx, list, ADDRESSES, |b| {
-        let mut t = Table(b);
-        if let Some(i) = t.find(a.bytes, WHOLE) {
-            t.remove(i);
-        }
-    })?;
+    let mut guard = lock(&list);
+    let mut t = Table(&mut guard.addresses);
+    if let Some(i) = t.find(a.bytes, WHOLE) {
+        t.remove(i);
+    }
     Ok(Local::undefined())
 }
 
@@ -624,29 +716,21 @@ fn add_range<'s>(
             &"must come before end".into(),
         ));
     }
-    let larger = with(cx, list, RANGES, |b| {
-        let count = word(b, 0) as usize;
-        let mut entry = [0; RANGE];
-        let (addresses, rest) = entry.split_at_mut(32);
-        addresses.copy_from_slice(&[start.bytes, end.bytes].concat());
-        rest.copy_from_slice(&[start.is_v6.into(), end.is_v6.into(), 0, 0]);
-        let at = RANGES_HEAD + count * RANGE;
-        if let Some(to) = b.get_mut(at..at + RANGE) {
-            to.copy_from_slice(&entry);
-            set_word(b, 0, count as u32 + 1);
-            return None;
-        }
-        let mut bytes = b.to_vec();
-        bytes.resize(RANGES_HEAD + (count * 2).max(4) * RANGE, 0);
-        if let Some(to) = bytes.get_mut(at..at + RANGE) {
-            to.copy_from_slice(&entry);
-        }
-        set_word(&mut bytes, 0, count as u32 + 1);
-        Some(bytes)
-    })?;
-    if let Some(bytes) = larger {
-        keep(cx, list, RANGES, &bytes)?;
+    let mut guard = lock(&list);
+    let b = &mut guard.ranges;
+    let count = word(b, 0) as usize;
+    let mut entry = [0; RANGE];
+    let (addresses, rest) = entry.split_at_mut(32);
+    addresses.copy_from_slice(&[start.bytes, end.bytes].concat());
+    rest.copy_from_slice(&[start.is_v6.into(), end.is_v6.into(), 0, 0]);
+    let at = RANGES_HEAD + count * RANGE;
+    if b.len() < at + RANGE {
+        b.resize(RANGES_HEAD + (count * 2).max(4) * RANGE, 0);
     }
+    if let Some(to) = b.get_mut(at..at + RANGE) {
+        to.copy_from_slice(&entry);
+    }
+    set_word(b, 0, count as u32 + 1);
     Ok(Local::undefined())
 }
 
@@ -658,15 +742,15 @@ fn remove_range<'s>(
 ) -> JsResult<Local<'s>> {
     let (n, list) = list_of(cx, this, &args)?;
     let range = ends(cx, n, &args)?;
-    with(cx, list, RANGES, |b| {
-        let count = word(b, 0) as usize;
-        // (the newest of two that are equal)
-        if let Some(i) = (0..count).rev().find(|i| range_at(b, *i) == Some(range)) {
-            let from = RANGES_HEAD + i * RANGE;
-            b.copy_within(from + RANGE..RANGES_HEAD + count * RANGE, from);
-            set_word(b, 0, count as u32 - 1);
-        }
-    })?;
+    let mut guard = lock(&list);
+    let b = &mut guard.ranges;
+    let count = word(b, 0) as usize;
+    // (the newest of two that are equal)
+    if let Some(i) = (0..count).rev().find(|i| range_at(b, *i) == Some(range)) {
+        let from = RANGES_HEAD + i * RANGE;
+        b.copy_within(from + RANGE..RANGES_HEAD + count * RANGE, from);
+        set_word(b, 0, count as u32 - 1);
+    }
     Ok(Local::undefined())
 }
 
@@ -693,12 +777,13 @@ fn add_subnet<'s>(
 ) -> JsResult<Local<'s>> {
     let (n, list) = list_of(cx, this, &args)?;
     let rule = subnet(cx, n, [args.get(0), args.get(1), args.get(2)])?;
-    add_rules(cx, list, SUBNETS, &[rule])?;
+    add_rules(&list, false, &[rule]);
     Ok(Local::undefined())
 }
 
-fn take_subnet<'s>(cx: &mut Cx<'s>, list: Local<'s, JsArray>, rule: &Rule) -> JsResult<()> {
-    with(cx, list, SUBNETS, |b| Table(b).take(rule))
+fn take_subnet(list: &SharedBlockList, rule: &Rule) {
+    let mut guard = lock(list);
+    Table(&mut guard.subnets).take(rule);
 }
 
 fn remove_subnet<'s>(
@@ -709,7 +794,7 @@ fn remove_subnet<'s>(
 ) -> JsResult<Local<'s>> {
     let (n, list) = list_of(cx, this, &args)?;
     let rule = subnet(cx, n, [args.get(0), args.get(1), args.get(2)])?;
-    take_subnet(cx, list, &rule)?;
+    take_subnet(&list, &rule);
     Ok(Local::undefined())
 }
 
@@ -823,7 +908,7 @@ fn check<'s>(
             }
         }
     };
-    Ok(Local::boolean(is_blocked(cx, list, &a)?))
+    Ok(Local::boolean(is_blocked(&list, &a)))
 }
 
 fn clear<'s>(
@@ -833,9 +918,10 @@ fn clear<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let (_, list) = list_of(cx, this, &args)?;
-    for i in [ADDRESSES, SUBNETS, RANGES] {
-        cx.set_dense_item(list, i, Local::undefined());
-    }
+    let mut guard = lock(&list);
+    guard.addresses.clear();
+    guard.subnets.clear();
+    guard.ranges.clear();
     Ok(Local::undefined())
 }
 
@@ -846,9 +932,10 @@ fn get_size<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let (_, list) = list_of(cx, this, &args)?;
-    let addresses = with(cx, list, ADDRESSES, |b| Table(b).live())?;
-    let subnets = with(cx, list, SUBNETS, |b| Table(b).live())?;
-    let ranges = with(cx, list, RANGES, |b| word(b, 0) as usize)?;
+    let mut guard = lock(&list);
+    let addresses = Table(&mut guard.addresses).live();
+    let subnets = Table(&mut guard.subnets).live();
+    let ranges = word(&guard.ranges, 0) as usize;
     Ok(Local::number((addresses + subnets + ranges) as f64))
 }
 
@@ -862,28 +949,24 @@ fn get_rules<'s>(
     let (_, list) = list_of(cx, this, &args)?;
     let family = |a: &Plain| if a.is_v6 { "IPv6" } else { "IPv4" };
     let shown = |a: &Plain| address::text_of_ip(&a.ip());
-    let mut lines = with(cx, list, ADDRESSES, |b| {
-        let line = |(_, r): (usize, Rule)| {
-            format!("Address: {} {}", family(&r.address), shown(&r.address))
-        };
-        Table(b).rules().map(line).collect::<Vec<_>>()
-    })?;
-    lines.extend(with(cx, list, SUBNETS, |b| {
-        let line = |(_, r): (usize, Rule)| {
+    let lines = {
+        let mut guard = lock(&list);
+        let mut lines = Table(&mut guard.addresses)
+            .rules()
+            .map(|(_, r)| format!("Address: {} {}", family(&r.address), shown(&r.address)))
+            .collect::<Vec<_>>();
+        lines.extend(Table(&mut guard.subnets).rules().rev().map(|(_, r)| {
             let bits = r.prefix - if r.address.is_v6 { 0 } else { 96 };
             let a = &r.address;
             format!("Subnet: {} {}/{bits}", family(a), shown(a))
-        };
-        Table(b).rules().rev().map(line).collect::<Vec<_>>()
-    })?);
-    lines.extend(with(cx, list, RANGES, |b| {
-        let ranges = (0..word(b, 0) as usize)
-            .rev()
-            .filter_map(|i| range_at(b, i));
-        let line =
-            |(s, e): (Plain, Plain)| format!("Range: {} {}-{}", family(&s), shown(&s), shown(&e));
-        ranges.map(line).collect::<Vec<_>>()
-    })?);
+        }));
+        let b = &guard.ranges;
+        lines.extend((0..word(b, 0) as usize).rev().filter_map(|i| {
+            let (s, e) = range_at(b, i)?;
+            Some(format!("Range: {} {}-{}", family(&s), shown(&s), shown(&e)))
+        }));
+        lines
+    };
     let out = cx.new_array();
     for (i, line) in (0..).zip(&lines) {
         let line = cx.new_string(line)?;

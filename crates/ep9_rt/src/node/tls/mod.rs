@@ -567,6 +567,19 @@ fn loaded<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Option<Rec<'s
     Ok(keep::mods_get(cx, k, RECORD)?.and_then(Data::from))
 }
 
+/// Whether `o` is the object that a `SecureContext` has in its `context`.
+pub(crate) fn is_native_context<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    o: Local<'s, JsObject>,
+) -> JsResult<bool> {
+    let Some(t) = loaded(cx, k)? else {
+        return Ok(false);
+    };
+    let key = t.key(cx, It::PContext)?;
+    Ok(cx.private_get(o, key).is_some())
+}
+
 /// The record with the symbols, the private names and the classes, made at the first use of an id.
 pub(super) fn record<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Rec<'s>> {
     if let Some(t) = loaded(cx, k)? {

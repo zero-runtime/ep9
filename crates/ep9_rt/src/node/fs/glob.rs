@@ -1,26 +1,34 @@
-//! The patterns of the option `ignore` of `fs.watch` (ported from minimatch 10 as Node.js v24.22.1 has it in
-//! `deps/minimatch/index.js`, with its brace-expansion and balanced-match; `THIRD-PARTY-LICENSE`, "minimatch").
+//! The patterns of `fs.glob` (`glob/walk.rs`), of `path.matchesGlob` and of the option `ignore` of `fs.watch` (ported
+//! from minimatch 10 as Node.js v24.22.1 has it in `deps/minimatch/index.js`, with its brace-expansion and
+//! balanced-match; `THIRD-PARTY-LICENSE`, "minimatch").
 //!
 //! ```text
-//!  compile("src/{a,b}/**/*.js")
-//!    braces    ─► "src/a/**/*.js", "src/b/**/*.js"             expand
-//!    parts     ─► [src, a, **, *.js] ..                        first_phase, second_phase: fewer lists
-//!    each part ─► a text | ** | a RegExp  ^(?!\.)[^/]*?\.js$   Tree: the text of the RegExp
+//!  compile("src/{a,b}/**/[a-c]*.js")
+//!    braces    ─► "src/a/**/[a-c]*.js", "src/b/**/[a-c]*.js"   expand
+//!    parts     ─► [src, a, **, [a-c]*.js] ..                   first_phase, second_phase: fewer lists
+//!    each part ─► a text | ** | a usual form (`*.js`) | a RegExp  ^(?!\.)[a-c][^/]*?\.js$   Tree: the text of the RegExp
 //!  matches(name) ─► the parts of the name against each list    match_list, match_sections
 //! ```
 //!
 //! The options are those that node gives: `nocase` on macOS and Windows, `windowsPathsNoEscape` (a `\` is a `/`),
-//! `nonegate`, `nocomment`, `matchBase` (a pattern with no `/` is for the last name of a path), level 2 of the
-//! optimization. A compiled pattern is a record of records: it lives as long as the function that has it.
+//! `nonegate`, `nocomment`, level 2 of the optimization; [`Rules`] has the ones that are not the same for all users.
+//! [`Compiled`] is Rust data; its RegExps, which only a part with `[..]`, `+(..)` or the like needs, stand in a record
+//! of the VM.
 
 // (an index is one that a search or a loop over the same list gave, or the number of a node of the tree)
 #![allow(clippy::indexing_slicing)]
 
+pub(super) mod walk;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem::take;
+use std::rc::Rc;
 
-use ep9_vm::{Cx, ErrorKind, IntrinsicId, JsArray, JsResult, Local};
+use ep9_vm::{Cx, ErrorKind, IntrinsicId, JsArray, JsObject, JsResult, Local};
 
-use crate::web::slots;
+use super::super::shared;
+use crate::keep;
 
 const NOCASE: bool = cfg!(any(target_os = "macos", windows));
 
@@ -321,18 +329,16 @@ fn braces(pattern: &str) -> Made<Vec<String>> {
     Ok(out)
 }
 
-/// The texts that the braces of `pattern` give; itself if that is too much.
-pub(in crate::node) fn expand_braces(pattern: &str) -> Vec<String> {
-    braces(pattern).unwrap_or_else(|TooBig| vec![pattern.to_owned()])
-}
-
 // ---- the lists of parts --------------------------------------------------------------------------
 
 type PathParts = Vec<String>;
 
-/// `slashSplit`: many slashes are one.
-fn split(text: &str) -> PathParts {
+/// `slashSplit`: many slashes are one, but for the two before the name of a server (Windows).
+fn split(text: &str, windows: bool) -> PathParts {
     let mut out: PathParts = vec![String::new()];
+    if windows && text.starts_with("//") && text[2..].starts_with(|c| c != '/') {
+        out.push(String::new());
+    }
     let mut was_slash = false;
     for c in text.chars() {
         let is_slash = c == '/';
@@ -344,6 +350,11 @@ fn split(text: &str) -> PathParts {
         was_slash = is_slash;
     }
     out
+}
+
+/// `C:`
+fn is_drive(part: &str) -> bool {
+    matches!(part.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
 }
 
 /// Takes `.` and empty parts out, but for the first and the last one; true: it did something.
@@ -368,11 +379,14 @@ fn drop_dots(parts: &mut PathParts) -> bool {
 }
 
 /// `a/..` ─► nothing. `in_pattern`: `x/../**` keeps a `.` in its place.
-fn drop_parents(parts: &mut PathParts, in_pattern: bool) -> bool {
+fn drop_parents(parts: &mut PathParts, in_pattern: bool, windows: bool) -> bool {
     let (mut did, mut from) = (false, 1);
     while let Some(at) = (from..parts.len()).find(|i| parts[*i] == "..") {
         from = at + 1;
-        if at == 0 || matches!(parts[at - 1].as_str(), "" | "." | ".." | "**") {
+        // (a pattern loses its drive: as in minimatch)
+        let is_root =
+            |p: &str| matches!(p, "" | "." | ".." | "**") || windows && !in_pattern && is_drive(p);
+        if at == 0 || is_root(&parts[at - 1]) {
             continue;
         }
         did = true;
@@ -387,8 +401,8 @@ fn drop_parents(parts: &mut PathParts, in_pattern: bool) -> bool {
 }
 
 /// `levelTwoFileOptimize`
-fn plain_file(mut parts: PathParts) -> PathParts {
-    while drop_dots(&mut parts) | drop_parents(&mut parts, false) {}
+fn plain_file(mut parts: PathParts, windows: bool) -> PathParts {
+    while drop_dots(&mut parts) | drop_parents(&mut parts, false, windows) {}
     if parts.is_empty() {
         parts.push(String::new());
     }
@@ -396,7 +410,7 @@ fn plain_file(mut parts: PathParts) -> PathParts {
 }
 
 /// `firstPhasePreProcess`
-fn first_phase(lists: &mut Vec<PathParts>) -> Made<()> {
+fn first_phase(lists: &mut Vec<PathParts>, windows: bool) -> Made<()> {
     let mut did = true;
     while take(&mut did) {
         let mut at = 0;
@@ -428,7 +442,7 @@ fn first_phase(lists: &mut Vec<PathParts>) -> Made<()> {
                 from = stars;
             }
             did |= drop_dots(&mut parts);
-            did |= drop_parents(&mut parts, true);
+            did |= drop_parents(&mut parts, true, windows);
             lists[at] = parts;
             at += 1;
         }
@@ -1142,22 +1156,121 @@ impl Tree {
     }
 }
 
+/// What a user of the patterns wants.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Rules {
+    /// The names are those of Windows.
+    pub(super) windows: bool,
+    /// `nocaseMagicOnly`: a part with no `*` or the like is a text, also where `a` and `A` are one name.
+    pub(super) magic_only: bool,
+    /// `matchBase`: a pattern with no `/` is for the last name of a path.
+    pub(super) base: bool,
+}
+
+impl Rules {
+    /// node's `createMatcher(pattern)`
+    pub(super) const USUAL: Rules = Rules {
+        windows: cfg!(windows),
+        magic_only: true,
+        base: false,
+    };
+    /// Those of the option `ignore` of `fs.watch`.
+    pub(super) const IGNORE: Rules = Rules {
+        magic_only: false,
+        base: true,
+        ..Rules::USUAL
+    };
+}
+
 /// One part of a list.
 #[derive(Debug, PartialEq)]
 enum Piece {
     Text(String),
     Stars,
-    /// The source and the flags of a RegExp.
-    RegExp(String, &'static str),
+    Usual(Usual),
+    /// Its number in the record of the RegExps, and its text in the pattern.
+    RegExp(u64, String),
+}
+
+/// The forms that minimatch tests with no RegExp.
+#[derive(Debug, PartialEq)]
+enum Usual {
+    /// `*`
+    Star,
+    /// `*.js`
+    Ends(String),
+    /// `??.js`: how many units of UTF-16 the name has, and its end
+    Units(usize, String),
+    /// `*.*`
+    HasDot,
+    /// `.*`
+    Hidden,
+}
+
+impl Usual {
+    fn of(part: &str) -> Option<Usual> {
+        let is_plain = |s: &str| !s.contains(['+', '@', '!', '?', '*', '[', '(']);
+        let rest = part.trim_start_matches('*');
+        if rest.len() < part.len() {
+            return match rest {
+                "" => Some(Usual::Star),
+                end if is_plain(end) => Some(Usual::Ends(end.to_owned())),
+                _ => {
+                    let stars = rest.strip_prefix('.')?;
+                    (!stars.is_empty() && stars.bytes().all(|b| b == b'*')).then_some(Usual::HasDot)
+                }
+            };
+        }
+        let rest = part.trim_start_matches('?');
+        if rest.len() < part.len() {
+            let units = part.encode_utf16().count();
+            return is_plain(rest).then(|| Usual::Units(units, rest.to_owned()));
+        }
+        let stars = part.strip_prefix('.')?;
+        (!stars.is_empty() && stars.bytes().all(|b| b == b'*')).then_some(Usual::Hidden)
+    }
+
+    fn hits(&self, name: &str) -> bool {
+        match self {
+            Usual::Star => !name.is_empty() && !is_hidden(name),
+            Usual::Ends(end) => !is_hidden(name) && ends(name, end),
+            Usual::Units(units, end) => {
+                !is_hidden(name) && name.encode_utf16().count() == *units && ends(name, end)
+            }
+            Usual::HasDot => !is_hidden(name) && name.contains('.'),
+            Usual::Hidden => is_hidden(name) && !matches!(name, "." | ".."),
+        }
+    }
+}
+
+/// `name.endsWith(end)`, with no difference between `a` and `A` if the system has none.
+fn ends(name: &str, end: &str) -> bool {
+    if !NOCASE {
+        return name.ends_with(end);
+    }
+    if name.is_ascii() && end.is_ascii() {
+        let from = name.len().checked_sub(end.len());
+        return from.is_some_and(|from| name[from..].eq_ignore_ascii_case(end));
+    }
+    name.to_lowercase().ends_with(&end.to_lowercase())
+}
+
+/// A part before its RegExp is made: the source and the flags.
+enum Form {
+    Ready(Piece),
+    RegExp(String, &'static str, String),
 }
 
 /// `parse`, with `AST.toMMPattern`
-fn piece(part: &str) -> Made<Piece> {
+fn form(part: &str, rules: Rules) -> Made<Form> {
     if part == "**" {
-        return Ok(Piece::Stars);
+        return Ok(Form::Ready(Piece::Stars));
     }
     if part.is_empty() {
-        return Ok(Piece::Text(String::new()));
+        return Ok(Form::Ready(Piece::Text(String::new())));
+    }
+    if let Some(usual) = Usual::of(part) {
+        return Ok(Form::Ready(Piece::Usual(usual)));
     }
     let pattern: Vec<char> = part.chars().collect();
     let mut tree = Tree::of(&pattern)?;
@@ -1165,8 +1278,8 @@ fn piece(part: &str) -> Made<Piece> {
     tree.flatten(0)?;
     tree.fill_negs()?;
     let source = tree.source(0, None)?;
-    let is_magic =
-        tree.nodes[0].magic == Some(true) || NOCASE && glob.to_uppercase() != glob.to_lowercase();
+    let is_magic = tree.nodes[0].magic == Some(true)
+        || NOCASE && !rules.magic_only && glob.to_uppercase() != glob.to_lowercase();
     if !is_magic {
         // (`unescape(source)`: the text again)
         let mut text = String::new();
@@ -1178,7 +1291,7 @@ fn piece(part: &str) -> Made<Piece> {
                 c
             });
         }
-        return Ok(Piece::Text(text));
+        return Ok(Form::Ready(Piece::Text(text)));
     }
     let flags = match (NOCASE, tree.unicode) {
         (true, true) => "iu",
@@ -1186,84 +1299,222 @@ fn piece(part: &str) -> Made<Piece> {
         (false, true) => "u",
         (false, false) => "",
     };
-    Ok(Piece::RegExp(format!("^{source}$"), flags))
+    Ok(Form::RegExp(format!("^{source}$"), flags, part.to_owned()))
 }
 
 /// The lists of a pattern.
-fn pieces(pattern: &str) -> Made<Vec<Vec<Piece>>> {
+fn forms(pattern: &str, rules: Rules) -> Made<Vec<Vec<Form>>> {
     let pattern = pattern.replace('\\', "/");
-    let mut lists: Vec<PathParts> = braces(&pattern)?.iter().map(|s| split(s)).collect();
-    first_phase(&mut lists)?;
+    let windows = rules.windows;
+    let texts = braces(&pattern)?;
+    let mut lists: Vec<PathParts> = texts.iter().map(|s| split(s, windows)).collect();
+    first_phase(&mut lists, windows)?;
     second_phase(&mut lists);
     lists
         .iter()
-        .map(|parts| parts.iter().map(|part| piece(part)).collect())
+        .map(|parts| {
+            let texts = if windows && NOCASE {
+                root_len(parts)
+            } else {
+                0
+            };
+            let form = |(i, part): (usize, &String)| match i < texts {
+                true => Ok(Form::Ready(Piece::Text(part.clone()))),
+                false => form(part, rules),
+            };
+            parts.iter().enumerate().map(form).collect()
+        })
         .collect()
+}
+
+/// `windowsNoMagicRoot`: how many parts at the start are a drive, or a server and its folder.
+fn root_len(parts: &PathParts) -> usize {
+    let part = |i: usize| parts.get(i).map_or("", String::as_str);
+    let is_drive = matches!(part(0).as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    if is_drive {
+        return 1;
+    }
+    // (`globMagic`)
+    let is_plain = |s: &str| {
+        let group = s
+            .find(['+', '@', '!'])
+            .is_some_and(|at| s[at + 1..].starts_with('('));
+        !s.contains(['?', '*', '[', ']']) && !group
+    };
+    let is_server = parts.len() > 2 && part(0).is_empty() && part(1).is_empty();
+    let has_root = is_server && (part(2) == "?" || is_plain(part(2))) && is_plain(part(3));
+    if has_root { parts.len().min(4) } else { 0 }
 }
 
 // ---- in the VM -----------------------------------------------------------------------------------
 
-/// The compiled form of `pattern`: a record of lists; a text, null for `**`, or a RegExp is a part.
-pub(in crate::node) fn compile<'s>(cx: &mut Cx<'s>, pattern: &str) -> JsResult<Local<'s, JsArray>> {
+/// The compiled form of a pattern.
+pub(super) struct Compiled {
+    rules: Rules,
+    lists: Vec<Rc<[Piece]>>,
+    /// The pattern is the empty text: only the empty name has it.
+    is_empty: bool,
+}
+
+/// Compiles `pattern`. Its RegExps come behind those of the record `exps`.
+pub(super) fn compile<'s>(
+    cx: &mut Cx<'s>,
+    pattern: &str,
+    rules: Rules,
+    exps: Local<'s, JsArray>,
+) -> JsResult<Compiled> {
     if pattern.encode_utf16().count() > LONGEST {
         return Err(cx.throw_type_error("pattern is too long"));
     }
-    let Ok(lists) = pieces(pattern) else {
+    let mut out = Compiled {
+        rules,
+        lists: Vec::new(),
+        is_empty: pattern.is_empty(),
+    };
+    if out.is_empty {
+        return Ok(out);
+    }
+    let Ok(lists) = forms(pattern, rules) else {
         let msg = "Maximum call stack size exceeded";
         return Err(cx.throw_error(ErrorKind::RangeError, msg));
     };
-    let out = cx.new_record(&[]);
-    for (i, list) in (0..).zip(&lists) {
-        let parts = cx.new_record(&[]);
-        cx.create_data_property_index_or_throw(out, i, parts)?;
-        for (i, piece) in (0..).zip(list) {
-            let v: Local<'s> = match piece {
-                Piece::Text(text) => cx.new_string(text)?.into(),
-                Piece::Stars => Local::null(),
-                Piece::RegExp(source, flags) => {
+    let mut count = cx.get(exps, "length")?.as_number().unwrap_or(0.0) as u64;
+    for list in lists {
+        let mut pieces = Vec::with_capacity(list.len());
+        for form in list {
+            pieces.push(match form {
+                Form::Ready(piece) => piece,
+                Form::RegExp(source, flags, part) => {
                     let proto = cx.intrinsic(IntrinsicId::RegExpPrototype);
-                    let (source, flags) = (cx.new_string(source)?, cx.new_string(flags)?);
-                    cx.regexp_create(proto, source, flags)?.into()
+                    let (source, flags) = (cx.new_string(&source)?, cx.new_string(flags)?);
+                    let exp = cx.regexp_create(proto, source, flags)?;
+                    cx.create_data_property_index_or_throw(exps, count, exp)?;
+                    count += 1;
+                    Piece::RegExp(count - 1, part)
                 }
-            };
-            cx.create_data_property_index_or_throw(parts, i, v)?;
+            });
         }
+        out.lists.push(pieces.into());
     }
     Ok(out)
 }
 
-/// A list of a compiled pattern: `parts[from..to]`.
-#[derive(Clone, Copy)]
-struct GlobParts<'s> {
-    parts: Local<'s, JsArray>,
-    from: usize,
-    to: usize,
+impl Piece {
+    /// True if `name` is what this part wants. (`**` is not for one name: [`match_list`], and the walk.)
+    fn hits<'s>(&self, cx: &mut Cx<'s>, exps: Local<'s, JsArray>, name: &str) -> JsResult<bool> {
+        Ok(match self {
+            Piece::Text(text) => text == name,
+            Piece::Stars => true,
+            Piece::Usual(usual) => usual.hits(name),
+            Piece::RegExp(at, _) => {
+                let exp = cx.dense_element(exps, *at).unwrap_or(Local::undefined());
+                let name = cx.new_string(name)?;
+                cx.regexp_exec(exp, name, 0)?.is_some()
+            }
+        })
+    }
 }
 
-impl<'s> GlobParts<'s> {
-    fn len(&self) -> usize {
-        self.to - self.from
-    }
+/// The most patterns that are kept (`kGlobPatternCacheLimit`: one less stays there).
+const KEPT: usize = 249;
+/// The record of their RegExps in `K.mods`.
+const EXPS: &str = "ep9:glob";
 
-    /// The part `i`; null: `**`.
-    fn part(&self, cx: &mut Cx<'s>, i: usize) -> JsResult<Local<'s>> {
-        let [part] = slots(cx, self.parts, (self.from + i) as u64)?;
-        Ok(part)
+/// A pattern and how it is read.
+type Pattern = (Rules, Rc<str>);
+
+/// The patterns of `path.matchesGlob` and of the watchers: a new one takes the place of the oldest.
+#[derive(Default)]
+pub(crate) struct Cache {
+    at: RefCell<HashMap<Pattern, usize>>,
+    list: RefCell<Vec<(Pattern, Rc<Compiled>)>>,
+    next: std::cell::Cell<usize>,
+}
+
+/// The compiled form of `pattern` and its RegExps, from the cache or made now.
+pub(super) fn cached<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    pattern: &str,
+    rules: Rules,
+) -> JsResult<(Rc<Compiled>, Local<'s, JsArray>)> {
+    let all = match keep::mods_get(cx, k, EXPS)?.and_then(|v| v.as_array()) {
+        Some(all) => all,
+        None => {
+            let all = cx.new_record(&[]);
+            keep::mods_set(cx, k, EXPS, all.into())?;
+            all
+        }
+    };
+    let rt = shared(cx)?;
+    let key: Pattern = (rules, pattern.into());
+    let at = rt.globs.cache.at.borrow().get(&key).copied();
+    if let Some(at) = at
+        && let Some((_, compiled)) = rt.globs.cache.list.borrow().get(at)
+        && let Some(exps) = cx.dense_element(all, at as u64).and_then(|v| v.as_array())
+    {
+        return Ok((Rc::clone(compiled), exps));
+    }
+    let exps = cx.new_record(&[]);
+    let compiled = Rc::new(compile(cx, pattern, rules, exps)?);
+    let cache = &rt.globs.cache;
+    let at = cache.next.get();
+    cx.create_data_property_index_or_throw(all, at as u64, exps)?;
+    cache.next.set((at + 1) % KEPT);
+    let entry = (key.clone(), Rc::clone(&compiled));
+    let mut list = cache.list.borrow_mut();
+    let old = match list.get_mut(at) {
+        Some(place) => Some(std::mem::replace(place, entry).0),
+        None => {
+            list.push(entry);
+            None
+        }
+    };
+    let mut places = cache.at.borrow_mut();
+    if let Some(old) = old {
+        places.remove(&old);
+    }
+    places.insert(key, at);
+    Ok((compiled, exps))
+}
+
+/// `path.matchesGlob(path, pattern)`, by the rules of Windows or of the other systems.
+pub(crate) fn matches_path<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    path: &str,
+    pattern: &str,
+    windows: bool,
+) -> JsResult<bool> {
+    let rules = Rules {
+        windows,
+        ..Rules::USUAL
+    };
+    let (compiled, exps) = cached(cx, k, pattern, rules)?;
+    matches(cx, &compiled, exps, path)
+}
+
+/// A list of a compiled pattern, or some parts of it.
+#[derive(Clone, Copy)]
+struct GlobParts<'s, 'a> {
+    parts: &'a [Piece],
+    exps: Local<'s, JsArray>,
+    windows: bool,
+}
+
+impl<'s> GlobParts<'s, '_> {
+    fn len(&self) -> usize {
+        self.parts.len()
     }
 
     /// `#matchOne`: `file` from its part `at` on, against the whole list.
     fn matches(&self, cx: &mut Cx<'s>, file: &[String], at: usize) -> JsResult<bool> {
         let file = file.get(at..).unwrap_or_default();
-        for (i, name) in file.iter().take(self.len()).enumerate() {
-            let part = self.part(cx, i)?;
-            let hit = match part.as_string() {
-                Some(text) => cx.to_rust_string(text)? == *name,
-                None => {
-                    let name = cx.new_string(name)?;
-                    cx.regexp_exec(part, name, 0)?.is_some()
-                }
-            };
-            if !hit {
+        for (part, name) in self.parts.iter().zip(file) {
+            let is_drives = self.windows
+                && is_drive(name)
+                && matches!(part, Piece::Text(text) if text.eq_ignore_ascii_case(name));
+            if !is_drives && !part.hits(cx, self.exps, name)? {
                 return Ok(false);
             }
         }
@@ -1280,30 +1531,56 @@ fn is_hidden(name: &str) -> bool {
     name.starts_with('.')
 }
 
-/// `minimatch.match(name)`
-pub(in crate::node) fn matches<'s>(
+/// `minimatch.match(name)`. `exps`: the record of the RegExps.
+pub(super) fn matches<'s>(
     cx: &mut Cx<'s>,
-    compiled: Local<'s, JsArray>,
+    compiled: &Compiled,
+    exps: Local<'s, JsArray>,
     name: &str,
 ) -> JsResult<bool> {
-    let name = match cfg!(windows) {
-        true => name.replace('\\', "/"),
-        false => name.to_owned(),
+    if compiled.is_empty {
+        return Ok(name.is_empty());
+    }
+    let windows = compiled.rules.windows;
+    let whole = match windows {
+        true => split(&name.replace('\\', "/"), true),
+        false => split(name, false),
     };
-    let whole = split(&name);
-    let last = whole.iter().rev().find(|part| !part.is_empty());
-    let last = plain_file(vec![last.cloned().unwrap_or_default()]);
-    let whole = plain_file(whole);
-    let lists = cx.get(compiled, "length")?.as_int32().unwrap_or(0);
-    for i in 0..lists.unsigned_abs() {
-        let [parts] = slots(cx, compiled, i.into())?;
-        let Some(parts) = parts.as_array() else {
-            continue;
-        };
-        let to = cx.get(parts, "length")?.as_int32().unwrap_or(0) as usize;
-        let list = GlobParts { parts, from: 0, to };
+    let mut last = Vec::new();
+    if compiled.rules.base {
+        let name = whole.iter().rev().find(|part| !part.is_empty());
+        last = plain_file(vec![name.cloned().unwrap_or_default()], windows);
+    }
+    let whole = plain_file(whole, windows);
+    for list in &compiled.lists {
         // (`matchBase`)
-        let file = if to == 1 { &last } else { &whole };
+        let mut file = if compiled.rules.base && list.len() == 1 {
+            &last[..]
+        } else {
+            &whole[..]
+        };
+        let mut parts = &list[..];
+        if windows {
+            // (`//?/C:/a` and `C:/a` are one name)
+            let text = |i: usize| match parts.get(i) {
+                Some(Piece::Text(text)) => text.as_str(),
+                _ => "",
+            };
+            let name = |i: usize| file.get(i).map_or("", String::as_str);
+            let long = [is_long(name), is_long(text)];
+            if long != [true, true] {
+                if long[0] && is_drive(text(0)) {
+                    file = &file[3..];
+                } else if long[1] && is_drive(name(0)) {
+                    parts = &parts[3..];
+                }
+            }
+        }
+        let list = GlobParts {
+            parts,
+            exps,
+            windows,
+        };
         if match_list(cx, list, file)? {
             return Ok(true);
         }
@@ -1311,17 +1588,25 @@ pub(in crate::node) fn matches<'s>(
     Ok(false)
 }
 
+/// The path starts with `//?/C:`.
+fn is_long<'a>(part: impl Fn(usize) -> &'a str) -> bool {
+    part(0).is_empty() && part(1).is_empty() && part(2) == "?" && is_drive(part(3))
+}
+
 /// `#matchGlobstar`, or `#matchOne` of a list with no `**`
-fn match_list<'s>(cx: &mut Cx<'s>, list: GlobParts<'s>, file: &[String]) -> JsResult<bool> {
+fn match_list<'s>(cx: &mut Cx<'s>, list: GlobParts<'s, '_>, file: &[String]) -> JsResult<bool> {
     // (the parts between the `**`)
     let (mut runs, mut from) = (Vec::new(), 0);
-    for i in 0..list.len() {
-        if list.part(cx, i)?.is_null() {
+    for (i, part) in list.parts.iter().enumerate() {
+        if *part == Piece::Stars {
             runs.push((from, i));
             from = i + 1;
         }
     }
-    let run = |(from, to): (usize, usize)| GlobParts { from, to, ..list };
+    let run = |(from, to): (usize, usize)| GlobParts {
+        parts: &list.parts[from..to],
+        ..list
+    };
     let Some((head, body)) = runs.split_first() else {
         return list.matches(cx, file, 0);
     };
@@ -1379,7 +1664,7 @@ type Section = ((usize, usize), Option<usize>);
 /// `#matchGlobStarBodySections`: `None` is its null, "no, and no other place can do it"
 fn match_sections<'s>(
     cx: &mut Cx<'s>,
-    whole: GlobParts<'s>,
+    whole: GlobParts<'s, '_>,
     file: &[String],
     sections: &[Section],
     mut at: usize,
@@ -1398,8 +1683,7 @@ fn match_sections<'s>(
         return Ok(Some(saw));
     };
     let list = GlobParts {
-        from: *from,
-        to: *to,
+        parts: &whole.parts[*from..*to],
         ..whole
     };
     while after.is_some_and(|after| at <= after) {

@@ -70,6 +70,9 @@ pub(crate) use self::error::text_of;
 use self::error::{throw_uv, uv, uv_of};
 use self::files::Whole;
 pub(crate) use self::files::{Files, SharedNumbers};
+pub(crate) use self::glob::matches_path;
+pub(crate) use self::glob::walk::State as Globs;
+pub(in crate::node) use self::glob::walk::test_files;
 #[cfg(target_os = "linux")]
 pub(crate) use self::watcher::Trees;
 pub(crate) use self::watcher::{owner_of as watcher_of, watched};
@@ -795,33 +798,35 @@ const KIND_LINK: i32 = 3;
 /// A row of a folder: its name and its kind ([`kind_of`]; 0 = not asked).
 type Entry = (OsString, i32);
 
+/// The rows of the folder `at`.
+fn rows(at: &Path, kinds: bool) -> std::io::Result<Vec<Entry>> {
+    let rows = std::fs::read_dir(at)?.map(|entry| {
+        let entry = entry?;
+        let kind = if kinds {
+            kind_of(entry.file_type()?)
+        } else {
+            0
+        };
+        Ok((entry.file_name(), kind))
+    });
+    let mut rows = rows.collect::<std::io::Result<Vec<Entry>>>()?;
+    if cfg!(unix) {
+        rows.sort_unstable();
+    }
+    Ok(rows)
+}
+
 /// The rows of the folder `path`.
 fn read_entries(cx: &mut Cx<'_>, path: &FsPath, kinds: bool) -> JsResult<Vec<Entry>> {
-    let entries = std::fs::read_dir(&path.at).and_then(|dir| {
-        dir.map(|entry| {
-            let entry = entry?;
-            let kind = if kinds {
-                kind_of(entry.file_type()?)
-            } else {
-                0
-            };
-            Ok((entry.file_name(), kind))
-        })
-        .collect::<std::io::Result<Vec<Entry>>>()
-    });
-    let mut entries = match entries {
-        Ok(e) => e,
+    match rows(&path.at, kinds) {
+        Ok(rows) => Ok(rows),
         Err(e) => {
             // (libuv on Windows looks at the kind of the path)
             let file = cfg!(windows) && path.at.is_file();
             let uv = if file { uv("ENOTDIR") } else { uv_of(&e) };
-            return Err(path.fail_uv(cx, uv, "scandir"));
+            Err(path.fail_uv(cx, uv, "scandir"))
         }
-    };
-    if cfg!(unix) {
-        entries.sort_unstable();
     }
-    Ok(entries)
 }
 
 /// Makes the directory `path` (recursively if `recursive`).

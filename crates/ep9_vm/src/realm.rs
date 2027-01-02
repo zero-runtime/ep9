@@ -485,6 +485,7 @@ pub(crate) fn of_global(rt: &Runtime, global: u64) -> Option<u64> {
     if !object::is_object(global) {
         return None;
     }
+    let global = crate::guard::storage(global);
     own_get(global, rt.root(Root::RealmKey))
         .map(|(v, _)| v)
         .filter(|&v| is_realm(v))
@@ -518,7 +519,8 @@ pub(crate) fn declare_globals(
         return Ok(());
     };
     let rt = cx.rt();
-    let global = rt.global();
+    // (the var bindings of a guarded global object are on the object behind it, as with V8's interceptors)
+    let global = crate::guard::storage(rt.global());
     let lexical = rt.root(Root::Lexical);
     let is_lexical = |m: VariableMode| {
         matches!(

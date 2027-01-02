@@ -1,0 +1,28 @@
+7 SyntaxError undefined Unexpected token '}' undefined undefined true undefined 3 function (a, b) {
+return 1
+}  2
+7 ReferenceError undefined q is not defined
+f.js:12 |   throw new Error("x")
+f.js:11 | a b |   ^ |  | SyntaxError: Unexpected identifier 'b'
+f.js:2 |   throw new Error("x")
+f.js:1 | a b |   ^ |  | SyntaxError: Unexpected identifier 'b'
+str.js:2 |   throw new Error("x")
+str.js:1 | a b |   ^ |  | SyntaxError: Unexpected identifier 'b'
+evalmachine.<anonymous>:2 |   throw new Error("x")
+evalmachine.<anonymous>:1 | a b |   ^ |  | SyntaxError: Unexpected identifier 'b'
+Error: cf |     at cf.js:5:7
+EvalError undefined Code generation from strings disallowed for this context EvalError undefined Code generation from strings disallowed for this context
+true false TypeError undefined Cannot read properties of null (reading 'x') false
+true false
+true true
+undefined1 undefined1 undefined1 1
+function (a, é) {
+return 1
+} () => 1 function () {
+return (function(){ return 3 })
+}
+[ 'ReferenceError: x is not defined', '    at q.js:1:1' ]
+p 5 false
+t
+[ 'current', 'other', 'total' ] [ 'jsMemoryEstimate', 'jsMemoryRange' ] true [ 'jsMemoryEstimate', 'jsMemoryRange' ]
+true

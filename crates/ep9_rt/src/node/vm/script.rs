@@ -41,7 +41,7 @@ use super::super::source_map::cache;
 use super::arrow::SourcePlace;
 use super::compile::{self, Compiled, Import};
 use super::context::{self, VmContext};
-use super::{Data, ENTRY_FILE, VmItem, arrow, unsupported};
+use super::{Data, ENTRY_FILE, VmItem, arrow, cached, unsupported};
 use crate::node::buffer::check::old_kind;
 use crate::node::crypto::calls::{add, call, call_as, read, read_key, text, type_error};
 use crate::node::errors::{self, validate};
@@ -189,13 +189,14 @@ pub(super) fn place_of(filename: String, line: i32, column: i32) -> SourcePlace 
 }
 
 /// The options of a run.
+#[derive(Clone, Copy)]
 struct RunOptions<'s> {
     display: bool,
     break_first: Local<'s>,
 }
 
-/// `getRunInContextArgs`: the checks of node. ep9_rt has no script timeout and no SIGINT watch for vm, so
-/// `timeout` and `breakOnSigint: true` are refused after them.
+/// `getRunInContextArgs`: the checks of node. ep9_rt has no script timeout and no SIGINT watch for vm, so `timeout` and
+/// `breakOnSigint: true` are refused after them.
 fn run_options<'s>(
     cx: &mut Cx<'s>,
     data: Data<'s>,
@@ -239,12 +240,13 @@ fn run_options<'s>(
 
 // ---- making a Script ------------------------------------------------------------------------------
 
-/// Compiles the code of a Script for its realm, and gives its text too. A SyntaxError gets the arrow.
+/// Compiles the code of a Script for its realm, or takes its unit from `cachedData`. Gives its text too, and whether
+/// the cached data was of no use. A SyntaxError gets the arrow.
 fn compile_parts<'s>(
     cx: &mut Cx<'s>,
     data: Data<'s>,
     parts: &ScriptParts<'s>,
-) -> JsResult<(Rc<Compiled>, String)> {
+) -> JsResult<(Rc<Compiled>, String, bool)> {
     let filename = cx.to_rust_string(parts.filename)?;
     let place = place_of(filename, parts.line, parts.column);
     let mut source = cx.to_rust_string(parts.code)?;
@@ -260,13 +262,18 @@ fn compile_parts<'s>(
         Some(context) => Some(context.global(cx)?),
         None => None,
     };
-    let unit = compile::script(cx, data, &source, parts.code, &place, realm)?;
+    let cached = cached::unit(cx, parts.cached, &source)?;
+    let is_rejected = !parts.cached.is_undefined() && cached.is_none();
+    let unit = match cached {
+        Some(unit) => unit,
+        None => compile::script(cx, data, &source, parts.code, &place, realm)?,
+    };
     let compiled = Rc::new(Compiled {
         unit,
         place,
         import: parts.import,
     });
-    Ok((compiled, source))
+    Ok((compiled, source, is_rejected))
 }
 
 /// The names of the two URLs of a script.
@@ -375,18 +382,21 @@ fn contextify<'s>(
     new_target: Local<'s, JsObject>,
 ) -> JsResult<Local<'s>> {
     let proto = cx.get_prototype_from_constructor(new_target, IntrinsicId::ObjectPrototype)?;
-    let (compiled, source) = compile_parts(cx, data, parts)?;
+    let (compiled, source, is_rejected) = compile_parts(cx, data, parts)?;
     let urls = urls_of(cx, &source)?;
-    let is_rejected = !parts.cached.is_undefined();
+    let has_cached = !parts.cached.is_undefined();
     let is_produced = parts.produce.as_bool() == Some(true);
+    let bytes = is_produced.then(|| cached::bytes(&compiled.unit));
     // (the URLs are the last properties)
-    let first = (!is_rejected && !is_produced).then_some(urls);
+    let first = (!has_cached && !is_produced).then_some(urls);
     let script: Local<'s> = script_object(cx, data, proto, compiled, parts.code, first)?.into();
-    if is_rejected {
-        cx.put(script, "cachedDataRejected", Local::boolean(true))?;
+    if has_cached {
+        cx.put(script, "cachedDataRejected", Local::boolean(is_rejected))?;
     }
-    if is_produced {
-        cx.put(script, "cachedDataProduced", Local::boolean(false))?;
+    if let Some(bytes) = bytes {
+        let buffer = cached::buffer(cx, &bytes)?;
+        cx.put(script, "cachedData", buffer)?;
+        cx.put(script, "cachedDataProduced", Local::boolean(true))?;
     }
     if first.is_none() {
         for (name, url) in URLS.into_iter().zip(urls) {
@@ -501,7 +511,7 @@ fn compiled_of<'s>(
     }
 }
 
-/// `ContextifyScript.prototype.createCachedData()`: there is no cached data.
+/// `ContextifyScript.prototype.createCachedData()`
 fn create_cached_data<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
@@ -509,46 +519,31 @@ fn create_cached_data<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let data = Data::of(cx, &args)?;
-    compiled_of(cx, data, this)?;
-    let of_bytes = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
-    let proto = cx.intrinsic(IntrinsicId::Uint8ArrayPrototype);
-    let empty = cx.new_typed_array_of(of_bytes, proto, crate::node::buffer::UINT8, 0)?;
-    Ok(empty.into())
+    let (compiled, _) = compiled_of(cx, data, this)?;
+    cached::buffer(cx, &cached::bytes(&compiled.unit))
 }
 
 // ---- running a Script -----------------------------------------------------------------------------
 
-/// Runs a unit in `context` (`None`: the main realm), with the sync of the sandbox. If the run throws, that throw
-/// leaves vm: a throw of the exit sync (a setter of the sandbox or a trap) does not replace it (node 24.22.1).
+/// Runs a unit in `context` (`None`: the main realm).
 fn run<'s>(
     cx: &mut Cx<'s>,
     data: Data<'s>,
     unit: &Compiled,
     code: Local<'s, JsString>,
     context: Option<VmContext<'s>>,
-    display: bool,
+    options: RunOptions<'s>,
 ) -> JsResult<Local<'s>> {
-    let (before, realm) = match context {
-        Some(context) => (context::enter(cx, context)?, Some(context.global(cx)?)),
-        None => (Local::undefined(), None),
+    let realm = match context {
+        Some(context) => Some(context.global(cx)?),
+        None => None,
     };
     let thrown = match compile::run_unit(cx, unit, realm) {
-        Ok(v) => {
-            if let Some(context) = context {
-                context::exit(cx, context, before)?;
-            }
-            return Ok(v);
-        }
+        Ok(v) => return Ok(v),
         Err(t) => cx.catch_exception(t)?,
     };
-    if display {
+    if options.display {
         arrow::on_throw(cx, data, thrown, code, &unit.place)?;
-    }
-    if let Some(context) = context
-        && let Err(t) = context::exit(cx, context, before)
-    {
-        // (the throw of the run wins)
-        cx.catch_exception(t)?;
     }
     Err(cx.throw(thrown))
 }
@@ -604,7 +599,7 @@ fn run_by_super<'s>(
             Runner::Ready(unit, code) => (unit, code),
         };
         let context = context.map(|(_, context)| context);
-        return run(cx, data, &unit, code, context, options.display);
+        return run(cx, data, &unit, code, context, options);
     };
     let this = runner.object(cx, data)?;
     let f = cx.get_with_receiver(above, "runInContext", this)?;
@@ -640,15 +635,18 @@ fn contextify_run<'s>(
         false => Some(checked_context(cx, data, sandbox)?),
     };
     let timeout = args.get(1);
-    if timeout.as_number().is_some_and(|n| n >= 0.0) {
+    if timeout.as_number().is_some_and(|n| n > 0.0) {
         return Err(unsupported(cx, "options.timeout", timeout));
     }
     let sigint = args.get(3);
     if sigint.as_bool() == Some(true) {
         return Err(unsupported(cx, "options.breakOnSigint", sigint));
     }
-    let display = args.get(2).as_bool() != Some(false);
-    run(cx, data, &unit, code, context, display)
+    let options = RunOptions {
+        display: args.get(2).as_bool() != Some(false),
+        break_first: args.get(4),
+    };
+    run(cx, data, &unit, code, context, options)
 }
 
 /// `validateContext`

@@ -72,9 +72,10 @@ pub(crate) use encoding::{RECORD as ENCODING, buffer_source, new_uint8_array};
 pub(crate) use fetch::forged_response;
 pub(crate) use fetch::{
     Lib as FetchLib, ListBuilder, RECORD as FETCH_RECORD, Take, Taken, define_lazy,
-    lib as fetch_lib, make as make_fetch, serve_request, slots, take_response,
+    is_uncloneable as is_fetch_uncloneable, lib as fetch_lib, make as make_fetch, serve_request,
+    slots, take_response,
 };
-pub(crate) use performance::object as performance_object;
+pub(crate) use performance::define_now;
 pub(crate) use url::{
     Brands, NODE_URL, domain_to_ascii, is_uncloneable, is_url, make_node_url, utf8_of,
 };

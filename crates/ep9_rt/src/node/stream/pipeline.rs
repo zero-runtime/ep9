@@ -1618,11 +1618,7 @@ fn pipeline_impl<'s>(
             {
                 ret = stream;
             } else {
-                return Err(throw_code_error(
-                    cx,
-                    Code::MethodNotImplemented,
-                    Some("Duplex.from()"),
-                ));
+                ret = super::duplexify::duplexify(cx, d, stream, "body")?;
             }
         } else if stream.is_callable() {
             ret = pipeline_stage_fn(
@@ -1703,11 +1699,7 @@ fn pipeline_impl<'s>(
         } else if is_web_stream(cx, d, stream)? {
             ret = pipeline_stage_web(cx, d, s, stream, ret, finish_fn, end)?;
         } else {
-            return Err(throw_code_error(
-                cx,
-                Code::MethodNotImplemented,
-                Some("Duplex.from()"),
-            ));
+            ret = super::duplexify::duplexify(cx, d, stream, "body")?;
         }
         i += 1;
     }
@@ -1748,6 +1740,22 @@ fn pipeline_impl<'s>(
     }
 
     Ok(ret)
+}
+
+/// `pipeline(streams, callback)` for `compose`.
+pub(super) fn pipeline_list<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    streams: Local<'s, JsObject>,
+    callback: Local<'s>,
+) -> JsResult<Local<'s>> {
+    pipeline_impl(
+        cx,
+        d,
+        StreamList::Obj(streams),
+        callback,
+        Local::undefined(),
+    )
 }
 
 /// `stream.pipeline(...streams)` (`lib/internal/streams/pipeline.js`).
@@ -2511,7 +2519,18 @@ pub(super) fn from_call<'s>(
     iterable: Local<'s>,
     opts: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let readable_ctor = d.item(cx, StreamItem::ReadableClass);
+    let class = d.item(cx, StreamItem::ReadableClass);
+    from_class(cx, d, class, iterable, opts)
+}
+
+/// node's `from(Readable, iterable, opts)`: a stream of the class `readable_ctor`.
+pub(super) fn from_class<'s>(
+    cx: &mut Cx<'s>,
+    d: StreamData<'s>,
+    readable_ctor: Local<'s>,
+    iterable: Local<'s>,
+    opts: Local<'s>,
+) -> JsResult<Local<'s>> {
     if iterable.is_string() || is_buffer_instance(cx, d, iterable)?.0 {
         let opt_obj = make_literal(cx, d, StreamItem::ObjModeOptLike, &[Local::boolean(true)])?;
         copy_data_properties(cx, opt_obj, opts)?;

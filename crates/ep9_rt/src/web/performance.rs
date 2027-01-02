@@ -1,22 +1,17 @@
 //! The global `performance` (R40 W2-2): node's replaceable lazy accessor
-//! (`defineReplaceableLazyAttribute` of node's `lib/internal/util.js`) over a small object
-//! with `now()` (hono's timing middleware reads it).
+//! (`defineReplaceableLazyAttribute` of node's `lib/internal/util.js`) over the object of
+//! `node/perf_hooks/performance.rs`, and its `now()`.
 //!
 //! ```text
 //!  globalThis.performance: accessor `get performance` / `set performance` (enumerable,
 //!  configurable), for any receiver; it stays an accessor after a write (node's form)
 //!    get ─► K.mods["ep9:performance"] = { v } ? ─► v (a written value)
-//!          else the object: K.mods["ep9:performance_object"], made at its first use, and kept in v
+//!          else the object, made at its first use, and kept in v
 //!    set ─► K.mods["ep9:performance"] = { v: value }  (so a written undefined is kept)
-//!  the object: no own keys; its prototype has `now` (enumerable, length 0) and
-//!  Symbol.toStringTag "Performance"
-//!    now() ─► `this` is the object (the closure data of `now`), else node's TypeError
-//!             ERR_INVALID_THIS ─► the ms since the runtime started (node/event_target.rs
-//!             host_now, the timeStamp of an Event)
+//!  now() ─► `this` is the object (the closure data of `now`), else node's TypeError
+//!           ERR_INVALID_THIS ─► the ms since the runtime started (node/event_target.rs
+//!           host_now, the timeStamp of an Event)
 //! ```
-//!
-//! node's object has more members (`timeOrigin`, `toJSON`, `mark`, `measure`, ...) and a
-//! `Performance` global: gaps (`docs/plan/notes/mvp-fetch-gaps.md`).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -31,7 +26,7 @@ use std::time::Instant;
 
 use ep9_vm::{
     Args, Cx, ErrorKind, HostForm, HostTable, JsArray, JsObject, JsResult, Local, PropAttrs,
-    PropertyDescriptor, ReadSite, WellKnownSymbol,
+    ReadSite,
 };
 
 use crate::keep;
@@ -47,9 +42,6 @@ thread_local! {
 
 /// The `K.mods` key of the 1-slot record `{ v }` of the global (not a module id).
 const RECORD: &str = "ep9:performance";
-
-/// The `K.mods` key of the object that ep9 makes (not a module id).
-const OBJECT: &str = "ep9:performance_object";
 
 /// Read site for `this.now` in `ShortNow` under T1 (index 22).
 static SITE_PERF_NOW: ReadSite = ReadSite::new(22, "now");
@@ -138,7 +130,7 @@ fn store<'s>(
     cache_value(cx, data, v)
 }
 
-fn proto_table(t: &mut HostTable) {
+fn now_table(t: &mut HostTable) {
     t.method("now", 0, host_perf_now)
         .attrs(PropAttrs::ALL)
         .short::<ShortNow>(0);
@@ -175,8 +167,12 @@ impl HostForm for ShortNow {
     }
 }
 
-/// The performance object: no own keys; its prototype has `now` and the tag.
-fn make<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+/// Defines `now` on the prototype object of `Performance`, for its one object `o`.
+pub(crate) fn define_now<'s>(
+    cx: &mut Cx<'s>,
+    proto: Local<'s, JsObject>,
+    o: Local<'s, JsObject>,
+) -> JsResult<()> {
     if let Some(rt) = crate::state::current() {
         let cur = Rc::downgrade(&rt);
         let start = rt.proc.start;
@@ -191,34 +187,7 @@ fn make<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     } else {
         PERF_CLOCK.set(None);
     }
-    let proto = cx.new_object();
-    let o = cx.new_object_with_proto(proto);
-    cx.define_host_members(proto, proto_table, o)?;
-    let elu = crate::node::event_loop_utilization;
-    let elu = cx.new_builtin_closure(elu, "eventLoopUtilization", 2, Local::undefined());
-    cx.define_property_or_throw(
-        proto,
-        "eventLoopUtilization",
-        PropertyDescriptor::data(elu.into(), true, false, true),
-    )?;
-    let tag = cx.new_string("Performance")?;
-    let sym = cx.well_known_symbol(WellKnownSymbol::TO_STRING_TAG);
-    cx.define_property_or_throw(
-        proto,
-        sym,
-        PropertyDescriptor::data(tag.into(), false, false, true),
-    )?;
-    Ok(o)
-}
-
-/// The performance object, also after a write to the global (`node:perf_hooks` gives it).
-pub(crate) fn object<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    if let Some(o) = keep::mods_get(cx, k, OBJECT)? {
-        return Ok(o);
-    }
-    let o = make(cx)?;
-    keep::mods_set(cx, k, OBJECT, o.into())?;
-    Ok(o.into())
+    cx.define_host_members(proto, now_table, o)
 }
 
 /// The getter of `globalThis.performance` (any receiver).
@@ -245,7 +214,7 @@ fn get_performance<'s>(
         }
         return Ok(v);
     }
-    let o = object(cx, k)?;
+    let o = crate::node::perf_hooks::object(cx, k)?;
     store(cx, data, k, o)?;
     Ok(o)
 }

@@ -40,6 +40,7 @@ ep9_frontend = { path = "../ep9_frontend" }
 ep9_heap = { path = "../ep9_heap" }
 ep9_http = { path = "../ep9_http" }
 ep9_inspector = { path = "../ep9_inspector" }
+ep9_math = { path = "../ep9_math" }
 ep9_napi = { path = "../ep9_napi", optional = true }
 ep9_os = { path = "../ep9_os" }
 ep9_platform = { path = "../ep9_platform" }

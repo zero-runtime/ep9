@@ -220,7 +220,7 @@ fn make_errno_exception<'s>(
 }
 
 /// `P { get constructor } ─► Error.prototype`: the prototype of the errors with an errno.
-pub(super) fn errno_prototype<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+pub(crate) fn errno_prototype<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     kept_item(cx, Item::Errno, |cx| {
         let above = cx.intrinsic(IntrinsicId::ErrorPrototype);
         let proto = cx.new_object_with_proto(above);

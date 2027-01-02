@@ -815,7 +815,7 @@ pub(crate) fn import_hook(
         loader.custom.import = None;
     }
     // No hook was ever there, or `node:vm` refuses the imports of this script.
-    if !rt.module_hooks.get() || rt.refused.borrow().as_deref() == Some(referrer) {
+    if !rt.module_hooks.get() || crate::node::vm::refused_import(referrer).is_some() {
         return check_specifier(cx, specifier);
     }
     let k = keep::of_global(cx)?;

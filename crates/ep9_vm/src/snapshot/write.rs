@@ -101,6 +101,7 @@ fn check_state(iso: &Isolate) -> Result<(), String> {
         native_limit: _,
         stack_trace_limit: _,
         compiler: _,
+        global_hooks: _, // (an image has one realm)
         terminate: _,
         interrupt_requests: _,
         id: _,

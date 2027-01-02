@@ -209,10 +209,10 @@ fn extract_data<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Data<'s>> {
         return Err(super::broken_keep(cx));
     };
     let ctor = cx.get(obj, "DOMException")?;
-    let data = ctor
-        .as_function()
-        .filter(|f| cx.runs_host(*f, construct))
-        .and_then(|f| Data::from(cx.closure_data(f)));
+    let data = match ctor.as_function() {
+        Some(f) if keep::runs_host_main(cx, f, construct)? => Data::from(cx.closure_data(f)),
+        _ => None,
+    };
     match data {
         Some(d) => Ok(d),
         None => Err(super::broken_keep(cx)),

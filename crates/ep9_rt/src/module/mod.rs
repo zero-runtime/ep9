@@ -1241,6 +1241,9 @@ impl Hooks {
 
     /// `resolve(referrer, specifier)`.
     pub(crate) fn resolve(&self, referrer: &str, specifier: &str) -> Result<String, String> {
+        if let Some(e) = crate::node::vm::refused_import(referrer) {
+            return Err(self.fail(e));
+        }
         let found = self.loader.borrow_mut().resolve(referrer, specifier);
         match found {
             // (The characters of a URL that are escaped there are ASCII then.)

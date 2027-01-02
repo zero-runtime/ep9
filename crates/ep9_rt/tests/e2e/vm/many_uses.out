@@ -1,0 +1,24 @@
+200 58 200
+undefined10
+10 SyntaxError undefined Identifier 'lex' has already been declared TypeError undefined Assignment to constant variable. SyntaxError undefined Identifier 'lex' has already been declared undefined false function
+[ 1, 5, true, 'undefined' ]
+[ 1, 9, false, false, [ 'z' ] ]
+[ 'z', 'inherited' ] 2
+false TypeError undefined Cannot read properties of null (reading 'x') true false { a: [ 1, Map(1) { 1 => 2 } ] } true
+[ false, 'TypeError', true ]
+{"codeGeneration":{"strings":false}} [
+  'EvalError undefined Code generation from strings disallowed for this context',
+  'EvalError undefined Code generation from strings disallowed for this context'
+]
+{"codeGeneration":{"wasm":false}} [ 2, 2 ]
+{"name":"nm","origin":"http://a"} [ 2, 2 ]
+{"microtaskMode":"x"} TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 'x'
+{"name":1} TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type number (1)
+{"origin":1} TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type number (1)
+{"codeGeneration":1} TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type number (1)
+{"codeGeneration":{"strings":1}} TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type number (1)
+null TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+1 TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1) TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1) false true
+true true
+true true 1 1 undefined

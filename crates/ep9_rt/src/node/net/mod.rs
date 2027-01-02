@@ -75,6 +75,7 @@ use ep9_vm::{Args, Cx, HostFn, HostTable, JsArray, JsFunction, JsKey, JsObject, 
 
 pub(super) use address::{ip_version, parse_ip, text_of, text_of_ip, version_of, with_port};
 pub(super) use blocklist::check_text as is_blocked;
+pub(crate) use blocklist::{BlockLists, SharedBlockList};
 pub(crate) use handle::{active, closed, deliver};
 pub(super) use handle::{
     consume, id_of, make_tls_classes, new_client, of_stream, release, secure, stream_ended,
@@ -87,6 +88,58 @@ use crate::state::Shared;
 
 /// The record of this module among the modules: no id of a module.
 pub(super) const RECORD: &str = "ep9:net";
+
+/// Serialized data for `net.BlockList` and `net.SocketAddress` across `structuredClone` / `postMessage`.
+pub(crate) enum ClonedNet {
+    BlockList(SharedBlockList),
+    SocketAddress {
+        ip: std::net::IpAddr,
+        port: u16,
+        flow: u32,
+    },
+}
+
+/// Captures a `net.BlockList` or `net.SocketAddress` for `structuredClone` / `postMessage`.
+pub(crate) fn to_wire<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    o: Local<'s, JsObject>,
+    private: bool,
+) -> JsResult<Option<ClonedNet>> {
+    if !private {
+        return Ok(None);
+    }
+    let Some(n) = N::loaded(cx, k)? else {
+        return Ok(None);
+    };
+    if let Some(shared) = blocklist::to_clone(cx, n, o.into())? {
+        return Ok(Some(ClonedNet::BlockList(shared)));
+    }
+    if let Some((ip, port, flow)) = address::to_clone(cx, n, o.into())? {
+        return Ok(Some(ClonedNet::SocketAddress { ip, port, flow }));
+    }
+    Ok(None)
+}
+
+/// Rebuilds a `net.BlockList` or `net.SocketAddress` in the receiving realm.
+pub(crate) fn from_wire<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    item: &ClonedNet,
+) -> JsResult<Local<'s>> {
+    let n = match N::loaded(cx, k)? {
+        Some(n) => n,
+        None => {
+            get(cx, k, "node:net")?;
+            N::loaded(cx, k)?
+                .ok_or_else(|| cx.throw_type_error("ep9_rt: node:net record is missing"))?
+        }
+    };
+    match item {
+        ClonedNet::BlockList(shared) => blocklist::from_clone(cx, n, shared),
+        ClonedNet::SocketAddress { ip, port, flow } => address::from_clone(cx, n, ip, *port, *flow),
+    }
+}
 
 /// The address of the text `ip` with `port`.
 pub(super) fn socket_address(ip: &str, port: u16) -> Option<std::net::SocketAddr> {
@@ -372,6 +425,17 @@ pub(super) fn define<'s>(
     v: impl Into<Local<'s>>,
 ) -> JsResult<()> {
     cx.create_data_property_or_throw(o, key, v.into())
+}
+
+/// Tells `node:diagnostics_channel` the object `parts` on the channel `name`, if somebody listens there.
+pub(super) fn tell<'s>(cx: &mut Cx<'s>, name: &str, parts: &[(&str, Local<'s>)]) -> JsResult<()> {
+    super::diagnostics_channel::tell(cx, name, |cx| {
+        let o = cx.new_object();
+        for (key, v) in parts {
+            define(cx, o, key, *v)?;
+        }
+        Ok(o.into())
+    })
 }
 
 /// `{ ...from }`.

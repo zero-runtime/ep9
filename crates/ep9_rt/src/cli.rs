@@ -155,8 +155,8 @@ clearImmediate, queueMicrotask, process, console, Ep9.serve({{ fetch, port, host
 print(...args), gc(); require in CommonJS modules. Built-in modules: node:assert, node:buffer,
 node:child_process, node:cluster, node:console, node:crypto, node:dgram, node:events, node:fs,
 node:fs/promises, node:https, node:module, node:os, node:path, node:perf_hooks, node:process, node:readline,
-node:readline/promises, node:stream, node:test, node:timers, node:tls, node:tty, node:url, node:util, node:v8
-(startupSnapshot), node:vm.
+node:readline/promises, node:stream, node:test, node:timers, node:tls, node:tty, node:url, node:util, node:v8,
+node:vm, node:worker_threads.
 {extra}"
     )
 }

@@ -131,6 +131,16 @@ impl<'s> FlowState<'s> {
         self.put(cx, ITEMS + i, v);
     }
 
+    /// The state as a value, for a function that has it as its closure data.
+    pub(crate) fn record(self) -> Local<'s, JsArray> {
+        self.0
+    }
+
+    /// The state of [`FlowState::record`].
+    pub(crate) fn of_record(record: Local<'s, JsArray>) -> FlowState<'s> {
+        FlowState(record)
+    }
+
     /// The `this` of the call that began the flow.
     pub(crate) fn this(self, cx: &Cx<'s>) -> Local<'s> {
         self.at(cx, 2)

@@ -1,0 +1,88 @@
+MIME "text/html" [ 'text', 'html', 'text/html', 'text/html', '"text/html"', [], MIMEType {} ]
+MIME " text/HTML ; Charset=UTF-8 " [ 'text', 'html', 'text/html', 'text/html;charset=UTF-8', '"text/html;charset=UTF-8"', [ [ 'charset', 'UTF-8' ] ], MIMEType {} ]
+MIME "text/html;charset=\"a b\"" [ 'text', 'html', 'text/html', 'text/html;charset="a b"', '"text/html;charset=\\"a b\\""', [ [ 'charset', 'a b' ] ], MIMEType {} ]
+MIME "text/html;charset=\"a\\\"b\"" [ 'text', 'html', 'text/html', 'text/html;charset="a\\"b"', '"text/html;charset=\\"a\\\\\\"b\\""', [ [ 'charset', 'a"b' ] ], MIMEType {} ]
+MIME "text/html;charset=\"unclosed" [ 'text', 'html', 'text/html', 'text/html;charset=unclosed', '"text/html;charset=unclosed"', [ [ 'charset', 'unclosed' ] ], MIMEType {} ]
+MIME "text/html;a=1;a=2;b" [ 'text', 'html', 'text/html', 'text/html;a=1', '"text/html;a=1"', [ [ 'a', '1' ] ], MIMEType {} ]
+MIME "text/html;=x;;;c=3" [ 'text', 'html', 'text/html', 'text/html;c=3', '"text/html;c=3"', [ [ 'c', '3' ] ], MIMEType {} ]
+MIME "text" TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a type in "text" is invalid
+MIME "/x" TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a type in "/x" is invalid
+MIME "text/" TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a subtype in "text/" is invalid
+MIME "te xt/html" TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a type in "te xt/html" is invalid at 2
+MIME "text/ht ml" TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a subtype in "text/ht ml" is invalid at 2
+MIME "text/html;é=1" [ 'text', 'html', 'text/html', 'text/html', '"text/html"', [], MIMEType {} ]
+MIME "text/html;a=é" [ 'text', 'html', 'text/html', 'text/html;a="é"', '"text/html;a=\\"é\\""', [ [ 'a', 'é' ] ], MIMEType {} ]
+MIME "text/html;a=\"é\"" [ 'text', 'html', 'text/html', 'text/html;a="é"', '"text/html;a=\\"é\\""', [ [ 'a', 'é' ] ], MIMEType {} ]
+MIME "text/html;a=Ā" [ 'text', 'html', 'text/html', 'text/html', '"text/html"', [], MIMEType {} ]
+MIME "" TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a type in "" is invalid
+MIME "*/*" [ '*', '*', '*/*', '*/*', '"*/*"', [], MIMEType {} ]
+MIME "a/b;c=" [ 'a', 'b', 'a/b', 'a/b', '"a/b"', [], MIMEType {} ]
+MIME "a/b;c=\"\"" [ 'a', 'b', 'a/b', 'a/b;c=""', '"a/b;c=\\"\\""', [ [ 'c', '' ] ], MIMEType {} ]
+MIME "a/b;c=\"x\"y;d=1" [ 'a', 'b', 'a/b', 'a/b;c=x;d=1', '"a/b;c=x;d=1"', [ [ 'c', 'x' ], [ 'd', '1' ] ], MIMEType {} ]
+MIME "a/b; c = d" [ 'a', 'b', 'a/b', 'a/b', '"a/b"', [], MIMEType {} ]
+MIME "a/b;c=d e" [ 'a', 'b', 'a/b', 'a/b;c="d e"', '"a/b;c=\\"d e\\""', [ [ 'c', 'd e' ] ], MIMEType {} ]
+MIME "application/json;charset=utf-8;q=\"1,2\"" [ 'application', 'json', 'application/json', 'application/json;charset=utf-8;q="1,2"', '"application/json;charset=utf-8;q=\\"1,2\\""', [ [ 'charset', 'utf-8' ], [ 'q', '1,2' ] ], MIMEType {} ]
+MIME "x/y;a=\"\\\\\"" [ 'x', 'y', 'x/y', 'x/y;a="\\\\"', '"x/y;a=\\"\\\\\\\\\\""', [ [ 'a', '\\' ] ], MIMEType {} ]
+MIME "X/Y+Z" [ 'x', 'y+z', 'x/y+z', 'x/y+z', '"x/y+z"', [], MIMEType {} ]
+M none TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a type in "undefined" is invalid
+M sym TypeError undefined Cannot convert a Symbol value to a string
+M call TypeError undefined Class constructor MIMEType cannot be invoked without 'new'
+M obj 'a/b'
+set typeX 'x/plain;a=1'
+set typea b TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a type in "a b" is invalid at 1
+set type TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a type in "" is invalid
+set subtypeY+z 'x/y+z;a=1'
+set subtype/ TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a subtype in "/" is invalid at 0
+set subtype5 'x/5;a=1'
+set essencea/b 'x/5;a=1'
+set params1 'x/5;a=1'
+p [ '1', '1', true, false, [ 'a' ], [ '1' ], [ [ 'a', '1' ] ], 'a=1', 'a=1', MIMEParams {} ]
+pset ["b","2"] 'a=1;b=2'
+pset ["c d","1"] TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a parameter name in "c d" is invalid at 1
+pset ["","1"] TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a parameter name in "" is invalid
+pset ["e","\n"] TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a parameter value in "
+" is invalid at 0
+pset ["f","x y"] 'a=1;b=2;f="x y"'
+pset ["g","\"q\\"] 'a=1;b=2;f="x y";g="\\"q\\\\"'
+pset ["h",""] 'a=1;b=2;f="x y";g="\\"q\\\\";h=""'
+pset ["i","é"] 'a=1;b=2;f="x y";g="\\"q\\\\";h="";i="é"'
+pset ["j","Ā"] TypeError ERR_INVALID_MIME_SYNTAX The MIME syntax for a parameter value in "Ā" is invalid at 0
+pset ["k"] 'a=1;b=2;f="x y";g="\\"q\\\\";h="";i="é";k=undefined'
+pset [] 'a=1;b=2;f="x y";g="\\"q\\\\";h="";i="é";k=undefined;undefined=undefined'
+pset ["l",null] 'a=1;b=2;f="x y";g="\\"q\\\\";h="";i="é";k=undefined;undefined=undefined;l=undefined'
+pset ["M","N"] 'a=1;b=2;f="x y";g="\\"q\\\\";h="";i="é";k=undefined;undefined=undefined;l=undefined;m=N'
+pdel [ undefined, undefined, 'b=2;f="x y";g="\\"q\\\\";h="";i="é";k=undefined;undefined=undefined;l=undefined;m=N' ]
+pcall TypeError undefined Class constructor MIMEParams cannot be invoked without 'new'
+pnew ''
+pget0 'undefined'
+bad TypeError undefined Receiver must be an instance of class MIMEParams
+protos [
+  [ 'constructor', 'type', 'subtype', 'essence', 'params', 'toString', 'toJSON' ],
+  [
+    'constructor', 'delete',
+    'get',         'has',
+    'set',         'entries',
+    'keys',        'values',
+    'toString',    'toJSON'
+  ],
+  1,
+  0,
+  'MIMEType'
+]
+text/plain;a=1;b="x y" a=1;b="x y" text/plain
+text/plain;a=1;b="x y" a=1;b="x y" text/plain
+image/plain;a=1;b="x y" a=1;b="x y" image/plain
+image/png;a=1;b="x y" a=1;b="x y" image/png
+image/png;a=2;b="x y" a=2;b="x y" image/png
+image/png;a=2;b="x y" a=2;b="x y" image/png
+image/png;a=2 a=2 image/png
+image/png  image/png
+image/png  image/png
+image/png;q="" q="" image/png
+x/png;q="" q="" x/png
+The MIME syntax for a type in " " is invalid at 0
+x/png;q="" q="" x/png
+The MIME syntax for a parameter value in "
+" is invalid at 0
+x/png;q="" q="" x/png
+a/b {"e":"a/b"} true

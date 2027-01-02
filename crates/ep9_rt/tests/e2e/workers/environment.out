@@ -1,0 +1,15 @@
+[6,["1","null","x","Symbol(q)"],["--no-warnings"]]
+["5","undefined","w",3]
+true
+shared 1
+"x"
+"own"
+shared
+[{"x":1},null,true,false,"WorkerThread",4]
+["chdir ERR_WORKER_UNSUPPORTED_OPERATION process.chdir() is not supported in workers","abort ERR_WORKER_UNSUPPORTED_OPERATION process.abort() is not supported in workers","umask number","ERR_WORKER_UNSUPPORTED_OPERATION","title"]
+["undefined",null,"function",false,true,true]
+"u"
+1
+5
+{"a":{},"d":"1970-01-01T00:00:00.000Z","e":"x"}
+true

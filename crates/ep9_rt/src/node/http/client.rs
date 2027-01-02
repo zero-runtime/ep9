@@ -54,12 +54,14 @@ use ep9_vm::{
 use super::super::diagnostics_channel::tell;
 use super::super::errors::{self, Code, validate};
 use super::super::inspect::copy_data_properties;
+use super::super::perf_hooks::{self, Type};
 use super::super::{get as module, shared};
 use super::common::{self, is_token_text, with_text};
 use super::outgoing::{self, assertion, keys_of};
 use super::{
     H, It, Nm, agent, at, at_if, bound, call, closure, define, fill, function, is_on, keep_fields,
-    keep_of, make_class, methods, not_built, parser, proxy, put, read, send, this_of, tick,
+    keep_of, make_class, methods, not_built, parser, perf_answer, perf_part, proxy, put, read,
+    send, this_of, tick,
 };
 
 not_built! {
@@ -1092,6 +1094,32 @@ fn set_path_steps<'s>(cx: &mut Cx<'s>, h: H<'s>, this: Local<'s>, args: Args<'s>
 /// `_finish()`: all is written.
 fn finish_steps<'s>(cx: &mut Cx<'s>, h: H<'s>, this: Local<'s>, args: Args<'s>) -> Nil<'s> {
     outgoing::finish_steps(cx, h, this, args)?;
+    perf_hooks::start(cx, this, ("HttpClient", Type::Http), |cx| {
+        let path = at(cx, h, this, Nm::Path)?;
+        let url = if is_on(cx, h, this, It::KProxyRewritten)? {
+            path
+        } else {
+            let (protocol, host) = (
+                at(cx, h, this, Nm::Protocol)?,
+                at(cx, h, this, It::KAuthority)?,
+            );
+            let mut url = cx.to_string(protocol)?;
+            let slashes = cx.new_string("//")?;
+            for part in [slashes.into(), host, path] {
+                let part = cx.to_string(part)?;
+                url = cx.string_concat(url, part)?;
+            }
+            url.into()
+        };
+        let f = read(cx, this, "getHeaders")?;
+        let headers = cx.call(f, this, &[])?;
+        let method = at(cx, h, this, Nm::Method)?;
+        perf_part(
+            cx,
+            "req",
+            [("method", method), ("url", url), ("headers", headers)],
+        )
+    })?;
     tell_request(cx, "http.client.request.start", this)?;
     Ok(Local::undefined())
 }
@@ -1856,6 +1884,11 @@ fn parser_incoming_steps<'s>(
     {
         put(cx, h, req, Nm::ShouldKeepAlive, Local::boolean(false))?;
     }
+    perf_hooks::stop(cx, req, Type::Http, |cx, o| {
+        let headers = at(cx, h, res, Nm::Headers)?;
+        let message = at(cx, h, res, Nm::StatusMessage)?;
+        perf_answer(cx, o, [status, message, headers])
+    })?;
     tell(cx, "http.client.response.finish", |cx| {
         let o = cx.new_object();
         define(cx, o, "request", req)?;

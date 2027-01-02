@@ -20,6 +20,7 @@ use std::sync::Arc;
 use super::flags::{ALIASES, ENGINE, FLAGS, Flag, Kind};
 use super::{Front, parse_with};
 use crate::node::TestOptions;
+use crate::node::worker::exec_argv;
 use crate::options::{Entry, EntryKind, RuntimeOptions};
 
 /// node's status for a command line that it does not take (`ExitCode::kInvalidCommandLineArgument`).
@@ -381,6 +382,47 @@ impl NodeOptions {
                 }
             }
         }
+    }
+
+    /// The options of a worker with its own `execArgv` or `env` (`Worker::New` of src/node_worker.cc).
+    /// `worker/exec_argv.rs` has validated both. Per-process options always stay as in the parent process.
+    pub(crate) fn of_worker(&self, args: &[String], env: &[(String, String)]) -> NodeOptions {
+        let of_process = |name: &str| {
+            exec_argv::is_of_process(name) || flag(name).is_some_and(|f| f.1 == Kind::Engine)
+        };
+        let mut node = NodeOptions {
+            argv0: self.argv0.clone(),
+            ..NodeOptions::default()
+        };
+        for (var, flag_name) in [
+            ("NODE_PENDING_DEPRECATION", "--pending-deprecation"),
+            ("NODE_PRESERVE_SYMLINKS", "--preserve-symlinks"),
+            ("NODE_PRESERVE_SYMLINKS_MAIN", "--preserve-symlinks-main"),
+            ("NODE_USE_ENV_PROXY", "--use-env-proxy"),
+            ("NODE_USE_SYSTEM_CA", "--use-system-ca"),
+        ] {
+            if env.iter().any(|(name, value)| name == var && value == "1") {
+                node.put(flag_name, Setting::On(true));
+            }
+        }
+        if let Some((_, file)) = env
+            .iter()
+            .find(|(name, value)| name == "NODE_REDIRECT_WARNINGS" && !value.is_empty())
+        {
+            node.put("--redirect-warnings", Setting::Text(file.clone()));
+        }
+        if let Some((_, text)) = env.iter().find(|(name, _)| name == "NODE_OPTIONS") {
+            let _ = node.read_env(text);
+        }
+        let mut rest: VecDeque<String> = args.iter().cloned().collect();
+        while let Ok(Step::Taken | Step::Other(_)) = node.step(&mut rest, false) {}
+        node.set.retain(|(name, _)| !of_process(name));
+        for (name, val) in &self.set {
+            if of_process(name) {
+                node.set.push((*name, val.clone()));
+            }
+        }
+        node
     }
 
     /// Reads `NODE_OPTIONS`.

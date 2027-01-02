@@ -18,8 +18,8 @@
 //!                   no ─► a direct write    yes, or the direct write failed ─► hooks.console: the stream
 //! ```
 //!
-//! All threads of a program write stdout and stderr through one [`Queue`] for each ([`Outs`]), so no text cuts
-//! the text of another thread, and what a worker wrote goes out also after the end of the worker.
+//! What a worker writes goes to its parent (`node/worker/stdio.rs`). A file number that it opens as a stream itself
+//! has one [`Queue`] for all threads of a program ([`Outs`]), so no text cuts the text of another thread.
 //!
 //! The end of the process waits for the writes that wait ([`finish`]), as long as the reader takes some of
 //! them: node drops them at `process.exit()` and after the event `exit`.
@@ -441,6 +441,18 @@ impl State {
         self.last.get() != 0
     }
 
+    /// The text of a worker can go past the stream of stdout (1) or stderr (2): nobody has made that, and the
+    /// reader of the file takes what comes.
+    pub(super) fn takes_directly(&self, rt: &Shared, fd: i32) -> bool {
+        place(&self.made, fd).get().is_none()
+            && (rt.workers.is_worker() || !self.writer(fd).waits())
+    }
+
+    /// Writes the text of a worker there. (An error is the end of the reader: nobody misses the bytes.)
+    pub(super) fn write_directly(&self, rt: &Shared, fd: i32, bytes: &[u8]) {
+        let _ = write_direct(rt, fd, bytes);
+    }
+
     /// `process` was made.
     pub(super) fn process_made(&self) {
         self.process.set(true);
@@ -840,7 +852,11 @@ pub(super) fn write_file_chunk<'s>(
 /// The end of the run, while JS can still run: a stream gives its file one write at a time, and the others wait
 /// in JS. They go to the list of the thread here, so that [`settle`] sees them. Their callbacks do not run.
 pub(crate) fn hand_over<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
-    let made = shared(cx)?.stdio.made.iter().any(|m| m.get().is_some());
+    let rt = shared(cx)?;
+    let made = rt.stdio.made.iter().any(|m| m.get().is_some());
+    if made && rt.workers.is_worker() {
+        return super::worker::stdio::flush(cx, k);
+    }
     if made && let Some(f) = keep::hook(cx, k, "handOver")? {
         cx.call(f, Local::undefined(), &[])?;
     }
@@ -1032,6 +1048,9 @@ pub(super) fn record_made_stream(rt: &Shared, fd: i32) {
 /// A write of the console past the stream. `Err`: the stream has to try it, and gives its error as node
 /// does (a program that logs to a closed pipe ends).
 fn write_direct(rt: &Shared, fd: i32, bytes: &[u8]) -> Result<(), Error> {
+    if super::worker::stdio::print(rt, fd, bytes) {
+        return Ok(());
+    }
     match kind_of(rt, fd) {
         FdKind::Pipe | FdKind::Tcp if !cfg!(windows) => {
             if !rt.stdio.writer(fd).join(bytes) {

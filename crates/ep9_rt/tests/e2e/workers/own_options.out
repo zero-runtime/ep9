@@ -1,0 +1,38 @@
+0 x in 0
+x in 1
+plain ["--stack-trace-limit=5","--no-deprecation","-r","./lib/pre_x.cjs","--unhandled-rejections=none"] 5 true [ './lib/pre_x.cjs' ]
+exit 0
+x in 2
+env ["--stack-trace-limit=5","--no-deprecation","-r","./lib/pre_x.cjs","--unhandled-rejections=none"] 5 true [ './lib/pre_x.cjs' ]
+exit 0
+x in 3
+NODE_OPTIONS ["--stack-trace-limit=5","--no-deprecation","-r","./lib/pre_x.cjs","--unhandled-rejections=none"] 5 true [ './lib/pre_x.cjs' ]
+exit 0
+none [] 5 undefined []
+error Error nobody has me
+exit 1
+y in 5
+own ["--no-deprecation","--import","./lib/pre_y.mjs","--unhandled-rejections=warn","--no-warnings"] 5 true []
+exit 0
+x in 6
+both ["--unhandled-rejections=none"] 5 undefined [ './lib/pre_x.cjs' ]
+exit 0
+message es
+ exit 0
+message es
+--input-type=module-typescript exit 0
+error SyntaxError Cannot use import statement outside a mo
+--input-type=commonjs-typescript exit 1
+error SyntaxError Cannot use import statement outside a mo
+--input-type=commonjs exit 1
+error SyntaxError Missing initializer in const declaration
+--no-strip-types exit 1
+message common
+ exit 0
+message common
+--input-type=commonjs-typescript exit 0
+error SyntaxError Missing initializer in const declaration
+--input-type=commonjs exit 1
+error SyntaxError Missing initializer in const declaration
+--no-strip-types exit 1
+ 

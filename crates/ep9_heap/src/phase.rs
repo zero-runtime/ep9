@@ -54,6 +54,9 @@
 //! `promoted_bytes / young_bytes` is a low bound: each GC can count up to about 3 holes (the
 //! main, overflow and shape TLABs) that no cell used.
 //!
+//! The log ([`set_gc_log`], [`take_gc_log`]) has a switch of its own: one [`GcRecord`] for each GC, for a host that
+//! reports each one (the `gc` entries of node's `PerformanceObserver`, `v8.GCProfiler`).
+//!
 //! OFF cost: one thread-local read per GC and one per lazily swept page. The checks sit in
 //! code under `#[inline(never)]` functions (`Heap::collect_at`, `Heap::alloc_slow`,
 //! `Inner::sweep_from_job`), and no struct of the heap changes. ON cost: 6 `Instant::now` per
@@ -180,10 +183,32 @@ impl GcPhaseStats {
     }
 }
 
+/// One GC of this thread (module doc, the log).
+#[derive(Clone, Copy, Debug)]
+pub struct GcRecord {
+    pub minor: bool,
+    pub start: Instant,
+    pub pause: Duration,
+    /// Bytes handed out to allocation since the GC before.
+    pub young_bytes: u64,
+    /// Bytes the GC traced.
+    pub marked_bytes: u64,
+    /// The bytes in use before it and after it, and what the heap has from the system.
+    pub used_before: u64,
+    pub used_after: u64,
+    pub committed: u64,
+}
+
+/// The most records that the log keeps for a host that does not take them.
+const MOST_RECORDS: usize = 4096;
+
 std::thread_local! {
     /// The switch of this thread (off by default). Read once per GC and once per lazily swept
     /// page.
     static ON: Cell<bool> = const { Cell::new(false) };
+    /// The switch of the log and its records.
+    static LOG_ON: Cell<bool> = const { Cell::new(false) };
+    static LOG: RefCell<Vec<GcRecord>> = const { RefCell::new(Vec::new()) };
     /// The record of this thread.
     static STATS: RefCell<GcPhaseStats> = const { RefCell::new(GcPhaseStats::ZERO) };
 }
@@ -199,6 +224,19 @@ pub fn set_gc_phase_stats(on: bool) {
         }
         s.on = on;
     });
+}
+
+/// Turns this thread's GC log on or off. Off: its records go.
+pub fn set_gc_log(on: bool) {
+    LOG_ON.set(on);
+    if !on {
+        LOG.take();
+    }
+}
+
+/// The records of the GCs since the last call, the oldest first.
+pub fn take_gc_log() -> Vec<GcRecord> {
+    LOG.take()
 }
 
 /// A copy of this thread's GC phase record.
@@ -222,7 +260,7 @@ pub(crate) struct Clock {
 impl Clock {
     /// Starts a GC in the `pre` phase.
     pub(crate) fn start() -> Clock {
-        let times = ON.get().then(|| {
+        let times = (ON.get() || LOG_ON.get()).then(|| {
             let t = Instant::now();
             (t, t)
         });
@@ -263,7 +301,27 @@ impl Clock {
         let now = Instant::now();
         let i = self.cur as usize;
         self.ns[i] = self.ns[i].saturating_add(nanos(now.saturating_duration_since(last)));
-        let pause = nanos(now.saturating_duration_since(t0));
+        let pause = now.saturating_duration_since(t0);
+        if LOG_ON.get() {
+            LOG.with_borrow_mut(|log| {
+                if log.len() < MOST_RECORDS {
+                    log.push(GcRecord {
+                        minor,
+                        start: t0,
+                        pause,
+                        young_bytes: young as u64,
+                        marked_bytes: marked as u64,
+                        used_before: 0,
+                        used_after: 0,
+                        committed: 0,
+                    });
+                }
+            });
+        }
+        if !ON.get() {
+            return;
+        }
+        let pause = nanos(pause);
         STATS.with_borrow_mut(|s| {
             let k = if minor { &mut s.minor } else { &mut s.major };
             k.gcs = k.gcs.saturating_add(1);
@@ -275,6 +333,19 @@ impl Clock {
             k.young_bytes = k.young_bytes.saturating_add(young as u64);
             k.marked_bytes = k.marked_bytes.saturating_add(marked as u64);
             k.promoted_bytes = k.promoted_bytes.saturating_add(promoted as u64);
+        });
+    }
+}
+
+/// The sizes of the heap for the last record of the log.
+pub(crate) fn log_sizes(before: usize, after: usize, committed: usize) {
+    if LOG_ON.get() {
+        LOG.with_borrow_mut(|log| {
+            if let Some(r) = log.last_mut() {
+                r.used_before = before as u64;
+                r.used_after = after as u64;
+                r.committed = committed as u64;
+            }
         });
     }
 }
@@ -319,6 +390,31 @@ mod tests {
             marked_bytes: base + 9,
             promoted_bytes: base + 10,
         }
+    }
+
+    /// The log has one record for each GC while it is on, and its switch leaves the sums alone.
+    #[test]
+    fn log_of_collections() {
+        set_gc_phase_stats(false);
+        set_gc_log(true);
+        for minor in [true, false] {
+            let mut c = Clock::start();
+            c.enter(GcPhase::Sweep);
+            c.finish(minor, 10, 20, 5);
+        }
+        let log = take_gc_log();
+        assert_eq!(
+            log.iter()
+                .map(|r| (r.minor, r.young_bytes, r.marked_bytes))
+                .collect::<Vec<_>>(),
+            [(true, 10, 20), (false, 10, 20)]
+        );
+        assert!(log[1].start >= log[0].start);
+        assert!(take_gc_log().is_empty());
+        assert!(!gc_phase_stats().on);
+        set_gc_log(false);
+        Clock::start().finish(true, 1, 1, 1);
+        assert!(take_gc_log().is_empty());
     }
 
     /// T6: the exact text of the print form.

@@ -79,42 +79,39 @@ const D_K_OWNER: u64 = 5;
 const D_K_TIMEOUT: u64 = 6;
 const D_K_BYTES_READ: u64 = 7;
 const D_K_BYTES_WRITTEN: u64 = 8;
-// Private names (LibuvStreamWrap & WritableWorkerStdio)
+// Private names of LibuvStreamWrap
 const D_P_ID: u64 = 9;
 const D_P_REFED: u64 = 10;
 const D_P_WRITES: u64 = 11;
 const D_P_QUEUE_SIZE: u64 = 12;
 const D_P_SHUT: u64 = 13;
-const D_P_WORKER_HANDLE: u64 = 14;
 // Cached closures / objects (built lazily)
-const D_NOOP: u64 = 15;
-const D_ON_READABLE_END: u64 = 16;
-const D_ON_STREAM_READ: u64 = 17;
-const D_WRITE_AFTER_FIN: u64 = 18;
-const D_SYNC_WRITE: u64 = 19;
-const D_DUMMY_DESTROY: u64 = 20;
-const D_EMIT_CLOSE_NT: u64 = 21;
+const D_NOOP: u64 = 14;
+const D_ON_READABLE_END: u64 = 15;
+const D_ON_STREAM_READ: u64 = 16;
+const D_WRITE_AFTER_FIN: u64 = 17;
+const D_SYNC_WRITE: u64 = 18;
+const D_DUMMY_DESTROY: u64 = 19;
+const D_EMIT_CLOSE_NT: u64 = 20;
 // Lazy classes & modules
-const D_FAST_WRITES: u64 = 22;
-const D_WRAP_CLASS: u64 = 23;
-const D_PIPE_CLASS: u64 = 24;
-const D_TTY_CLASS: u64 = 25;
-const D_SOCKET_CLASS: u64 = 26;
-const D_READ_STREAM_CLASS: u64 = 27;
-const D_WRITE_STREAM_CLASS: u64 = 28;
-const D_SYNC_WRITE_CLASS: u64 = 29;
-const D_FILE_READ_CLASS: u64 = 30;
-const D_WORKER_WRITABLE_CLASS: u64 = 31;
-const D_WORKER_READABLE_CLASS: u64 = 32;
-const D_TTY_EXPORTS: u64 = 33;
-const D_DUPLEX_CLASS: u64 = 34;
-const D_DUPLEX_PROTO: u64 = 35;
-const D_READABLE_CLASS: u64 = 36;
-const D_WRITABLE_CLASS: u64 = 37;
-const D_COLORS_MOD: u64 = 38;
-const D_GET_COLOR_DEPTH: u64 = 39;
-const D_HAS_COLORS: u64 = 40;
-const D_SLOTS: usize = 41;
+const D_FAST_WRITES: u64 = 21;
+const D_WRAP_CLASS: u64 = 22;
+const D_PIPE_CLASS: u64 = 23;
+const D_TTY_CLASS: u64 = 24;
+const D_SOCKET_CLASS: u64 = 25;
+const D_READ_STREAM_CLASS: u64 = 26;
+const D_WRITE_STREAM_CLASS: u64 = 27;
+const D_SYNC_WRITE_CLASS: u64 = 28;
+const D_FILE_READ_CLASS: u64 = 29;
+const D_TTY_EXPORTS: u64 = 30;
+const D_DUPLEX_CLASS: u64 = 31;
+const D_DUPLEX_PROTO: u64 = 32;
+const D_READABLE_CLASS: u64 = 33;
+const D_WRITABLE_CLASS: u64 = 34;
+const D_COLORS_MOD: u64 = 35;
+const D_GET_COLOR_DEPTH: u64 = 36;
+const D_HAS_COLORS: u64 = 37;
+const D_SLOTS: usize = 38;
 
 // ---- Record, property & HostTable helpers --------------------------------------------------------
 
@@ -2817,118 +2814,6 @@ fn file_read_stream_read_steps<'s>(
     Ok(Local::undefined())
 }
 
-// ---- Worker stdio streams ------------------------------------------------------------------------
-
-#[cold]
-fn worker_writable_table(t: &mut HostTable) {
-    t.file(FILE_STDIO);
-    t.class("WritableWorkerStdio", 0, worker_writable_ctor);
-    add_plain_method(t, "_write", 3, PropAttrs::METHOD, worker_writable_write);
-}
-
-#[cold]
-fn worker_readable_table(t: &mut HostTable) {
-    t.file(FILE_STDIO);
-    t.class("ReadableWorkerStdio", 0, worker_readable_ctor);
-    add_plain_method(t, "_read", 0, PropAttrs::METHOD, noop_fn);
-}
-
-fn ensure_worker_writable_class<'s>(
-    cx: &mut Cx<'s>,
-    data: Local<'s, JsArray>,
-) -> JsResult<Local<'s, JsFunction>> {
-    ensure_stream_subclass(
-        cx,
-        data,
-        D_WORKER_WRITABLE_CLASS,
-        D_WRITABLE_CLASS,
-        "Writable",
-        worker_writable_table,
-    )
-}
-
-fn ensure_worker_readable_class<'s>(
-    cx: &mut Cx<'s>,
-    data: Local<'s, JsArray>,
-) -> JsResult<Local<'s, JsFunction>> {
-    ensure_stream_subclass(
-        cx,
-        data,
-        D_WORKER_READABLE_CLASS,
-        D_READABLE_CLASS,
-        "Readable",
-        worker_readable_table,
-    )
-}
-
-fn worker_writable_ctor<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    if !nt.is_object() {
-        return Err(cx.throw_type_error(
-            "Class constructor WritableWorkerStdio cannot be invoked without 'new'",
-        ));
-    }
-    let opts = cx.new_object();
-    def_s(cx, opts, "decodeStrings", Local::boolean(false))?;
-    cx.construct_super(args.callee(), &[opts.into()], nt)
-        .map(Into::into)
-}
-
-fn worker_readable_ctor<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    if !nt.is_object() {
-        return Err(cx.throw_type_error(
-            "Class constructor ReadableWorkerStdio cannot be invoked without 'new'",
-        ));
-    }
-    cx.construct_super(args.callee(), &[], nt).map(Into::into)
-}
-
-fn worker_write_done<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let cb = cx.closure_data(args.callee());
-    let errno = uv::int(args.get(0));
-    let arg = if errno == 0 {
-        Local::null()
-    } else {
-        errno_err(cx, errno, "write")?
-    };
-    call_f(cx, cb, Local::undefined(), &[arg])
-}
-
-fn worker_writable_write<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let data = data_of(cx, &args)?;
-    let cb = args.get(2);
-    let p_wh = key_slot(cx, data, D_P_WORKER_HANDLE)?;
-    let Some(handle) = cx.private_get(this, p_wh).filter(|v| !v.is_undefined()) else {
-        return call_f(cx, cb, Local::undefined(), &[]);
-    };
-    let done = new_closure(cx, worker_write_done, "", 1, cb);
-    let b = bytes_of(cx, data, args.get(0), args.get(1))?;
-    let r = call_m(cx, handle, "write", &[b, done])?;
-    if !r.is_undefined() {
-        call_f(cx, done, Local::undefined(), &[r])?;
-    }
-    Ok(Local::undefined())
-}
-
 // ---- makeOutput, makeInput, consoleWrite, handOver, active, owner --------------------------------
 
 fn emit_close_self<'s>(
@@ -2982,46 +2867,6 @@ fn sigwinch_refresh<'s>(
     call_m(cx, s, "_refreshSize", &[])
 }
 
-fn make_worker_output<'s>(
-    cx: &mut Cx<'s>,
-    data: Local<'s, JsArray>,
-    fd: i32,
-) -> JsResult<Local<'s>> {
-    let cls = ensure_worker_writable_class(cx, data)?;
-    let s = construct_new(cx, cls.into(), &[])?;
-    let kind = {
-        let rt = shared(cx)?;
-        stdio::kind_of(&rt, fd)
-    };
-    if !matches!(kind, FdKind::Udp | FdKind::Unknown) {
-        let pipe = ensure_pipe_class(cx, data)?;
-        let handle = construct_new(cx, pipe.into(), &[Local::int32(fd)])?;
-        if !matches!(kind, FdKind::Pipe | FdKind::Tcp) || cfg!(windows) {
-            call_m(cx, handle, "setBlocking", &[Local::boolean(true)])?;
-        }
-        call_m(cx, handle, "unref", &[])?;
-        let p_wh = key_slot(cx, data, D_P_WORKER_HANDLE)?;
-        cx.private_define(s, p_wh, handle);
-        let fast = {
-            let rt = shared(cx)?;
-            stdio::make_fast_fn(cx, &rt, fd)
-        };
-        fast_writes_set(cx, data, s, fast)?;
-    }
-    {
-        let rt = shared(cx)?;
-        stdio::record_made_stream(&rt, fd);
-    }
-    Ok(s)
-}
-
-fn make_worker_input<'s>(cx: &mut Cx<'s>, data: Local<'s, JsArray>) -> JsResult<Local<'s>> {
-    let cls = ensure_worker_readable_class(cx, data)?;
-    let s = construct_new(cx, cls.into(), &[])?;
-    call_m(cx, s, "push", &[Local::null()])?;
-    Ok(s)
-}
-
 fn stdio_make_output<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -3035,7 +2880,10 @@ fn stdio_make_output<'s>(
         (rt.workers.is_worker(), stdio::kind_of(&rt, fd))
     };
     if is_worker {
-        return make_worker_output(cx, data, fd);
+        let k = keep_of(cx, data)?;
+        let s = super::worker::stdio::make_own(cx, k, fd)?;
+        stdio::record_made_stream(&*shared(cx)?, fd);
+        return Ok(s);
     }
     let s = match kind {
         FdKind::Tty => {
@@ -3146,7 +2994,8 @@ fn stdio_make_input<'s>(
         (rt.workers.is_worker(), stdio::kind_of(&rt, 0))
     };
     if is_worker {
-        return make_worker_input(cx, data);
+        let k = keep_of(cx, data)?;
+        return super::worker::stdio::make_own(cx, k, 0);
     }
     let stdin = match kind {
         FdKind::Tty => {
@@ -3292,18 +3141,12 @@ fn stdio_hand_over<'s>(
     let rest = call_m(cx, fw, "rest", &[s])?;
     let mut iter = cx.get_iterator(rest)?;
     let noop = noop_obj(cx, data)?;
-    let p_wh = key_slot(cx, data, D_P_WORKER_HANDLE)?;
     while let Some(el) = cx.iterator_step_value(&mut iter)? {
         cx.poll_interrupt()?;
         let chunk = get_s(cx, el, "chunk")?;
         let enc = get_s(cx, el, "encoding")?;
         let payload = bytes_of(cx, data, chunk, enc)?;
-        let mut handle = get_s(cx, s, "_handle")?;
-        if handle.is_undefined_or_null()
-            && let Some(wh) = cx.private_get(s, p_wh)
-        {
-            handle = wh;
-        }
+        let handle = get_s(cx, s, "_handle")?;
         if cx.to_boolean(handle) {
             call_m(cx, handle, "write", &[payload, noop])?;
         } else {
@@ -3431,10 +3274,9 @@ pub(super) fn make_stdio<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResul
     let p_writes = cx.new_private_name("#writes").value();
     let p_qsize = cx.new_private_name("#queueSize").value();
     let p_shut = cx.new_private_name("#shut").value();
-    let p_wh = cx.new_private_name("#workerHandle").value();
 
     let mut items = [Local::undefined(); D_SLOTS];
-    let pairs: [(u64, Local<'s>); 15] = [
+    let pairs: [(u64, Local<'s>); 14] = [
         (D_KEEP, k.into()),
         (D_PROCESS, process),
         (D_HANDLES, handles.into()),
@@ -3449,7 +3291,6 @@ pub(super) fn make_stdio<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResul
         (D_P_WRITES, p_writes),
         (D_P_QUEUE_SIZE, p_qsize),
         (D_P_SHUT, p_shut),
-        (D_P_WORKER_HANDLE, p_wh),
     ];
     for (idx, val) in pairs {
         if let Some(s) = items.get_mut(idx as usize) {

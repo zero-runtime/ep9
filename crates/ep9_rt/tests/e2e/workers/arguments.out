@@ -1,0 +1,119 @@
+none TypeError ERR_INVALID_ARG_TYPE The "filename" argument must be of type string or an instance of URL. Received undefined
+num TypeError ERR_INVALID_ARG_TYPE The "filename" argument must be of type string or an instance of URL. Received type number (1)
+rel TypeError ERR_WORKER_PATH The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Received "x.js"
+fileurl TypeError ERR_WORKER_PATH The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Wrap file:// URLs with `new URL`. Received "file:///x.js"
+data TypeError ERR_WORKER_PATH The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Wrap data: URLs with `new URL`. Received "data:text/javascript,1"
+url http TypeError ERR_INVALID_URL_SCHEME The URL must be of scheme file
+opts null TypeError undefined Cannot read properties of null (reading 'execArgv')
+opts num TypeError ERR_WORKER_PATH The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Received "1"
+eval obj TypeError ERR_INVALID_ARG_VALUE The property 'options.eval' must be false when 'filename' is not a string. Received true
+env 1 TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object or one of undefined, null, or worker_threads.SHARE_ENV. Received type number (1)
+env x TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object or one of undefined, null, or worker_threads.SHARE_ENV. Received type string ('x')
+env true TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object or one of undefined, null, or worker_threads.SHARE_ENV. Received type boolean (true)
+env Symbol(q) TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object or one of undefined, null, or worker_threads.SHARE_ENV. Received type symbol (Symbol(q))
+env () => {} TypeError ERR_INVALID_ARG_TYPE The "options.env" property must be of type object or one of undefined, null, or worker_threads.SHARE_ENV. Received function 
+env  ok object
+argv 1 TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type number (1)
+argv x TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type string ('x')
+argv [object Object] TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received an instance of Object
+argv true TypeError ERR_INVALID_ARG_TYPE The "options.argv" property must be an instance of Array. Received type boolean (true)
+execArgv 1 TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type number (1)
+execArgv x TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type string ('x')
+execArgv [object Object] TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received an instance of Object
+execArgv true TypeError ERR_INVALID_ARG_TYPE The "options.execArgv" property must be an instance of Array. Received type boolean (true)
+execArgv --foo Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid execArgv flags: --foo
+execArgv --title=x Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid execArgv flags: --title=x
+execArgv -p ok object
+execArgv --max-old-space-size Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid execArgv flags: --max-old-space-size
+execArgv --inspect ok object
+execArgv --unhandled-rejections Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid execArgv flags: --unhandled-rejections requires an argument
+execArgv --unhandled-rejections=zz Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid execArgv flags: invalid value for --unhandled-rejections
+execArgv -e Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid execArgv flags: -e requires an argument
+execArgv --input-type=module ok object
+execArgv --stack-size=100 Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid execArgv flags: --stack-size=100
+execArgv --allow-natives-syntax Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid execArgv flags: --allow-natives-syntax
+execArgv foo ok object
+execArgv -- ok object
+NODE_OPTIONS --foo Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid NODE_OPTIONS env variable: --foo is not allowed in NODE_OPTIONS
+NODE_OPTIONS --max-old-space-size=40 ok object
+NODE_OPTIONS --expose-internals Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid NODE_OPTIONS env variable: --expose-internals is not allowed in NODE_OPTIONS
+NODE_OPTIONS " Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid NODE_OPTIONS env variable: invalid value for NODE_OPTIONS (unterminated string)
+
+NODE_OPTIONS --require Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid NODE_OPTIONS env variable: --require requires an argument
+NODE_OPTIONS --title=x --foo Error ERR_WORKER_INVALID_EXEC_ARGV Initiated Worker with invalid NODE_OPTIONS env variable: --title= is not allowed in NODE_OPTIONS
+name 1 TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type number (1)
+name [object Object] TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received an instance of Object
+name nnn ok object
+name  ok object
+name   a b  ok object
+name null ok object
+name 0 ok object
+name Symbol(s) TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type symbol (Symbol(s))
+limits 1 ok object
+limits null ok object
+limits "x" ok object
+limits {"maxOldGenerationSizeMb":"x"} ok object
+limits {"stackSizeMb":0.5} ok object
+limits {"stackSizeMb":null} ok object
+transfer DataCloneError 25 () => {} could not be cloned.
+port DataCloneError 25 Object that needs transfer was found in message but not listed in transferList
+tl DataCloneError 25 Found invalid value in transferList.
+tl2 ok object
+callable TypeError undefined Class constructor Worker cannot be invoked without 'new'
+moveMessagePortToContext 0undefined TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+moveMessagePortToContext 1number TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+moveMessagePortToContext 1object TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+moveMessagePortToContext 1object TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+moveMessagePortToContext 1object TypeError ERR_INVALID_ARG_TYPE Invalid context argument
+moveMessagePortToContext 2object TypeError ERR_INVALID_ARG_TYPE Invalid context argument
+receiveMessageOnPort 0undefined TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+receiveMessageOnPort 1number TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+receiveMessageOnPort 1object TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+receiveMessageOnPort 1object TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+receiveMessageOnPort 1object ok undefined
+receiveMessageOnPort 2object ok undefined
+markAsUntransferable 0undefined ok undefined
+markAsUntransferable 1number ok undefined
+markAsUntransferable 1object ok undefined
+markAsUntransferable 1object ok undefined
+markAsUntransferable 1object ok undefined
+markAsUntransferable 2object ok undefined
+isMarkedAsUntransferable 0undefined ok boolean
+isMarkedAsUntransferable 1number ok boolean
+isMarkedAsUntransferable 1object ok boolean
+isMarkedAsUntransferable 1object ok boolean
+isMarkedAsUntransferable 1object ok boolean
+isMarkedAsUntransferable 2object ok boolean
+markAsUncloneable 0undefined ok undefined
+markAsUncloneable 1number ok undefined
+markAsUncloneable 1object ok undefined
+markAsUncloneable 1object ok undefined
+markAsUncloneable 1object ok undefined
+markAsUncloneable 2object ok undefined
+setEnvironmentData 0undefined ok undefined
+setEnvironmentData 1number ok undefined
+setEnvironmentData 1object ok undefined
+setEnvironmentData 1object ok undefined
+setEnvironmentData 1object ok undefined
+setEnvironmentData 2object ok undefined
+getEnvironmentData 0undefined ok undefined
+getEnvironmentData 1number ok undefined
+getEnvironmentData 1object ok undefined
+getEnvironmentData 1object ok undefined
+getEnvironmentData 1object ok undefined
+getEnvironmentData 2object ok undefined
+BroadcastChannel,MessageChannel,MessagePort,SHARE_ENV,Worker,getEnvironmentData,isInternalThread,isMainThread,isMarkedAsUntransferable,locks,markAsUncloneable,markAsUntransferable,moveMessagePortToContext,parentPort,postMessageToThread,receiveMessageOnPort,resourceLimits,setEnvironmentData,threadId,threadName,workerData
+ 0 true false {} null null
+pmt  Error ERR_WORKER_MESSAGING_FAILED Cannot find the destination thread or listener
+pmt 0,1 Error ERR_WORKER_MESSAGING_SAME_THREAD Cannot sent a message to the same thread
+pmt "x",1 Error ERR_WORKER_MESSAGING_FAILED Cannot find the destination thread or listener
+pmt 99,1 Error ERR_WORKER_MESSAGING_FAILED Cannot find the destination thread or listener
+pmt -1,1 Error ERR_WORKER_MESSAGING_FAILED Cannot find the destination thread or listener
+pmt 1.5,1 Error ERR_WORKER_MESSAGING_FAILED Cannot find the destination thread or listener
+pmt 99,1,5 Error ERR_WORKER_MESSAGING_FAILED Cannot find the destination thread or listener
+pmt 99,1,"x" Error ERR_WORKER_MESSAGING_FAILED Cannot find the destination thread or listener
+pmt 99,1,[],-1 RangeError ERR_OUT_OF_RANGE The value of "timeout" is out of range. It must be >= 0. Received -1
+pmt 99,1,[],"x" TypeError ERR_INVALID_ARG_TYPE The "timeout" argument must be of type number. Received type string ('x')
+pmt 99,1,,null RangeError ERR_OUT_OF_RANGE The value of "timeout" is out of range. It must be >= 0. Received NaN
+pmt 99,f Error ERR_WORKER_MESSAGING_FAILED Cannot find the destination thread or listener
+pmt null,1 Error ERR_WORKER_MESSAGING_FAILED Cannot find the destination thread or listener

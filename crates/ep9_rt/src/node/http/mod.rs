@@ -864,6 +864,36 @@ fn utc_date<'s>(cx: &mut Cx<'s>, h: H<'s>) -> JsResult<Local<'s>> {
     Ok(h.item(cx, It::Date))
 }
 
+// ---- the entries of 'http' for an observer of node:perf_hooks --------------------------------------------
+
+/// `{ [part]: { .. } }`.
+fn perf_part<'s>(
+    cx: &mut Cx<'s>,
+    part: &str,
+    fields: [(&str, Local<'s>); 3],
+) -> JsResult<Local<'s, JsObject>> {
+    let (o, inner) = (cx.new_object(), cx.new_object());
+    for (name, v) in fields {
+        cx.create_data_property_or_throw(inner, name, v)?;
+    }
+    cx.create_data_property_or_throw(o, part, inner)?;
+    Ok(o)
+}
+
+/// Adds `res: { statusCode, statusMessage, headers }` to `detail`.
+fn perf_answer<'s>(
+    cx: &mut Cx<'s>,
+    detail: Local<'s, JsObject>,
+    [status, message, headers]: [Local<'s>; 3],
+) -> JsResult<()> {
+    let names = ["statusCode", "statusMessage", "headers"];
+    let inner = cx.new_object();
+    for (name, v) in names.into_iter().zip([status, message, headers]) {
+        cx.create_data_property_or_throw(inner, name, v)?;
+    }
+    cx.create_data_property_or_throw(detail, "res", inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

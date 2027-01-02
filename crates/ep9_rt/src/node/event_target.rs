@@ -303,9 +303,9 @@ fn later_table(t: &mut HostTable) {
 pub(crate) fn data_of<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Data<'s>> {
     let record = get(cx, k, EVENT_TARGET)?;
     let class = member(cx, record, "EventTarget")?;
+    // (no `Cx::runs_host`: it says no while the fast paths are off)
     let data = class
         .as_function()
-        .filter(|class| cx.runs_host(*class, target::new_target_class))
         .and_then(|class| Data::from(cx.closure_data(class)));
     match data {
         Some(d) => Ok(d),
@@ -350,7 +350,8 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
     let more = super::abort::GLOBALS
         .into_iter()
         .chain(super::worker_threads::GLOBALS)
-        .chain(super::crypto::GLOBALS);
+        .chain(super::crypto::GLOBALS)
+        .chain(super::perf_hooks::GLOBALS);
     for ([name, get, set], getter) in GLOBALS.into_iter().chain(more) {
         let g = cx.global();
         let get_fn = cx.new_builtin_closure(getter, get, 0, k);

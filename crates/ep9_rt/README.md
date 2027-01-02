@@ -724,7 +724,7 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
   `refresh()` in them counts for the next timer; a Timeout shows one `TimersList` for all lists, an
   Immediate does not show the next one, and a setter for a field on a prototype does not run when a timer is made.
 - Not yet: the event `rejectionHandled` (the VM tells no late
-  handler), the `Console` class, the `MODULE_TYPELESS_PACKAGE_JSON` warning.
+  handler), the `MODULE_TYPELESS_PACKAGE_JSON` warning.
 
 ## Library code is Rust
 
@@ -777,8 +777,8 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:buffer`, the global `Buffer` | `src/node/buffer/` (Rust only) | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`, `read*` and `write*` for numbers, `swap16` to `swap64`, `asciiSlice` to `utf8Write`, `copyBytesFrom`; `transcode`, `isUtf8`, `isAscii`, `SlowBuffer`, `atob`, `btoa`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool. Not here: `Blob`, `File`, `resolveObjectURL` |
 | `node:fs`, `node:fs/promises` | `fs.rs`, `fs/` (Rust), lazy `lib/fs_lines.ts` and `lib/fs_watch.ts`; the section below | all but the functions named below |
 | `node:string_decoder` | `string_decoder.rs` (Rust only) | all |
+| `node:stream`, `node:stream/consumers` | `stream.rs`, `stream/` (Rust), lazy `lib/stream_iter.ts`, `lib/stream_from.ts`, `lib/stream_operators.ts` | all but what needs `node:stream/web` (`toWeb`, `fromWeb`, `compose` with a web stream) and a Blob (`consumers.blob()`): each throws an error with its name |
 | `node:assert`, `node:assert/strict` | `src/node/assert/` (Rust only) | all |
-| `node:stream`, `node:stream/consumers` | `stream.rs`, `stream/` (Rust), lazy `lib/stream_iter.ts`, `lib/stream_from.ts` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `pipeline`, `Readable.from`, `addAbortSignal`; `text` (`flow::Flow`, not `AsyncFunction`) |
 | `node:crypto`, the globals `crypto`, `Crypto`, `CryptoKey`, `SubtleCrypto` | `crypto.rs`, `crypto/` and the crate `ep9_crypto` (Rust; aws-lc below it) | all of node's module, webcrypto too. The section "node:crypto" below has what differs |
 | `node:child_process` | `child.rs`, `child/`, `src/net/child.rs` (Rust only); its section below | all |
 | `node:cluster` | `cluster/` (Rust only); its section below | all |
@@ -788,8 +788,9 @@ module that is not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:dns`, `node:dns/promises` | `dns.rs`, `dns/` (Rust only), `src/net/dns/`; its section below | all |
 | `node:readline` | `readline.rs` (Rust only) | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:readline`, `node:readline/promises` | `readline.rs`, `readline/`, `util/width.rs` (Rust only); its section below | all |
-| `node:perf_hooks`, `node:v8` | `perf_hooks.rs` (Rust only) | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
-| `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs` (Rust only) | the ports and the Worker (their sections below) |
+| `node:perf_hooks`, `node:v8` | `perf_hooks.rs`, `perf_hooks/`, `v8.rs`, `v8/` (Rust only); their section below | all names; what has no meaning in this engine is named below |
+| `console.Console` | `console_class.rs` (Rust only) | all |
+| `node:worker_threads` | `worker_threads.rs`, `worker_threads/`, `worker.rs`, `worker/` (Rust only) | all (the sections of the ports and of the Worker below) |
 | the globals `AbortController`, `AbortSignal` | `abort.rs` (Rust only) | all but the transfer to another thread |
 | `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `tty.rs`, `stdio.rs`, `util/colors.rs` (Rust only) | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
 | `node:os` | `os.rs`, `sys.rs` (Rust only) | all |
@@ -945,8 +946,10 @@ fs/ops.rs, fs/cp.rs, .. ─► std, and crates/ep9_os (ep9_rt has no unsafe code
   `\\server` names of Windows; a tree on Linux also tells of names that are no UTF-8 (node leaves them out), and a
   folder that a file replaces at once is no uncaught `ENOTDIR`; a POLL gives at most 4,096 events, then the timers
   have a turn; macOS and Windows: if 65,536 events of one watcher wait, the next ones are one `change` with no name.
-- Not built; each throws an error with its name: `glob` (3 forms), `openAsBlob`, `Utf8Stream`,
-  `FileHandle.readableWebStream`, the stream option `windowsHandle`.
+- `glob` in its three forms (`fs/glob/walk.rs`) goes the way of node's: the same order of the names and of the calls
+  of `exclude`. The form with a callback and the one of promises read folders on a thread of the pool.
+- Not built; each throws an error with its name: `openAsBlob`, `Utf8Stream`, `FileHandle.readableWebStream`, the
+  stream option `windowsHandle`.
 - There is no thread pool: one call of the system blocks the loop while it runs. The long operations go
   in steps, one for each POLL phase: `cp` of a folder one call of the system, `rm` 2 ms, `copyFile` at most
   16 MB (Linux: the kernel copies) or 1 MB. A large `copyFile` goes to a helper thread as one call on Windows,
@@ -1021,8 +1024,8 @@ requests and the queue of answers.
   its `execute()` from inside its own callback for a head is a parse error; a header value with a NUL byte and
   `httpValidation: 'relaxed'` is a parse error (the parser of node 24.22.1 never comes back from it).
 - The client, not as in node: `http.WebSocket` and `http.CloseEvent` throw (no undici); `setGlobalProxyFromEnv` throws if there
-  is a proxy (`fetch` cannot use one), and there is no `--use-env-proxy`; a proxy with TLS throws; no entries of the kind
-  `http` in `node:perf_hooks`, no trace events, no output for `NODE_DEBUG=http`.
+  is a proxy (`fetch` cannot use one), and there is no `--use-env-proxy`; a proxy with TLS throws;
+  no trace events, no output for `NODE_DEBUG=http`.
 
 ## node:async_hooks, node:diagnostics_channel, node:constants, node:punycode
 
@@ -1118,11 +1121,11 @@ requests and the queue of answers.
   `markPromiseAsHandled`, `parseEnv`, `promisify` (with the custom forms of `setTimeout` and
   `setImmediate`), `stripVTControlCharacters`, `styleText`, `TextDecoder`, `TextEncoder`,
   `toUSVString`, `types` (43 checks).
-- Not yet (later pieces): `MIMEType`, `MIMEParams`,
-  `parseArgs`, `getCallSites`, `aborted`, `transferableAbortSignal`,
-  `transferableAbortController`, `getSystemErrorName`, `getSystemErrorMap`,
-  `getSystemErrorMessage` (the table is in `src/node/uv.rs`), `_errnoException`, `_exceptionWithHostPort`,
-  `convertProcessSignalToExitCode`, `diff`, `debounce`, `throttle`, `setTraceSigInt`.
+- Built too: `MIMEType` and `MIMEParams` (`util/mime.rs`), `parseArgs` (`util/parse_args.rs`), `debounce` and
+  `throttle` (`util/rate.rs`), `getCallSites` and the names of the system errors (`util/system.rs`), `aborted`,
+  `convertProcessSignalToExitCode`, `diff`, `transferableAbortController`, `transferableAbortSignal`,
+  `setTraceSigInt`, `_errnoException`, `_exceptionWithHostPort` (`util/more.rs`). With `setTraceSigInt(true)` a
+  SIGINT writes node's line and ends the process; the stack of the code that runs is not behind the line. A signal of `transferableAbortSignal` in a message is a DataCloneError (node moves it).
 - Gaps (route W6-HOOKS, an ep9_vm hook): `types.isArgumentsObject`, `isGeneratorObject` and
   `isModuleNamespaceObject` are near forms (shape checks); `isAsyncFunction` and
   `isGeneratorFunction` read the source text; a
@@ -1298,8 +1301,14 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   as its shared store, a port as its queue.
 - `src/port.rs` and `loop_/handles.rs` hold no JS value and work from any thread (the test
   `two_loops_on_two_threads_talk`).
-- Gaps: `moveMessagePortToContext` and the functions of `locks` throw an error that names them, and so
-  does `postMessageToThread` while there is another thread. A closed port in
+- `moveMessagePortToContext` (`worker_threads/moved.rs`): the object, the messages and the errors of the port are
+  of the realm of the context.
+- `locks` (`worker_threads/locks.rs`): one table of names for all threads of the program. Not as in node 24.22.1:
+  a callback that throws gives its lock back, the end of a worker gives its locks to who waits for them, and a
+  `steal` from another thread ends no process.
+- `postMessageToThread` (`worker/threads.rs`) goes straight to the thread, not through the main thread, so a main
+  thread that is busy does not hold it up.
+- Gaps: a closed port in
   `structuredClone` gives a DataCloneError, and `receiveMessageOnPort` of a port that was moved in the
   same tick gives undefined; node 24.22.1 ends with a segmentation fault in both.
 - Tests: `loop_/handles_tests.rs`, the unit tests of `port.rs`, `tests/e2e/threads/`.
@@ -1357,21 +1366,26 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 - At the end of a worker still run: the promise jobs behind an error, those that an `exit` listener
   queues, and the ticks behind an error of the entry. One difference: an `exit` listener that throws
   in `process.exit()` runs once, in node twice.
-- A worker writes to the stdout and stderr of the process at once. In node the text goes through the
-  parent's loop, so two threads that write can give another order. On Windows such a write to a pipe
-  waits for the reader, so `write` never gives `false` there. A pipe with no reader: in node the main
-  thread gets the error `EPIPE`, which ends the program; here the worker that writes gets it (the console
-  drops it, as that of the main thread does).
+- A worker whose parent has no stream for its output writes to the stdout and stderr of the process at once. In node
+  the text goes through the parent's loop, so two threads that write can give another order. If the program reads
+  `worker.stdout`, or if `process.stdout` of the parent is a stream already, the text goes that way here too. A pipe
+  with no reader: in node the main thread gets the error `EPIPE`, which ends the program; here the worker that
+  writes gets it (the console drops it, as that of the main thread does).
 - glibc: from the first worker on, freed blocks above 128 KB go back to the system
   (`ep9_os::return_big_blocks`): 70 MB in place of 320 after 160 workers, but 1 MiB moved to a worker and
   back takes 0.63 ms in place of 0.14.
 - The stack of a worker is `resourceLimits.stackSizeMb` (default: that of the main thread, reserved,
-  not used memory). The other three limits are shown and not enforced.
-- Gaps, each throws an error that names it: the options `stdin`, `stdout`, `stderr`, `env: SHARE_ENV`
-  and `trackUnmanagedFds: false`, `worker.stdout`, `worker.stderr`, `getHeapSnapshot`,
-  `getHeapStatistics`, `cpuUsage`, `startCpuProfile`, `startHeapProfile`. The names in `execArgv` are
-  not checked. A file number of one thread is good in another one for a call
-  of `fs`, but not for `closeSync` (Windows: for none).
+  not used memory). `maxOldGenerationSizeMb` is the limit of its heap (at least 12 MB): a worker that reaches it ends
+  with `ERR_WORKER_OUT_OF_MEMORY`. The heap keeps young and old objects in one place, so
+  `maxYoungGenerationSizeMb` is shown and has no part of its own, and so is `codeRangeSizeMb`.
+- `worker.stdin`, `stdout` and `stderr` are node's streams (`worker/stdio.rs`). They are made when a program asks for
+  them: a worker that only logs costs no stream in the parent.
+- `env: SHARE_ENV` shares one table of names and texts. `execArgv` and `NODE_OPTIONS` are checked as node checks them
+  (`worker/exec_argv.rs`), and the worker has those options in place of its parent's (`cli/node.rs` `of_worker`): `-r`, `--import`,
+  `--input-type`, the warnings and so on.
+- `getHeapStatistics`, `cpuUsage`, `getHeapSnapshot`, `startCpuProfile` and `startHeapProfile` answer also when the
+  worker runs JS with no end; what is in the files: the section of `node:v8` below.
+- A file number of one thread is not open in another one.
 - Tests: `node/worker/tests.rs`, `tests/e2e/workers/`.
 
 ## node:vm (map M4 W8)
@@ -1379,24 +1393,16 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 - A context is a realm of the isolate (`Cx::create_realm`, `Cx::with_realm`; the public API).
   All of it is Rust (`src/node/vm/`; a port of node's `lib/vm.js`, MIT: `THIRD-PARTY-LICENSE`):
   `mod.rs` the exports and `createContext`, `context.rs` the realm (with V8's `console`, whose
-  methods do nothing) and the sync with the sandbox, `script.rs` the classes and the `runIn*`
+  methods do nothing) and its global object, `script.rs` the classes and the `runIn*`
   functions, `function.rs` `compileFunction`, `compile.rs` the compile, the run and `import()`,
   `arrow.rs` the arrow lines. The order of the checks and of the reads of the options is node's,
   and so are the calls: `vm.runInThisContext` calls `Script.prototype.runInThisContext`, and that
   the `runInContext` of the parent class, if a program replaced them.
-- The sandbox object is not the global object of the context. The global reads and writes it
-  through accessors (one per own key of the sandbox, made on each entry; host functions of the
-  context's realm that read the sandbox with a plain `[[Get]]` and write it as `Reflect.set`
-  does) and through a Proxy as its prototype (any other name). A `var` or
-  `function` of the context is copied to the sandbox on each exit as a plain data property; a
-  property that the context defines (data or accessor) keeps its descriptor. The exit reads no
-  getter of the sandbox, and a throw of the run wins over a throw of the exit.
-- The entry skips its walk over the keys of the sandbox, and the exit its walk over the keys of
-  the global, when nothing that the walk reads changed since the last walk: the same own keys
-  in the same order, each accessor still in place, no accessor made or removed (`context.rs`
-  `enter` and `exit` give the reason). The entry then only copies the sandbox values of the
-  context's `var` names, and the exit only copies the context's own names. A Proxy sandbox
-  always gets the walks (its traps run at each read).
+- The sandbox object is not the global object of the context, as in node. The global is a guarded object
+  (`Cx::guard_global`, `ep9_vm/src/guard.rs`): each of its internal methods is a function of `context.rs`, with the
+  steps of node's interceptors. So a name is read from the sandbox at each access, nothing is copied at the entry or
+  the exit of a run, and a function of the context that runs later sees the sandbox as it is then. The head of
+  `context.rs` has the table of the steps.
 - Errors have node's arrow lines (`file:line`, the source line, `^`) before the stack: a
   SyntaxError always; a thrown error when `displayErrors` is true and its first frame is in
   the script's file. node marks the throw, but ep9's stack names where the error was made, so
@@ -1418,52 +1424,26 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   the `Function` constructor's frontend (`compile_function_ctor`), so a body that closes the
   function early is a SyntaxError (`Unexpected token '}'`, no arrow line) and none of its code
   runs.
-- Gaps (G; node uses V8 interceptors): a written built-in global (`Array = 1`) stays in the
-  context; a function of the context that runs outside vm sees its `var` names as of the last
-  exit; a sandbox key is
-  an accessor on the context's global (node: a data property); a `defineProperty` with the
-  attributes of a `var` (writable, enumerable, not configurable) reaches the sandbox as a var
-  does (configurable); `Object.getPrototypeOf(globalThis)` in a context is the Proxy (no own
-  keys); `//# sourceURL` is not read (ep9 reads it nowhere).
-- Gap, the key order of the sandbox: a `var` or `function` name of the context goes to the
-  sandbox at the exit, before the names that the run wrote to the sandbox. node puts a
-  `function` name there when the script starts (the same order), but a `var` name only when
-  the code assigns it, and never for `var j` with no value. `B = 2; var A = 1` gives the keys
-  `B,A` in node and `A,B` in ep9; `var j` gives no key in node and `j` (value `undefined`) in
-  ep9.
-- Gap, `delete` of a sandbox key: after `delete x` in the context, the same run still reads the
-  sandbox's `x` (`delete x; typeof x` gives `'number'` in ep9, `'undefined'` in node). The
-  sandbox loses `x` at the exit.
-- The 2 gaps above have no e2e row, as the e2e programs expect node's output.
-- Refused, never dropped (`ERR_INVALID_ARG_VALUE`, "is not supported by ep9_rt", after node's
-  checks of that option group and before any code runs): `timeout` (no script timeout),
-  `breakOnSigint: true` (no SIGINT watch), `microtaskMode: 'afterEvaluate'` (one job queue per
-  isolate; a host function runs no checkpoint, H40). `codeGeneration.wasm: false` holds as it is
-  (no WebAssembly). Gap (G): in `runInNewContext` (the function and `Script#runInNewContext`) the
-  refusal of `microtaskMode` comes before some of node's later checks (the script options, a
-  SyntaxError, the run options). So a call with 2 bad options can name another option than node
-  does. An object that is a context already is not refused:
-  node uses no context option for it.
+- Cached data (`cached.rs`): the bytecode of the script, with the version of the format, the build of ep9 and the
+  SHA-256 of the text. Not as in node: `cachedDataRejected` is true where V8 finds the source in a cache of its own.
+- `measureMemory` (`memory.rs`): the heap is not counted by contexts, so each other context has the estimate 0.
+- Gaps (G): `Object.getPrototypeOf(globalThis) === Object.prototype` is true in a context (node: false); `var v;
+  delete v` leaves `v` in the sandbox; some orders of the traps of a Proxy as the sandbox; the arrow lines name
+  the file of the script, not its `//# sourceURL` (the stack names that, as in node).
+- Refused, never dropped (`ERR_INVALID_ARG_VALUE`, "is not supported by ep9_rt", after node's checks of that option
+  group and before any code runs): `timeout` and `breakOnSigint: true` (a stop of the isolate cannot be taken back,
+  H23), `microtaskMode: 'afterEvaluate'` (one job queue per isolate; a host function runs no checkpoint, H40). In `runInNewContext` the refusal comes before some of node's later checks, so a call with 2 bad
+  options can name another option than node does. `codeGeneration.wasm: false` holds as it is (no WebAssembly).
 - `codeGeneration.strings: false` (`contextCodeGeneration` of `runInNewContext`): in that realm
   `eval` and the 4 function constructors throw node's EvalError before a parse, also `eval` of a
   value that is not a string (as node; ECMA-262 returns the value). The mark is on the realm
   (`src/node/vm/mod.rs`, `compile_strings`), so a function of the realm that other code calls throws
   too, and an `eval` of another realm works inside it.
-- `import()` in vm code (`importModuleDynamically` of a Script and of the `runIn*` functions):
-  while the script runs, an `import()` of its code (also of eval code it makes) is rejected as
-  node rejects it: `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` with no option,
-  `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG` for a function (node 24 without
-  `--experimental-vm-modules`); with `constants.USE_MAIN_CONTEXT_DEFAULT_LOADER` it uses the
-  ep9_rt loader, and the modules run in the context of the script (node: in the main one). So a CommonJS
-  or built-in module is refused there with a `TypeError` (G: `require` lives in the main context). Gap
-  (G): an `import()` that runs
-  after the script returns (a function of the script called later, a job, a timer, the
-  function of `compileFunction`) uses the ep9_rt loader, as the VM keeps no host data per
-  script (route RT-VM-IMPORT, ep9_vm). The check is by the referrer's file name: while the
-  script runs, every `import()` whose referrer has the vm file name is refused (unless the
-  option is `USE_MAIN_CONTEXT_DEFAULT_LOADER`), so with a file name that is the name of a
-  program module (`filename: __filename` in a CommonJS module) the `import()` calls of that
-  module are refused too during the run (G). createContext's option is checked, then not used.
+- `import()` in vm code goes by the script that it stands in, at any time (also in a job or in a function that is
+  called later): `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` with no `importModuleDynamically`,
+  `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG` for a function (node 24 without `--experimental-vm-modules`), and the
+  loader of the program, with the modules of the main context, for `constants.USE_MAIN_CONTEXT_DEFAULT_LOADER`.
+  createContext's option is checked, then not used.
 - Each run of a vm script adds its unit to the VM's unit list, which only grows (route
   RT-UNIT-FREE, ep9_vm): a loop of `runInThisContext` or of one `Script` grows memory until
   the isolate drops.
@@ -1481,7 +1461,19 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   graph that each realm loads in the same order gets few hits (route RT-UNIT-CACHE-SCAN). An
   error is not kept. A hit still copies the unit, as the VM takes each unit by value (route
   VM-UNIT-SHARE, ep9_vm).
-- Not built: cached data, `measureMemory`, the `vm.Module` classes.
+- Not built: the `vm.Module` classes (node has them behind `--experimental-vm-modules`).
+
+## node:perf_hooks and node:v8
+
+- `node:perf_hooks` is node's: marks, measures, `PerformanceObserver`, `timerify`, `nodeTiming`, the histograms
+  with their statistics and `export()` (`perf_hooks/`). `uvMetricsInfo` and the idle time are those of the loop of
+  ep9 (`loop_/probes.rs`). No entries of the type `resource` for `fetch`.
+- `v8.serialize`, `v8.deserialize` and the 4 classes give V8's bytes (`v8/serdes.rs` on `src/clone/`).
+- The engine is not V8, so some names answer in the form of node with what this engine has (the table at the head of
+  `v8.rs`): the numbers of its heap; a heap snapshot and a CPU profile with no objects or functions in them; zeros for
+  the code and the C++ heap of V8; `queryObjects` checks its arguments and throws `ERR_METHOD_NOT_IMPLEMENTED`;
+  `setFlagsFromString` keeps the flags and changes nothing but `cachedDataVersionTag()` and the function `gc`.
+- Tests: `tests/e2e/node/{perf_hooks,perf_histograms,v8_serdes,v8_module}.js`.
 
 ## structuredClone and DOMException (map M4 W6, piece P1 CLONE)
 

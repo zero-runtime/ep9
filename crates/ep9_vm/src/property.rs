@@ -710,6 +710,12 @@ fn fail(cx: &mut Cx, base: u64, start: u64, key: u64, strict: bool) -> Res<()> {
         return Ok(());
     }
     let rt = cx.rt();
+    if is_object(start)
+        && crate::guard::is_guarded(start)
+        && let Some(t) = crate::guard::refused(cx, start, key, crate::guard::Refused::Store)
+    {
+        return Err(t);
+    }
     // `what`: the receiver as V8 names it, `#<Object>` or a primitive's `type 'text'`.
     let shown = if is_object(base) {
         crate::site_text::shown(cx, base)
@@ -1090,11 +1096,16 @@ pub(crate) fn ordinary_delete(rt: &Runtime, o: u64, key: u64) -> bool {
 /// or the key and "of object". `Cx::delete_property_or_throw` (DeletePropertyOrThrow) takes
 /// this path too; `Reflect.deleteProperty` returns the false. GC point.
 fn deny(cx: &mut Cx, o: u64, key: u64, strict: bool) -> Res<bool> {
-    if strict {
-        Err(delete_failed(cx, o, key))
-    } else {
-        Ok(false)
+    if !strict {
+        return Ok(false);
     }
+    if is_object(o) && crate::guard::is_guarded(o) {
+        return match crate::guard::refused(cx, o, key, crate::guard::Refused::Delete) {
+            Some(t) => Err(t),
+            None => Ok(false),
+        };
+    }
+    Err(delete_failed(cx, o, key))
 }
 
 /// HasProperty (§7.3.12) for the `in` operator: `k in o`.
@@ -3117,4 +3128,42 @@ fn hooked_blocks_stored(k: u8, key: u64) -> bool {
     exotic::is_hooked(k)
         && (exotic::is_routed(k)
             || (kind::is_string(key) && crate::typed_array::canonical_numeric(key).is_some()))
+}
+
+// ---- one walk for HasProperty and [[Get]] --------------------------------------------------------
+
+/// The value of the first property `key` on the chain of `o`, for `receiver`; `None`: no object of the chain has it.
+/// An index key, and an object whose internal methods are not the ordinary ones, take HasProperty and then `[[Get]]`.
+/// GC point.
+pub(crate) fn find(cx: &mut Cx, o: u64, key: u64, receiver: u64) -> Res<Option<u64>> {
+    let rt = cx.rt();
+    let how = key::probe(key);
+    let mut at = o;
+    if key::array_index_of(key).is_none() {
+        loop {
+            if exotic::is_hooked(kind::cell_kind(at)) || own_attrs(rt, at, key, how).is_some() {
+                break;
+            }
+            match props::own_get_with(rt, at, key, how) {
+                // (a lazy namespace key)
+                Some((HOLE, a)) if a & attr::ACCESSOR == 0 => {
+                    return Ok(Some(crate::realm::resolve_global(rt, at, key)));
+                }
+                Some((v, a)) if a & attr::ACCESSOR == 0 => return Ok(Some(v)),
+                Some((pair, _)) => {
+                    return crate::accessor::call_getter(cx, pair, receiver).map(Some);
+                }
+                None => {
+                    at = object::proto_of(at);
+                    if at == NULL {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
+    match try_has_property(cx, at, key)? {
+        true => get_with_receiver(cx, at, key, receiver).map(Some),
+        false => Ok(None),
+    }
 }

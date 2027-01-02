@@ -81,6 +81,19 @@ type Ep9CreateLinesIterator = (
   input: Ep9AsyncIterableChunkSource,
 ) => AsyncGenerator<string, void, undefined>;
 
+/** Host helpers supplied by `node/fs/glob/walk.rs` to `node/lib/fs_glob.ts`. */
+interface Ep9FsGlobHost {
+  /** The steps of a walk: the next names (or entries); undefined at the end. */
+  readonly start: (pattern: unknown, options: unknown) => Ep9FsGlobStep;
+}
+
+type Ep9FsGlobStep = () => Promise<unknown[] | undefined> | unknown[] | undefined;
+
+type Ep9FsGlob = (
+  pattern: unknown,
+  options: unknown,
+) => AsyncGenerator<unknown, void, undefined>;
+
 /** What `open` of `Ep9FsWatchHost` gives: a record of `node/fs/watcher/queue.rs`. */
 type Ep9FsWatchState = object;
 
@@ -130,6 +143,72 @@ interface Ep9TestReportersHost {
   readonly end: (state: object) => unknown[];
   readonly message: (event: object) => object;
 }
+
+/** An AbortSignal as `node/lib/stream_operators.ts` sees it. */
+interface Ep9OperatorSignal {
+  readonly aborted: boolean;
+  readonly reason: unknown;
+}
+
+/** Options of the operators of a Readable. */
+interface Ep9StreamOperatorOptions {
+  readonly signal?: Ep9OperatorSignal | null;
+}
+
+type Ep9StreamMapper = (value: unknown, options: { readonly signal: Ep9OperatorSignal }) => unknown;
+
+/** What `Duplex.from(fn)` gives to `fn`, one for each write. */
+interface Ep9DuplexItem {
+  readonly chunk?: unknown;
+  readonly done: boolean;
+  readonly cb: () => void;
+}
+
+type Ep9DuplexBody = (
+  source: AsyncGenerator<unknown, void, undefined>,
+  options: { readonly signal: Ep9OperatorSignal },
+) => unknown;
+
+interface Ep9DuplexParts {
+  readonly value: unknown;
+  write(chunk: unknown, encoding: unknown, cb: () => void): void;
+  final(cb: () => void): void;
+  destroy(err: unknown, cb: (err: unknown) => void): void;
+}
+
+/** Host helpers supplied by `node/stream/operators.rs` to `node/lib/stream_operators.ts`. */
+interface Ep9StreamOperatorsHost {
+  readonly kEmpty: symbol;
+  readonly AbortController: new () => {
+    readonly signal: Ep9OperatorSignal;
+    abort(reason: unknown): void;
+  };
+  readonly AbortSignal: { any(signals: readonly unknown[]): Ep9OperatorSignal };
+  readonly AbortError: new (message?: undefined, options?: { readonly cause: unknown }) => Error;
+  readonly nextTick: (f: () => void) => void;
+}
+
+interface Ep9StreamGenerators {
+  readonly map: (
+    stream: AsyncIterable<unknown>,
+    fn: Ep9StreamMapper,
+    options: Ep9StreamOperatorOptions | null | undefined,
+    concurrency: number,
+    highWaterMark: number,
+  ) => AsyncGenerator<unknown, void, undefined>;
+  readonly flatMap: (
+    values: AsyncIterable<unknown>,
+  ) => AsyncGenerator<unknown, void, undefined>;
+  readonly drop: Ep9StreamCounted;
+  readonly take: Ep9StreamCounted;
+  readonly fromAsyncGen: (fn: Ep9DuplexBody) => Ep9DuplexParts;
+}
+
+type Ep9StreamCounted = (
+  stream: AsyncIterable<unknown>,
+  number: number,
+  options: Ep9StreamOperatorOptions | null | undefined,
+) => AsyncGenerator<unknown, void, undefined>;
 
 /** Minimal `%Promise%` constructor surface without `any`, for `node/lib/timers_interval.ts`. */
 interface Ep9PromiseCtor {

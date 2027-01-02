@@ -43,7 +43,7 @@ use super::promises::{
     OP_FSYNC, OP_FTRUNCATE, OP_FUTIMES, OP_LCHOWN, OP_LINK, OP_LUTIMES, OP_MKDTEMP, OP_READLINK,
     OP_RENAME, OP_STATFS, OP_UNLINK, OP_UTIMES,
 };
-use super::{FsPath, Numbers, files, more, parts, realpath, stats, system_error, watcher};
+use super::{FsPath, Numbers, files, glob, more, parts, realpath, stats, system_error, watcher};
 use crate::keep;
 use crate::web::slots;
 
@@ -126,7 +126,9 @@ const VIEWS: u64 = MORE + 1;
 pub(super) const FREE: u64 = VIEWS + 3;
 /// What `checks::given_path` knows of the prototypes of a text.
 pub(super) const TEXTS: u64 = FREE + 1;
-const SLOTS: usize = TEXTS as usize + 1;
+/// The generator of `fs.promises.glob` (undefined: not made).
+pub(super) const GLOB: u64 = TEXTS + 1;
+const SLOTS: usize = GLOB as usize + 1;
 
 fn exports(t: &mut HostTable) {
     t.file("node:fs");
@@ -149,7 +151,7 @@ fn exports(t: &mut HostTable) {
         f("fsyncSync", 1, promises::simple_sync::<OP_FSYNC>);
         f("ftruncateSync", 1, promises::simple_sync::<OP_FTRUNCATE>);
         f("futimesSync", 3, promises::simple_sync::<OP_FUTIMES>);
-        f("globSync", 2, promises::not_built::<1>);
+        f("globSync", 2, glob::walk::glob_sync);
         #[cfg(target_os = "macos")]
         f("lchmodSync", 2, promises::lchmod_sync);
         f("lchownSync", 3, promises::simple_sync::<OP_LCHOWN>);
@@ -204,7 +206,7 @@ fn exports(t: &mut HostTable) {
     f("fsync", 2, promises::simple_cb::<OP_FSYNC>);
     f("ftruncate", 1, promises::simple_cb::<OP_FTRUNCATE>);
     f("futimes", 4, promises::simple_cb::<OP_FUTIMES>);
-    f("glob", 3, promises::not_built::<0>);
+    f("glob", 3, glob::walk::glob_cb);
     #[cfg(target_os = "macos")]
     f("lchmod", 3, promises::lchmod_cb);
     f("lchown", 4, promises::simple_cb::<OP_LCHOWN>);
@@ -274,7 +276,7 @@ fn promises_table(t: &mut HostTable) {
     f("chmod", 2, promises::simple_promise::<OP_CHMOD>);
     f("chown", 3, promises::simple_promise::<OP_CHOWN>);
     f("copyFile", 3, promises::simple_promise::<OP_COPY_FILE>);
-    f("glob", 2, promises::not_built::<3>);
+    f("glob", 2, glob::walk::glob_promise);
     f("lchmod", 2, promises::lchmod_promise);
     f("lchown", 3, promises::simple_promise::<OP_LCHOWN>);
     f("link", 2, promises::simple_promise::<OP_LINK>);

@@ -53,7 +53,7 @@ use super::connect::{dispose_of, listen_once, normalize_call};
 use super::socket::{block_list_option, clamp_delay, handle_for, handle_of, method};
 use super::{
     It, N, address, blocklist, call, call_m, child_class, copy_of, emit, errno, get, handle, is_a,
-    is_pipe_name, is_true, port_of, read, read_at, seconds, to_count, write, write_at,
+    is_pipe_name, is_true, port_of, read, read_at, seconds, tell, to_count, write, write_at,
 };
 use crate::flow::{self, Flow, FlowState, Got, Next};
 use crate::net::sock::SockKind;
@@ -370,6 +370,11 @@ fn listen2_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResu
         };
         if made.is_number() {
             let e = host::listen_error(cx, uv::int(made), "listen", address, port)?;
+            tell(
+                cx,
+                "tracing:net.server.listen:error",
+                &[("server", this), ("error", e)],
+            )?;
             fail_later(cx, n, this, e)?;
             return Ok(none);
         }
@@ -390,9 +395,19 @@ fn listen2_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResu
         let handle = read(cx, this, "_handle")?;
         call_m(cx, handle, "close", &[])?;
         write(cx, this, "_handle", Local::null())?;
+        tell(
+            cx,
+            "tracing:net.server.listen:error",
+            &[("server", this), ("error", e)],
+        )?;
         fail_later(cx, n, this, e)?;
         return Ok(none);
     }
+    tell(
+        cx,
+        "tracing:net.server.listen:asyncEnd",
+        &[("server", this)],
+    )?;
     let key = format!(
         "{}:{}:{}",
         cx.to_rust_string(kind)?,
@@ -536,6 +551,8 @@ fn listen_steps<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: Args<'s>) -> JsResul
     if handle_of(cx, this)?.is_some() {
         return Err(errors::throw_with(cx, Code::ServerAlreadyListen, &[]));
     }
+    let parts = [("server", this), ("options", options)];
+    tell(cx, "tracing:net.server.listen:asyncStart", &parts)?;
     if !callback.is_null() {
         let event = cx.key("listening").value();
         call_m(cx, this, "once", &[event, callback])?;
@@ -931,6 +948,7 @@ fn on_connection<'s>(
     write(cx, socket, "server", server)?;
     write(cx, socket, "_server", server)?;
     emit(cx, server, "connection", &[socket])?;
+    tell(cx, "net.server.socket", &[("socket", socket)])?;
     Ok(none)
 }
 

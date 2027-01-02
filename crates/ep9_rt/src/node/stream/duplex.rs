@@ -47,6 +47,8 @@ const FILE_PASSTHROUGH: &str = "node:internal/streams/passthrough";
 fn duplex_class(t: &mut HostTable) {
     t.file(FILE_DUPLEX);
     t.function_class("Duplex", 1, duplex_ctor);
+    t.on_class();
+    anon_method(t, "from", 1, super::compose::host_duplex_from);
 }
 
 /// Zero-frame T0 `short_getter` for `Duplex.prototype.destroyed`.

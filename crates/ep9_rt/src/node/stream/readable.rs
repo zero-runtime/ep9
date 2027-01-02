@@ -84,6 +84,7 @@ fn readable_class(t: &mut HostTable) {
     anon_method(t, "pause", 0, r_pause);
     anon_method(t, "wrap", 1, r_proto_wrap);
     anon_method(t, "iterator", 1, r_iterator);
+    super::data::old_method(t, "compose", 2, super::operators::host_readable_compose);
 
     t.on_class();
     t.item("ReadableState", StreamItem::ReadableStateClass as u32)

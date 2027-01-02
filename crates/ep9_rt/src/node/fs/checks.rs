@@ -581,6 +581,18 @@ fn file_url_to_path<'s>(cx: &mut Cx<'s>, record: Local<'s>, url: Local<'s>) -> J
     cx.call(f, Local::undefined(), &[url])
 }
 
+/// `toPathIfFileURL(v)`
+pub(super) fn path_if_url<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    v: Local<'s>,
+) -> JsResult<Local<'s>> {
+    match is_url(cx, v)? {
+        true => file_url_to_path(cx, record, v),
+        false => Ok(v),
+    }
+}
+
 /// A path argument that was checked.
 pub(super) enum Given<'s> {
     Text(OsString),

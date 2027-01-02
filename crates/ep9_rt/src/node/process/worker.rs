@@ -1,7 +1,7 @@
 //! Worker-thread adjustments to `process` (node: `lib/internal/bootstrap/switches/is_not_main_thread.js`
 //! and `lib/internal/process/worker_thread_only.js`, v24.22.1). Replaces `lib/worker_process.js`.
 
-use ep9_vm::{Args, Cx, HostTable, JsObject, JsResult, Local, PropAttrs};
+use ep9_vm::{Args, Cx, HostTable, JsObject, JsResult, Local, PropAttrs, PropertyDescriptor};
 
 use super::super::buffer::check::old_kind;
 use super::super::errors::{self, Code};
@@ -75,6 +75,15 @@ fn worker_umask_steps<'s>(
     cx.call(read, proc, &[])
 }
 
+fn ignored<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::undefined())
+}
+
 /// Applies worker-thread overrides to the newly built `process` object.
 pub(crate) fn apply<'s>(
     cx: &mut Cx<'s>,
@@ -91,6 +100,30 @@ pub(crate) fn apply<'s>(
     for name in ["abort", "chdir"] {
         let f = make_unavailable(cx, name)?;
         cx.put(process, name, f)?;
+    }
+    // (node asks the same variable for the channel to a parent process)
+    let env = cx.get(process, "env")?;
+    if !cx.get_v(env, "NODE_CHANNEL_FD")?.is_undefined() {
+        for name in ["send", "disconnect"] {
+            let f = make_unavailable(cx, name)?;
+            cx.put(process, name, f)?;
+        }
+        for (name, what) in [
+            ("channel", "process.channel"),
+            ("connected", "process.connected"),
+        ] {
+            let what = cx.new_string(what)?;
+            let get = cx.new_builtin_closure(unavailable_fn, "", 0, what);
+            let set = cx.new_builtin_closure(ignored, "", 1, Local::undefined());
+            let d = PropertyDescriptor {
+                get: Some(get.into()),
+                set: Some(set.into()),
+                enumerable: Some(false),
+                configurable: Some(true),
+                ..PropertyDescriptor::default()
+            };
+            cx.define_property_or_throw(process, name, d)?;
+        }
     }
     #[cfg(not(windows))]
     for name in [

@@ -33,7 +33,7 @@ fn error_number<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<f64> {
 }
 
 /// Part `i` of the row of `v`: 0 the code, 1 the text.
-fn error_part<'s>(cx: &mut Cx<'s>, v: Local<'s>, i: usize) -> JsResult<Local<'s>> {
+pub(super) fn error_part<'s>(cx: &mut Cx<'s>, v: Local<'s>, i: usize) -> JsResult<Local<'s>> {
     let n = error_number(cx, v)?;
     let text = match uv::rows().find(|row| f64::from(row.1) == n) {
         Some((code, _, text)) => [code, text].get(i).map(|&t| t.to_owned()),

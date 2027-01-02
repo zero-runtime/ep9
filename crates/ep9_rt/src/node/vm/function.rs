@@ -37,7 +37,7 @@ use ep9_vm::{Args, Cx, ErrorKind, JsResult, JsStr, JsString, Local};
 
 use super::compile::{self, Import, Wrapper};
 use super::script::{offset, place_of};
-use super::{Data, checked_find, context};
+use super::{Data, cached, checked_find, context};
 use crate::node::buffer::check::old_kind;
 use crate::node::crypto::calls::{call, read, type_error};
 use crate::node::errors::{self, validate};
@@ -112,9 +112,21 @@ fn is_no_name(c: char) -> bool {
 }
 
 /// `JSON.stringify` of a text.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
+    quoted_units(text.encode_utf16())
+}
+
+/// The same of a text that can have a half of a surrogate pair.
+pub(crate) fn quoted_units(units: impl IntoIterator<Item = u16>) -> String {
     let mut out = String::from('"');
-    for c in text.chars() {
+    for c in char::decode_utf16(units) {
+        let c = match c {
+            Ok(c) => c,
+            Err(half) => {
+                out.push_str(&format!("\\u{:04x}", half.unpaired_surrogate()));
+                continue;
+            }
+        };
         match c {
             '"' | '\\' => out.extend(['\\', c]),
             '\u{8}' => out.push_str("\\b"),
@@ -162,6 +174,7 @@ struct FunctionOptions<'s> {
     produce: Local<'s>,
     parsing: Local<'s>,
     extensions: Local<'s>,
+    import: Import,
 }
 
 fn function_options<'s>(
@@ -178,6 +191,7 @@ fn function_options<'s>(
         produce: undefined,
         parsing: undefined,
         extensions: undefined,
+        import: Import::Missing,
     };
     if options.is_undefined() {
         return Ok(out);
@@ -226,7 +240,7 @@ fn function_options<'s>(
             }
         }
     }
-    Import::of(cx, data, import)?;
+    out.import = Import::of(cx, data, import)?;
     Ok(out)
 }
 
@@ -385,10 +399,7 @@ fn compile_function_steps<'s>(
     source.push(')');
 
     let realm = match context::find(cx, data, options.parsing)? {
-        Some(context) => {
-            context::enter(cx, context)?;
-            Some(context.global(cx)?)
-        }
+        Some(context) => Some(context.global(cx)?),
         None => None,
     };
     let wrapper = Wrapper {
@@ -396,21 +407,28 @@ fn compile_function_steps<'s>(
         head,
         params: &joined_params,
         body: &body,
+        import: options.import,
+        produce: options.produce.as_bool() == Some(true),
     };
+    let cached = cached::unit(cx, options.cached, &source)?;
+    let is_rejected = cached.is_none();
     let Some(code) = code.as_string() else {
         return Err(type_error(cx, "ep9_rt vm: the code is no string"));
     };
-    let mut f = compile::function(cx, data, &wrapper, code, &place, realm)?;
+    let (mut f, bytes) = compile::function(cx, data, &wrapper, code, &place, (realm, cached))?;
     for i in 0..depth {
         cx.poll_interrupt()?;
         let scope = item(cx, scopes.into(), i)?;
         f = call(cx, f, scope, &[])?;
     }
-    if options.produce.as_bool() == Some(true) {
-        cx.put(f, "cachedDataProduced", Local::boolean(false))?;
+    if let Some(bytes) = bytes {
+        let bytes = cached::buffer(cx, &bytes)?;
+        // (the other way round than in vm.Script)
+        cx.put(f, "cachedDataProduced", Local::boolean(true))?;
+        cx.put(f, "cachedData", bytes)?;
     }
     if !options.cached.is_undefined() {
-        cx.put(f, "cachedDataRejected", Local::boolean(true))?;
+        cx.put(f, "cachedDataRejected", Local::boolean(is_rejected))?;
     }
     Ok(f)
 }
@@ -421,6 +439,7 @@ mod tests {
 
     #[test]
     fn a_name_in_a_message_is_quoted_as_json() {
+        assert_eq!(quoted_units([0x61, 0xd83d]), r#""a\ud83d""#);
         assert_eq!(quoted("a\"b\\c\n\u{1}\u{e9}"), r#""a\"b\\c\n\u0001é""#);
     }
 

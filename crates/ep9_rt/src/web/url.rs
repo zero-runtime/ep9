@@ -157,8 +157,7 @@ pub(crate) fn is_uncloneable<'s>(
 }
 
 fn brands<'s>(cx: &mut Cx<'s>) -> JsResult<Brands<'s>> {
-    // (each function that clones is one of the main realm, also when code of a context calls it)
-    let list = keep::own(cx, Own::UrlBrands)?;
+    let list = keep::in_main_realm(cx, |cx| keep::own(cx, Own::UrlBrands))?;
     match slots::<3>(cx, list, 0)?.map(|name| cx.as_key(name)) {
         [Some(url), Some(params), Some(pattern)] => Ok([url, params, pattern]),
         _ => Err(broken_record(cx)),

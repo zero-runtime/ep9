@@ -765,7 +765,7 @@ fn root_of<'s>(cx: &mut Cx<'s>, map: Local<'s>, ty: Local<'s>, name: &str) -> Js
 // ---- warnings and errors -------------------------------------------------------------------------------
 
 /// `process[name]` of the runtime, and the process object.
-fn process_member<'s>(cx: &mut Cx<'s>, name: &str) -> JsResult<(Local<'s>, Local<'s>)> {
+pub(crate) fn process_member<'s>(cx: &mut Cx<'s>, name: &str) -> JsResult<(Local<'s>, Local<'s>)> {
     let k = keep::of_global(cx)?;
     let process = get(cx, k, "node:process")?;
     Ok((js::get(cx, process, name)?, process))
@@ -773,7 +773,11 @@ fn process_member<'s>(cx: &mut Cx<'s>, name: &str) -> JsResult<(Local<'s>, Local
 
 /// `process.emitWarning(w)` for `w = new Error(text)` with `fields` set on it.
 #[cold]
-fn emit_warning<'s>(cx: &mut Cx<'s>, text: Text, fields: &[(&str, Local<'s>)]) -> JsResult<()> {
+pub(crate) fn emit_warning<'s>(
+    cx: &mut Cx<'s>,
+    text: Text,
+    fields: &[(&str, Local<'s>)],
+) -> JsResult<()> {
     let text = text.finish(cx)?;
     let proto = cx.intrinsic(IntrinsicId::ErrorPrototype);
     let w: Local<'s> = cx.new_error_object(proto, Some(text)).into();
@@ -944,7 +948,7 @@ impl<'s> Options<'s> {
     }
 
     /// `{ once: true, [kWeakHandler]: retainer, [kResistStopPropagation]: true }`.
-    fn weak_once(retainer: Local<'s>) -> Options<'s> {
+    pub(crate) fn weak_once(retainer: Local<'s>) -> Options<'s> {
         Options {
             once: Local::boolean(true),
             weak: retainer,

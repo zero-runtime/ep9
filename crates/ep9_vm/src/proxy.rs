@@ -85,6 +85,7 @@ use crate::descriptor::Desc;
 use crate::error::{Part::Key, Part::Text, bounded_message, stack_overflow, throw_error};
 use crate::exotic;
 use crate::frame::{HOLE, NULL, UNDEFINED, int32_bits, int32_of};
+use crate::guard;
 use crate::interp::Cx;
 use crate::key::{Probe, array_index_of, intern_key, is_property_key};
 use crate::kinds::{self as kind, is_callable, is_object, is_symbol};
@@ -156,6 +157,15 @@ pub(crate) fn proxy_create(cx: &mut Cx, target: u64, handler: u64) -> Res<u64> {
     object::init(c, obj::FIXED + 8 * field::TARGET, target);
     object::init(c, obj::FIXED + 8 * field::HANDLER, handler);
     Ok(c.to_value().to_bits())
+}
+
+/// A guarded global object (`guard.rs`): a proxy whose handler is the cell `mark`, which is no JS object. GC point.
+pub(crate) fn new_guarded(rt: &Runtime, target: u64, mark: u64) -> u64 {
+    debug_assert!(guard::is_mark(mark) && !is_callable(target));
+    let c = alloc_proxy_cell(rt, kind::PROXY, false);
+    object::init(c, obj::FIXED + 8 * field::TARGET, target);
+    object::init(c, obj::FIXED + 8 * field::HANDLER, mark);
+    c.to_value().to_bits()
 }
 
 /// The target field of a revoked proxy that has `[[Construct]]` (§10.5.14 step 7.b: a
@@ -1285,6 +1295,9 @@ fn complete(d: &mut Desc) {
 
 /// `p.[[GetPrototypeOf]]()` (§10.5.1). GC point.
 pub(crate) fn get_prototype_of(cx: &mut Cx, p: u64) -> Res<u64> {
+    if guard::is_mark(handler(p)) {
+        return property::try_get_prototype_of(cx, target(p));
+    }
     let t = trap(cx, p, TrapName::GetPrototypeOf)?;
     // 7. If trap is undefined, return ? target.[[GetPrototypeOf]]().
     if t.none() {
@@ -1322,6 +1335,9 @@ pub(crate) fn get_prototype_of(cx: &mut Cx, p: u64) -> Res<u64> {
 
 /// `p.[[SetPrototypeOf]](v)` (§10.5.2); `v` is an object or null. GC point.
 pub(crate) fn set_prototype_of(cx: &mut Cx, p: u64, v: u64) -> Res<bool> {
+    if guard::is_mark(handler(p)) {
+        return property::try_set_prototype_of(cx, target(p), v);
+    }
     let t = trap(cx, p, TrapName::SetPrototypeOf)?;
     // 7. If trap is undefined, return ? target.[[SetPrototypeOf]](V).
     if t.none() {
@@ -1352,6 +1368,9 @@ pub(crate) fn set_prototype_of(cx: &mut Cx, p: u64, v: u64) -> Res<bool> {
 
 /// `p.[[IsExtensible]]()` (§10.5.3). GC point.
 pub(crate) fn is_extensible(cx: &mut Cx, p: u64) -> Res<bool> {
+    if guard::is_mark(handler(p)) {
+        return target_extensible(cx, target(p));
+    }
     let t = trap(cx, p, TrapName::IsExtensible)?;
     // 6. If trap is undefined, return ? IsExtensible(target).
     if t.none() {
@@ -1381,6 +1400,10 @@ pub(crate) fn is_extensible(cx: &mut Cx, p: u64) -> Res<bool> {
 
 /// `p.[[PreventExtensions]]()` (§10.5.4). GC point.
 pub(crate) fn prevent_extensions(cx: &mut Cx, p: u64) -> Res<bool> {
+    if guard::is_mark(handler(p)) {
+        // (V8 refuses it for an object with interceptors)
+        return Ok(false);
+    }
     let t = trap(cx, p, TrapName::PreventExtensions)?;
     // 6. If trap is undefined, return ? target.[[PreventExtensions]]().
     if t.none() {
@@ -1406,6 +1429,9 @@ pub(crate) fn prevent_extensions(cx: &mut Cx, p: u64) -> Res<bool> {
 /// `property.rs` (an accessor's value is a new ACCESSOR_PAIR), or `None`. GC point.
 pub(crate) fn get_own_property(cx: &mut Cx, p: u64, key: u64) -> Res<Option<(u64, i32)>> {
     debug_assert!(is_property_key(key));
+    if guard::is_mark(handler(p)) {
+        return Ok(guard::own(cx, p, key)?.map(|d| stored(cx.rt(), &d)));
+    }
     let t = trap(cx, p, TrapName::GetOwnPropertyDescriptor)?;
     // 7. If trap is undefined, return ? target.[[GetOwnProperty]](P).
     if t.none() {
@@ -1521,6 +1547,11 @@ pub(crate) fn get_own_property(cx: &mut Cx, p: u64, key: u64) -> Res<Option<(u64
         }
     }
     // 18. Return resultDesc, in the stored form.
+    Ok(Some(stored(cx.rt(), &rd)))
+}
+
+/// A complete descriptor in the stored form of `property.rs`. GC point.
+fn stored(rt: &Runtime, rd: &Desc) -> (u64, i32) {
     let ec = |d: &Desc| {
         (if d.enumerable == Some(true) {
             attr::ENUMERABLE
@@ -1536,20 +1567,23 @@ pub(crate) fn get_own_property(cx: &mut Cx, p: u64, key: u64) -> Res<Option<(u64
         let get = rd.get.unwrap_or(UNDEFINED);
         let set = rd.set.unwrap_or(UNDEFINED);
         // GC point: `get` and `set` live in Rust locals.
-        let pair = crate::accessor::new_pair(cx.rt(), get, set);
-        return Ok(Some((pair, attr::ACCESSOR | ec(&rd))));
+        let pair = crate::accessor::new_pair(rt, get, set);
+        return (pair, attr::ACCESSOR | ec(rd));
     }
     let w = if rd.writable == Some(true) {
         attr::WRITABLE
     } else {
         0
     };
-    Ok(Some((rd.value.unwrap_or(UNDEFINED), w | ec(&rd))))
+    (rd.value.unwrap_or(UNDEFINED), w | ec(rd))
 }
 
 /// `p.[[DefineOwnProperty]](key, desc)` (§10.5.6). GC point.
 pub(crate) fn define_own_property(cx: &mut Cx, p: u64, key: u64, desc: Desc) -> Res<bool> {
     debug_assert!(is_property_key(key));
+    if guard::is_mark(handler(p)) {
+        return guard::define(cx, p, key, desc);
+    }
     let t = trap(cx, p, TrapName::DefineProperty)?;
     // 7. If trap is undefined, return ? target.[[DefineOwnProperty]](P, Desc).
     if t.none() {
@@ -1566,6 +1600,9 @@ pub(crate) fn define_own_property(cx: &mut Cx, p: u64, key: u64, desc: Desc) -> 
 /// `define_own_property` would. GC point.
 pub(crate) fn define_by_trap(cx: &mut Cx, p: u64, key: u64, desc: Desc) -> Res<Result<bool, u64>> {
     debug_assert!(is_property_key(key));
+    if guard::is_mark(handler(p)) {
+        return guard::define(cx, p, key, desc).map(Ok);
+    }
     let mut p = p;
     loop {
         let t = trap(cx, p, TrapName::DefineProperty)?;
@@ -1694,6 +1731,9 @@ fn non_configurable_define(cx: &mut Cx, key: u64) -> Throw {
 /// `p.[[HasProperty]](key)` (§10.5.7). GC point.
 pub(crate) fn has_property(cx: &mut Cx, p: u64, key: u64) -> Res<bool> {
     debug_assert!(is_property_key(key));
+    if guard::is_mark(handler(p)) {
+        return guard::has(cx, p, key);
+    }
     let rt = cx.rt();
     if call::human_fast_paths(rt)
         && rt.native_stack_ok()
@@ -1877,6 +1917,9 @@ pub(crate) fn has_property(cx: &mut Cx, p: u64, key: u64) -> Res<bool> {
 /// `p.[[Get]](key, receiver)` (§10.5.8). GC point.
 pub(crate) fn get(cx: &mut Cx, p: u64, key: u64, receiver: u64) -> Res<u64> {
     debug_assert!(is_property_key(key));
+    if guard::is_mark(handler(p)) {
+        return Ok(guard::get(cx, p, key, receiver)?.unwrap_or(UNDEFINED));
+    }
     let rt = cx.rt();
     // Direct cache for no-trap forwarding and verified `get(t, k) { return t[k]; }` traps on an
     // own data property of a plain OBJECT target: runs no JS, allocates nothing, and satisfies
@@ -2086,6 +2129,9 @@ pub(crate) fn get(cx: &mut Cx, p: u64, key: u64, receiver: u64) -> Res<u64> {
 pub(crate) fn set(cx: &mut Cx, p: u64, key: u64, v: u64, receiver: u64) -> Res<bool> {
     debug_assert!(is_property_key(key));
     debug_assert_ne!(v, HOLE);
+    if guard::is_mark(handler(p)) {
+        return guard::set(cx, p, key, v, receiver);
+    }
     let rt = cx.rt();
     // Direct cache for verified `set(t, k, v) { t[k] = v; return true; }` on an own writable data
     // property of a plain OBJECT target: runs no JS, updates the field in place (preserving
@@ -2248,6 +2294,9 @@ pub(crate) fn set(cx: &mut Cx, p: u64, key: u64, v: u64, receiver: u64) -> Res<b
 /// `p.[[Delete]](key)` (§10.5.10). GC point.
 pub(crate) fn delete(cx: &mut Cx, p: u64, key: u64) -> Res<bool> {
     debug_assert!(is_property_key(key));
+    if guard::is_mark(handler(p)) {
+        return guard::delete(cx, p, key);
+    }
     let t = trap(cx, p, TrapName::DeleteProperty)?;
     // 7. If trap is undefined, return ? target.[[Delete]](P).
     if t.none() {
@@ -2310,6 +2359,9 @@ fn length_of_array_like(cx: &mut Cx, o: u64) -> Res<f64> {
 
 /// `p.[[OwnPropertyKeys]]()` (§10.5.11) as a new array of keys (strings interned). GC point.
 pub(crate) fn own_property_keys(cx: &mut Cx, p: u64) -> Res<u64> {
+    if guard::is_mark(handler(p)) {
+        return guard::keys(cx, p);
+    }
     let t = trap(cx, p, TrapName::OwnKeys)?;
     // 7. If trap is undefined, return ? target.[[OwnPropertyKeys]]().
     if t.none() {

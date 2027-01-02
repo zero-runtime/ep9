@@ -276,6 +276,10 @@ fn bytes<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, v: Local<'s>) -> JsResult<
         let text = clone::cannot_clone(what);
         return Err(clone::data_clone_error(cx, k, &text));
     }
+    if !wire.shared.is_empty() {
+        let text = clone::cannot_clone("#<Histogram>");
+        return Err(clone::data_clone_error(cx, k, &text));
+    }
     let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
     let buffer = cx.allocate_array_buffer(proto, wire.bytes.len() as u64, None)?;
     cx.write_buffer_bytes(buffer, 0, &wire.bytes)?;
@@ -287,12 +291,8 @@ fn bytes<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, v: Local<'s>) -> JsResult<
 /// `v8.deserialize(buffer)`.
 fn value<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, buffer: Local<'s>) -> JsResult<Local<'s>> {
     let len = cx.array_buffer_byte_length(buffer)?;
-    let mut bytes: Vec<u8> = Vec::new();
-    cx.read_buffer_bytes(buffer, 0, len, &mut bytes)?;
-    let wire = clone::Wire {
-        bytes,
-        ..clone::Wire::default()
-    };
+    let mut wire = clone::Wire::default();
+    cx.read_buffer_bytes(buffer, 0, len, &mut wire.bytes)?;
     clone::read(cx, k, &wire, None, None)
 }
 

@@ -118,6 +118,15 @@ pub(crate) fn put_slot<'s>(
     cx.create_data_property_index_or_throw(a, i, v)
 }
 
+/// True if `v` is a `Headers`, `Request`, or `Response` of this runtime (all refused by `structuredClone`).
+pub(crate) fn is_uncloneable<'s>(cx: &mut Cx<'s>, v: Local<'s, JsObject>) -> JsResult<bool> {
+    let kept = keep::in_main_realm(cx, |cx| keep::own(cx, Own::Fetch))?;
+    let Some(lib) = Lib::from(kept) else {
+        return Ok(false);
+    };
+    Ok(class::is_uncloneable(cx, lib, v.into()))
+}
+
 /// The classes of the runtime: made at the first call.
 pub(crate) fn lib<'s>(cx: &mut Cx<'s>) -> JsResult<Lib<'s>> {
     let kept = keep::own(cx, Own::Fetch)?;

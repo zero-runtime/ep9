@@ -64,8 +64,8 @@
 )]
 
 use ep9_vm::{
-    Cx, IntrinsicId, JsObject, JsResult, JsString, Local, ObjectClass, PrimitiveType, PromiseState,
-    ScratchList,
+    Cx, IntrinsicId, IteratorPart, JsObject, JsResult, JsString, Local, ObjectClass, PrimitiveType,
+    PromiseState, ScratchList,
 };
 
 use super::util::types::{is_arguments_like, is_namespace_like};
@@ -497,7 +497,7 @@ pub(crate) fn primordial<'s>(cx: &mut Cx<'s>, name: &str) -> JsResult<Local<'s>>
 }
 
 /// The own enumerable string keys of `o` (`Object.keys`), as an array.
-fn own_enumerable_string_keys<'s>(
+pub(super) fn own_enumerable_string_keys<'s>(
     cx: &mut Cx<'s>,
     o: Local<'s, JsObject>,
 ) -> JsResult<Local<'s, JsObject>> {
@@ -1847,6 +1847,24 @@ impl<'s> Inspector<'_, 's> {
             } else {
                 Kind::Set
             };
+        } else if let Some((part, _)) = cx.collection_iterator_rest(o) {
+            // node's `getIteratorBraces`, and its `formatMapIterator` for pairs.
+            let name = match class {
+                Some(ObjectClass::MapIterator) => "Map Iterator",
+                _ => "Set Iterator",
+            };
+            let mut open = match tag.as_str() {
+                t if t == name => format!("[{name}] {{"),
+                "" => format!("[{name}] {{"),
+                t => format!("[{t}] [{name}] {{"),
+            };
+            if part == IteratorPart::Entry
+                && let Some(head) = open.strip_suffix(" Iterator] {")
+            {
+                open = format!("{head} Entries] {{");
+            }
+            braces = (open, "}".to_string());
+            kind = Kind::Rest;
         } else {
             let mut open = "{".to_string();
             kind = if o.is_callable() {
@@ -2549,6 +2567,7 @@ impl<'s> Inspector<'_, 's> {
                     ));
                 }
             }
+            Kind::Rest => self.rest_of_iterator(cx, o, recurse, &mut out)?,
             Kind::Promise => match cx.promise_state(o)? {
                 PromiseState::Pending => out.push(self.style(cx, "<pending>".into(), "special")?),
                 state => {
@@ -2608,6 +2627,47 @@ impl<'s> Inspector<'_, 's> {
             out.push(s);
         }
         Ok(out)
+    }
+
+    /// node's `formatMapIterator` and `formatSetIterInner`: the iterator does not move.
+    fn rest_of_iterator(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        recurse: usize,
+        out: &mut Vec<String>,
+    ) -> JsResult<()> {
+        let Some((part, Some(mut cursor))) = cx.collection_iterator_rest(o) else {
+            return Ok(());
+        };
+        let most = self.p.max_array.max(0.0);
+        let mut rest = 0u64;
+        self.indentation += 2;
+        while let Some((key, value)) = cx.collection_next(&mut cursor) {
+            if out.len() as f64 >= most {
+                rest += 1;
+                continue;
+            }
+            let text = match part {
+                IteratorPart::Key => self.value(cx, key, recurse)?,
+                IteratorPart::Item => self.value(cx, value, recurse)?,
+                IteratorPart::Entry => {
+                    let both: Vec<String> = vec![
+                        self.value(cx, key, recurse)?,
+                        self.value(cx, value, recurse)?,
+                    ];
+                    let braces = ("[".to_string(), "]".to_string());
+                    self.reduce(cx, o, both, "", &braces, Extras::Array, recurse)?
+                }
+            };
+            out.push(text);
+        }
+        self.indentation -= 2;
+        if rest > 0 {
+            let s = if rest > 1 { "s" } else { "" };
+            out.push(format!("... {rest} more item{s}"));
+        }
+        Ok(())
     }
 
     /// node's `reduceToSingleString`.
@@ -3014,7 +3074,7 @@ fn escape_key_symbol(s: &str) -> String {
 }
 
 /// The TypedArray name of a Table 71 row.
-fn typed_name(row: u8) -> &'static str {
+pub(crate) fn typed_name(row: u8) -> &'static str {
     match row {
         0 => "Int8Array",
         1 => "Uint8Array",
@@ -3727,6 +3787,8 @@ enum Kind {
     DataView,
     Map,
     Set,
+    /// What the iterator of a Map or Set has left.
+    Rest,
     Promise,
     Weak,
     Error,

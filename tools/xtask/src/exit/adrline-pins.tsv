@@ -7,7 +7,7 @@
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:70	crates/ep9_heap/src/layout.rs	^pub const PAGE_REMEMBERED_OFFSET: usize = 16;$	0
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:649	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:181	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:391	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:395	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:411	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:417	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0
 pin	H29-deopt-contract.md	docs/adr/H14-frames-and-dispatch.md:65-66	docs/adr/H14-frames-and-dispatch.md	^\*\*JIT frames \(Spike B, D21 placement \(a\); feature 	0	^\*\*JIT frames, placement \(b\) \(Spike B; 	0
@@ -294,7 +294,7 @@ history	H27-compiler-features.md	.github/scripts/dep-guards.sh:215-277	| 3 Verif
 # spec-int merge: three FIX values equal an older token of the same doc with another line (the H23:34
 # case), so the drift map would read them from that older commit; each is pinned to its line at HEAD.
 pin	H19-strings.md	`:307`	crates/ep9_vm/src/conv.rs	^pub\(crate\) fn type_of\(b: u64\) -> Atom \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:500	crates/ep9_vm/src/abi/mod.rs	^impl Drop for ArgsBuilder<'_> \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:504	crates/ep9_vm/src/abi/mod.rs	^impl Drop for ArgsBuilder<'_> \{	0
 pin	13-execution-modes.md	crates/ep9_vm/Cargo.toml:29	crates/ep9_vm/Cargo.toml	^jit = \["ep9_platform/jit"\]	0
 pin	13-execution-modes.md	crates/ep9_vm/Cargo.toml:32	crates/ep9_vm/Cargo.toml	^become = \[\]$	0
 # M7-P0 CONTRACT10 (MC-P5-FACTTOP): the M6-P5 and spec-int review rows of H16 and H17 cite the
@@ -680,7 +680,7 @@ pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:544	crates/
 # another line.
 pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:43	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0
 # Wave 1 (2026-12-22): H20 names `get_own_property` by a line number that it had at a3fb67e5c too, for `get_index`.
-pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1971	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1982	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
 # Wave 2 (2026-12-22): H09 names `Heap::collect_minor` by a line number that it had at fc368e1b4 too, for another line.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:1377	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
 # Wave 3 (2026-12-22): rule O13 keeps its line, but its text changed (the immutable context loads fuse too), so the
@@ -701,7 +701,7 @@ history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	Check
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	`cargo xtask adr-lint --base m4-p5` at f618a85: 2 FIX lines	05ed586a1	if rt\.kept_objects\.is_pending\(\) \{
 # T0-CONSTRUCT (2026-12-25): the comments on the count of a construct site and on the words of its frames changed in place.
 pin	H25-sandbox-readiness.md	crates/ep9_vm/src/construct_ic.rs:483-484	crates/ep9_vm/src/construct_ic.rs	^/// `call\:\:push_construct_stub\(cx, caller_fp, this, called, next_pc\)` and then$	0	^/// `call\:\:push_frame\(stub, 	0
-pin	H25-sandbox-readiness.md	crates/ep9_vm/src/array_buffer.rs:2583	crates/ep9_vm/src/array_buffer.rs	^    slots\[dv_slot::DATA\] = ExternalRef::to_word\(ExternalRef::new\(data\)\);$	0
+pin	H25-sandbox-readiness.md	crates/ep9_vm/src/array_buffer.rs:2594	crates/ep9_vm/src/array_buffer.rs	^    slots\[dv_slot::DATA\] = ExternalRef::to_word\(ExternalRef::new\(data\)\);$	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:104	crates/ep9_vm/src/builtins.rs	^pub enum IntrinsicId \{	0
 pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:27-28	crates/ep9_vm/src/construct_ic.rs	^//! \- The count of a handler counts the constructs of the cold path \(saturating\); a hit writes nothing$	0	^//!   \(V9\-D6\)\. The count of a site with no handler counts every construct, 	0
 pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:29-31	crates/ep9_vm/src/construct_ic.rs	^//!   body or T1 text makes, so it does not depend on the way\. The key and the initial shape are weak$	0	^//!   construct records again\.$	0
@@ -769,7 +769,7 @@ pin	H37-hint-side-table.md	docs/plan/09-milestones.md:253	docs/plan/09-milestone
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/isolate.rs:87	crates/ep9_vm/src/isolate.rs	^            vm_stack_slots: 1 << 20,$	0
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/mod.rs:147	crates/ep9_vm/src/interp/slow/mod.rs	^pub\(crate\) fn interrupt\(cx: &mut Cx, fp: \*mut u64\) -> u64 \{$	0
 # ASYNC-CONTEXT (2026-12-31): the new number stood in the same doc line at an older commit too, for another line.
-pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:96	crates/ep9_vm/src/abi/mod.rs	^const _\: \(\) \= \{$	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:100	crates/ep9_vm/src/abi/mod.rs	^const _\: \(\) \= \{$	0
 # Lane array-shift (2027-01-01): H09 names `PAGE_MASK`, `GRANULE` and `LINE_SIZE` by line numbers that it had at fc368e1b4 too, for other lines.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:34	crates/ep9_heap/src/layout.rs	^pub const PAGE_MASK: usize = \!\(PAGE_SIZE - 1\);$	0
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:36	crates/ep9_heap/src/layout.rs	^pub const GRANULE: usize = 8;$	0

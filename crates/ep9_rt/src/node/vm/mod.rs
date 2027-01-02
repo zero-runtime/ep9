@@ -21,30 +21,31 @@
 
 //! `node:vm` (map M4 W8; lane L5 design section 8 "later: vm"), all in Rust: a port of node's `lib/vm.js` (v24.22.1:
 //! the checks of the options of Script, createContext, compileFunction and the runIn* functions, in node's order).
-//! MIT (THIRD-PARTY-LICENSE, "Node.js"). A context is a realm of the isolate (`Cx::create_realm`, H22-Q3), joined to
-//! its sandbox by a sync in place of V8's interceptors; a script runs in it through `Cx::with_realm`. The sync, the
-//! arrow lines and the wrapper of compileFunction are ep9's own code.
+//! MIT (THIRD-PARTY-LICENSE, "Node.js"). A context is a realm of the isolate (`Cx::create_realm`, H22-Q3) whose
+//! global object reads and writes the sandbox (`context.rs`); a script runs in it through `Cx::with_realm`. The arrow
+//! lines and the wrapper of compileFunction are ep9's own code.
 //!
 //! | File | What |
 //! |---|---|
 //! | `mod.rs` | the exports, `createContext`, `isContext`, the units of the scripts, `codeGeneration.strings` |
-//! | `context.rs` | the realm of a context, and the sync of its global object with the sandbox |
+//! | `context.rs` | the realm of a context, and its global object, which reads and writes the sandbox |
 //! | `script.rs` | the classes, the options, `runIn*` |
 //! | `function.rs` | `compileFunction` |
 //! | `compile.rs` | the compile, the run and the import() policy |
+//! | `cached.rs`, `memory.rs` | cached data, `measureMemory` |
 //! | `arrow.rs` | node's arrow lines in front of a stack |
 //!
 //! ```text
 //!  all functions of the module have one record as closure data ([`VmItem`]), of the realm of `node:vm`
-//!  sandbox ─► (a WeakMap of the record) ─► the record of the context (`context.rs`) ─► G, the forwarders, …
+//!  sandbox ─► (a WeakMap of the record) ─► the record of the context (`context.rs`) ─► its global object
 //!  Script  ─► (a private field) ─► [id, code]; id ─► the unit in `Shared::vm` ([`Units`]), Rust data only
 //! ```
 //!
-//! Refused (ERR_INVALID_ARG_VALUE, "is not supported by ep9_rt"; never dropped): `timeout` (no script timeout),
-//! `breakOnSigint: true` (no SIGINT watch), `microtaskMode: 'afterEvaluate'` (one job queue per isolate; a host
-//! function runs no checkpoint, H40). `codeGeneration.strings: false` marks the realm ([`compile_strings`]), and
-//! `codeGeneration.wasm: false` holds as it is (no WebAssembly). Not built: cached data (`createCachedData` gives an
-//! empty Uint8Array; given cachedData is rejected), `measureMemory`, the vm.Module classes.
+//! Refused (ERR_INVALID_ARG_VALUE, "is not supported by ep9_rt"; never dropped): `timeout` and `breakOnSigint: true` (a
+//! stop of the isolate cannot be taken back, H23), `microtaskMode: 'afterEvaluate'` (one job queue per isolate; a host
+//! function runs no checkpoint, H40). `codeGeneration.strings: false` marks the realm
+//! ([`compile_strings`]), and `codeGeneration.wasm: false` holds as it is (no WebAssembly). Not built: the vm.Module
+//! classes.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -54,9 +55,11 @@
 )]
 
 mod arrow;
+mod cached;
 mod compile;
 mod context;
 mod function;
+mod memory;
 mod script;
 
 use std::cell::Cell;
@@ -67,8 +70,11 @@ use ep9_vm::{
     Throw, WellKnownSymbol,
 };
 
+pub(crate) use self::compile::refused_import;
 use self::compile::{Compiled, Import};
 use self::context::VmContext;
+pub(crate) use self::function::quoted_units;
+pub(crate) use self::memory::Contexts;
 use super::buffer::check::old_kind;
 use super::crypto::calls::{add, read, type_error};
 use super::crypto::data::Data;
@@ -149,9 +155,6 @@ enum VmItem {
     Constants,
     /// The WeakMap: sandbox (or the global object of a context of `DONT_CONTEXTIFY`) -> its record.
     Contexts,
-    /// The own keys of the last new global object, and their Set.
-    LastKeys,
-    LastBase,
     /// The FinalizationRegistry that drops the units of the scripts.
     Registry,
     /// The WeakSet of the objects with arrow lines.
@@ -243,6 +246,7 @@ fn exports_table(t: &mut HostTable) {
         "runInThisContext", 2, script::run_in_this_context;
         "isContext", 1, is_context;
         "compileFunction", 2, function::compile_function;
+        "measureMemory", 0, memory::measure_memory;
     }
     t.item("constants", VmItem::Constants as u32).enumerable();
 }
@@ -267,6 +271,23 @@ fn checked_find<'s>(
 ) -> JsResult<Option<VmContext<'s>>> {
     validate::object(cx, v, "object".into(), validate::ALLOW_ARRAY)?;
     context::find(cx, data, v)
+}
+
+/// The global object of the context of `v`; `None` if it has none (`worker_threads.moveMessagePortToContext`).
+pub(crate) fn global_of<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    v: Local<'s>,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    let vm = crate::node::get(cx, k, "node:vm")?;
+    let f = cx.get_v(vm, "isContext")?;
+    let Some(data) = Data::from(cx.closure_data(f)) else {
+        return Ok(None);
+    };
+    match context::find(cx, data, v)? {
+        Some(context) => Ok(Some(context.global(cx)?)),
+        None => Ok(None),
+    }
 }
 
 /// `isContext(object)`
@@ -402,7 +423,7 @@ fn create<'s>(
             options.into()
         }
     };
-    let strings = checked_strings(cx, data, options)?;
+    let options = checked_options(cx, data, options)?;
     if let Some(s) = sandbox
         && context::find(cx, data, s.into())?.is_some()
     {
@@ -411,14 +432,24 @@ fn create<'s>(
             "The contextObject was already contextified during options validation",
         ));
     }
-    Ok(context::make(cx, data, sandbox, strings)?.into())
+    Ok(context::make(cx, data, sandbox, options)?.into())
 }
 
-/// The checks of the options of `createContext`; gives `codeGeneration.strings`. `wasm: false` holds: there is no
-/// WebAssembly.
-fn checked_strings<'s>(cx: &mut Cx<'s>, data: Data<'s>, options: Local<'s>) -> JsResult<bool> {
+/// What a new context does.
+#[derive(Clone, Copy)]
+struct NewContext {
+    /// `codeGeneration.strings`.
+    strings: bool,
+}
+
+/// The checks of the options of `createContext`. `wasm: false` holds: there is no WebAssembly.
+fn checked_options<'s>(
+    cx: &mut Cx<'s>,
+    data: Data<'s>,
+    options: Local<'s>,
+) -> JsResult<NewContext> {
     if options.is_undefined() {
-        return Ok(true);
+        return Ok(NewContext { strings: true });
     }
     validate::object(cx, options, "options".into(), 0)?;
     let name = read(cx, options, "name")?;
@@ -453,7 +484,9 @@ fn checked_strings<'s>(cx: &mut Cx<'s>, data: Data<'s>, options: Local<'s>) -> J
     if !microtasks.is_undefined() {
         return Err(unsupported(cx, "options.microtaskMode", microtasks));
     }
-    Ok(strings.as_bool() != Some(false))
+    Ok(NewContext {
+        strings: strings.as_bool() != Some(false),
+    })
 }
 
 // ---- code from strings ----------------------------------------------------------------------------

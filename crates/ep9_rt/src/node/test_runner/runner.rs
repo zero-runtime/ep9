@@ -23,13 +23,14 @@ use super::tree::{
 };
 use super::wire::{self, Input, Part};
 use super::{
-    Data, Item, V, at, calls, cwd, events, func, glob, invoke, is_text, item, length, none, object,
+    Data, Item, V, at, calls, cwd, events, func, invoke, is_text, item, length, none, object,
     promise, push, report, resolve, run, show, text_of, with,
 };
 use crate::flow::{self, Flow, FlowState, Got, Next};
 use crate::keep;
 use crate::node::buffer::ViewBytes;
 use crate::node::errors::validate;
+use crate::node::fs::test_files;
 use crate::node::{line, shared};
 
 type Step<'s> = JsResult<Next<'s>>;
@@ -462,6 +463,12 @@ fn tag_filters<'s>(cx: &mut Cx<'s>, v: Option<V<'s>>) -> JsResult<Option<Vec<Str
 
 // ---- the files --------------------------------------------------------------------------------------------
 
+/// The files that a run with no pattern takes (node's `kDefaultPattern`).
+fn default_pattern(typescript: bool) -> String {
+    let more = if typescript { ",ts,mts,cts" } else { "" };
+    format!("**/{{test,test/**/*,test-*,*[._-]test}}.{{js,mjs,cjs{more}}}")
+}
+
 /// `createTestFileList(patterns, cwd)`; undefined: no patterns.
 fn found_files<'s>(cx: &mut Cx<'s>, globs: Option<V<'s>>, dir: &str) -> JsResult<V<'s>> {
     let mut given = match globs {
@@ -469,16 +476,19 @@ fn found_files<'s>(cx: &mut Cx<'s>, globs: Option<V<'s>>, dir: &str) -> JsResult
         None => Vec::new(),
     };
     if given.is_empty() {
-        given.push(glob::DEFAULT.to_string());
+        given.push(default_pattern(shared(cx)?.node.on("--strip-types")));
     }
-    let found = glob::find(cx, &given, dir)?;
-    if globs.is_some() && found.files.is_empty() && !found.has_magic {
+    let k = super::keep(cx)?;
+    let patterns = calls::texts(cx, &mut given.iter().map(String::as_str))?;
+    let (files, has_magic) = test_files(cx, k, patterns.into(), dir)?;
+    if globs.is_some() && length(cx, files) == 0 && !has_magic {
         let text = calls::text(cx, &format!("Could not find '{}'", given.join(", ")))?;
         super::call_of(cx, "node:console", "error", &[text])?;
         let process = item(cx, Item::Process)?;
         invoke(cx, process, "exit", &[Local::int32(1)])?;
     }
-    Ok(calls::texts(cx, &mut found.files.iter().map(String::as_str))?.into())
+    // (the order of the code units: `sort` of an array with no function)
+    invoke(cx, files, "sort", &[])
 }
 
 /// The files of this shard, as a list of its own.

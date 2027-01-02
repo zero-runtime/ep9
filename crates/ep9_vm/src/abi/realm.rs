@@ -62,6 +62,21 @@ impl<'s> Cx<'s> {
         r
     }
 
+    /// Gives the realm with the ordinary global object `inner` ([`Cx::create_realm`]) a new global object, the one
+    /// returned: `hooks` answer its internal methods for a key, with `data` in hand. `this` of its scripts, its
+    /// `globalThis`, and each global name are of the new object from now on; `inner` keeps the builtins. An isolate has
+    /// one set of hooks. `None`, and nothing changed: `inner` is no such object, or its realm is the current one. GC
+    /// point.
+    pub fn guard_global(
+        &mut self,
+        inner: Local<'s, JsObject>,
+        hooks: &'static crate::GlobalHooks,
+        data: impl Into<Local<'s>>,
+    ) -> Option<Local<'s, JsObject>> {
+        let data = data.into().bits();
+        crate::guard::guard(self.cx, inner.bits(), hooks, data).map(Self::local)
+    }
+
     /// [`Cx::evaluate_script`] in the realm whose global object is `global`: the script's
     /// global declarations, its `this` and every object it makes belong to that realm.
     ///

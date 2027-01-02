@@ -67,6 +67,7 @@ use super::crypto::data::Data;
 use super::crypto::lists::words;
 use super::errors::{self, host, validate};
 use super::net::{self, call, call_m, define, port_of, read, text};
+use super::perf_hooks::{self, Type};
 use super::{get, pool, shared, uv};
 use crate::keep;
 
@@ -493,6 +494,12 @@ enum Order {
 
 const ORDERS: [&str; 3] = ["verbatim", "ipv4first", "ipv6first"];
 
+impl Order {
+    fn name(self) -> &'static str {
+        ORDERS.get(self as usize).copied().unwrap_or_default()
+    }
+}
+
 /// The order with the name `v`; throws `ERR_INVALID_ARG_VALUE` for the argument `name`.
 fn order_of<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: &str) -> JsResult<Order> {
     let allowed = ORDERS.map(|o| cx.key(o).value());
@@ -732,7 +739,68 @@ fn lookup_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResu
         tick(cx, d, &[callback, e])?;
         return Ok(cx.new_object().into());
     }
+    time_lookup(cx, d, req.into(), name, ask)?;
     Ok(req.into())
+}
+
+/// The order of the question, or that of `dns.setDefaultResultOrder`.
+fn sorted_by<'s>(cx: &mut Cx<'s>, d: Data<'s>, ask: Ask) -> JsResult<Order> {
+    match ask.order {
+        Some(order) => Ok(order),
+        None => {
+            let order = d.item(cx, It::Order);
+            order_of(cx, order, "order")
+        }
+    }
+}
+
+/// For an observer of 'dns'.
+fn time_lookup<'s>(
+    cx: &mut Cx<'s>,
+    d: Data<'s>,
+    req: Local<'s>,
+    name: Local<'s>,
+    ask: Ask,
+) -> JsResult<()> {
+    perf_hooks::start(cx, req, ("lookup", Type::Dns), |cx| {
+        let order = sorted_by(cx, d, ask)?;
+        let o = cx.new_object();
+        define(cx, o, "hostname", name)?;
+        define(cx, o, "family", Local::int32(ask.family))?;
+        define(cx, o, "hints", Local::int32(ask.hints))?;
+        let is_verbatim = matches!(order, Order::Verbatim);
+        define(cx, o, "verbatim", Local::boolean(is_verbatim))?;
+        let order = cx.key(order.name()).value();
+        define(cx, o, "order", order)?;
+        Ok(o)
+    })
+}
+
+fn timed_lookup<'s>(cx: &mut Cx<'s>, req: Local<'s>, addresses: Local<'s>) -> JsResult<()> {
+    perf_hooks::stop(cx, req, Type::Dns, |cx, o| {
+        define(cx, o, "addresses", addresses)
+    })
+}
+
+fn time_service<'s>(
+    cx: &mut Cx<'s>,
+    req: Local<'s>,
+    address: Local<'s>,
+    port: u16,
+) -> JsResult<()> {
+    perf_hooks::start(cx, req, ("lookupService", Type::Dns), |cx| {
+        let o = cx.new_object();
+        define(cx, o, "host", address)?;
+        define(cx, o, "port", Local::int32(i32::from(port)))?;
+        Ok(o)
+    })
+}
+
+fn timed_service<'s>(cx: &mut Cx<'s>, req: Local<'s>, names: [Local<'s>; 2]) -> JsResult<()> {
+    perf_hooks::stop(cx, req, Type::Dns, |cx, o| {
+        define(cx, o, "hostname", names[0])?;
+        define(cx, o, "service", names[1])
+    })
 }
 
 fn bad_options<'s>(cx: &mut Cx<'s>, options: Local<'s>) -> ep9_vm::Throw {
@@ -756,7 +824,9 @@ fn on_lookup<'s>(
         callback,
         this,
         &[Local::null(), address, Local::int32(family)],
-    )
+    )?;
+    timed_lookup(cx, this, args.get(1))?;
+    Ok(Local::undefined())
 }
 
 /// `onlookupall(err, addresses)`.
@@ -772,7 +842,9 @@ fn on_lookup_all<'s>(
     }
     let d = Data::of(cx, &args)?;
     let all = with_families(cx, d, this, args.get(1))?;
-    cx.call(callback, this, &[Local::null(), all])
+    cx.call(callback, this, &[Local::null(), all])?;
+    timed_lookup(cx, this, all)?;
+    Ok(Local::undefined())
 }
 
 /// `onlookupservice(err, hostname, service)`.
@@ -786,7 +858,9 @@ fn on_service<'s>(
     if let Some(e) = failed(cx, this, args.get(0), "getnameinfo")? {
         return cx.call(callback, this, &[e]);
     }
-    cx.call(callback, this, &[Local::null(), args.get(1), args.get(2)])
+    cx.call(callback, this, &[Local::null(), args.get(1), args.get(2)])?;
+    timed_service(cx, this, [args.get(1), args.get(2)])?;
+    Ok(Local::undefined())
 }
 
 /// The error of the request `req`, if its status is one.
@@ -884,6 +958,7 @@ fn lookup_service_steps<'s>(
     let done = d.item(cx, It::OnService);
     define(cx, req, "oncomplete", done)?;
     ask_name(cx, d, req.into(), address, port)?;
+    time_service(cx, req.into(), address, port)?;
     Ok(req.into())
 }
 
@@ -955,6 +1030,8 @@ fn promises_lookup_steps<'s>(
     if errno != 0 {
         let e = host::dns_error(cx, errno, "getaddrinfo", name)?;
         call(cx, reject, &[e])?;
+    } else {
+        time_lookup(cx, d, req.into(), name, ask)?;
     }
     Ok(promise.promise.into())
 }
@@ -976,6 +1053,7 @@ fn promises_service_steps<'s>(
     define(cx, req, "resolve", promise.resolve)?;
     define(cx, req, "reject", promise.reject)?;
     ask_name(cx, d, req.into(), address, port)?;
+    time_service(cx, req.into(), address, port)?;
     Ok(promise.promise.into())
 }
 
@@ -999,20 +1077,25 @@ fn settle<'s>(
         call(cx, reject, &[e])?;
         return Ok(());
     }
+    let mut shown = first;
     let v = if is_name {
         let o = cx.new_object();
         define(cx, o, "hostname", first)?;
         define(cx, o, "service", service)?;
         o.into()
     } else if read(cx, req, "all")?.as_bool() == Some(true) {
-        with_families(cx, d, req, first)?
+        shown = with_families(cx, d, req, first)?;
+        shown
     } else {
         let (address, family) = first_of(cx, req, first)?;
         entry(cx, d, address, family)?
     };
     let resolve = read(cx, req, "resolve")?;
     call(cx, resolve, &[v])?;
-    Ok(())
+    match is_name {
+        true => timed_service(cx, req, [first, service]),
+        false => timed_lookup(cx, req, shown),
+    }
 }
 
 // ---- questions and answers ---------------------------------------------------------------------------------------------------
@@ -1040,13 +1123,7 @@ fn ask_addresses<'s>(
         _ => Family::Any,
     };
     let flags = ask.hints;
-    let order = match ask.order {
-        Some(order) => order,
-        None => {
-            let order = d.item(cx, It::Order);
-            order_of(cx, order, "order")?
-        }
-    };
+    let order = sorted_by(cx, d, ask)?;
     start(cx, d, req, INFO_REQ, move || {
         let mut found = socket::lookup(&name, family, flags);
         if let Ok(list) = &mut found {

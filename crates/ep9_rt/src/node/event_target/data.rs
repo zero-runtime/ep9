@@ -3,7 +3,7 @@
 //! private names, keys, prototypes, model objects), so Rust keeps none between two calls (H40 rule 4).
 //! The form is that of the trial (`web/class_data.rs`); an item has a name of an enum.
 
-use ep9_vm::{Args, Cx, JsArray, JsKey, JsObject, JsResult, Local, Throw};
+use ep9_vm::{Args, Cx, IntrinsicId, JsArray, JsKey, JsObject, JsResult, Local, Throw};
 
 /// The name of an item: an enum of the class, `as u64`.
 pub(crate) trait Item: Copy {
@@ -106,6 +106,44 @@ impl<'s> Data<'s> {
             return Ok(());
         }
         cx.create_data_property_index_or_throw(self.0, i.at(), v)
+    }
+
+    /// `{ [names[0]]: values[0], … }`. Item `i` is its model: a form that is made often.
+    pub(crate) fn new_like<const N: usize>(
+        self,
+        cx: &mut Cx<'s>,
+        i: impl Item,
+        names: &[&'static str; N],
+        values: &[Local<'s>; N],
+    ) -> JsResult<Local<'s, JsObject>> {
+        if let Some(like) = self.like(cx, i)
+            && let Some(o) = cx.new_object_from(like, values)
+        {
+            return Ok(o);
+        }
+        self.first_like(cx, i.at(), names, values)
+    }
+
+    #[cold]
+    fn first_like<const N: usize>(
+        self,
+        cx: &mut Cx<'s>,
+        i: u64,
+        names: &[&'static str; N],
+        values: &[Local<'s>; N],
+    ) -> JsResult<Local<'s, JsObject>> {
+        let proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+        let fields = names.map(|name| (cx.key(name), Local::undefined()));
+        let like = cx.new_template(proto, &fields);
+        cx.set_dense_item(self.0, i, like);
+        if let Some(o) = cx.new_object_from(like, values) {
+            return Ok(o);
+        }
+        let o = cx.new_object();
+        for (name, v) in names.iter().zip(values) {
+            cx.create_data_property_or_throw(o, *name, *v)?;
+        }
+        Ok(o)
     }
 }
 

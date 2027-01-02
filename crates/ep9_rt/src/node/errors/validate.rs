@@ -177,7 +177,7 @@ pub(crate) fn integer<'s>(
 /// What `validateObject` takes beside a plain object (its bits `kValidateObjectAllow..`).
 pub(crate) const ALLOW_NULL: i32 = 1;
 pub(crate) const ALLOW_ARRAY: i32 = 2;
-const ALLOW_FUNCTION: i32 = 4;
+pub(crate) const ALLOW_FUNCTION: i32 = 4;
 /// `kValidateObjectAllowObjects`.
 pub(super) const ALLOW_OBJECTS: i32 = ALLOW_ARRAY | ALLOW_FUNCTION;
 

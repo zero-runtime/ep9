@@ -98,9 +98,11 @@ pub(crate) enum Own {
     Serve,
     /// Original `Array.prototype.join` captured at realm bootstrap (`node/module`).
     ArrayJoin,
+    /// The main realm's global object, copied into `vm` contexts so cross-realm checks can inspect main-realm tables.
+    MainGlobal,
 }
 
-const OWN: usize = Own::ArrayJoin as usize + 1;
+const OWN: usize = Own::MainGlobal as usize + 1;
 
 /// Makes `K` and defines it on the global object (bootstrap; no user code ran yet).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
@@ -127,6 +129,7 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     let fixed = PropertyDescriptor::data(k.into(), false, false, false);
     cx.define_property_or_throw(g, sym, fixed)?;
     hide(cx, k)?;
+    set_own(cx, Own::MainGlobal, g)?;
     Ok(k)
 }
 
@@ -147,6 +150,54 @@ pub(crate) fn hide<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> 
         cx.define_property_or_throw(hidden, sym, fixed)?;
     }
     Ok(())
+}
+
+/// The main realm's global object (falls back to the current global in tests before `install`).
+pub(crate) fn main_global<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
+    match own(cx, Own::MainGlobal)?.as_object() {
+        Some(g) => Ok(g),
+        None => Ok(cx.global()),
+    }
+}
+
+/// True if `o` is the main realm's global object.
+pub(crate) fn is_main_global<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bool> {
+    Ok(own(cx, Own::MainGlobal)?.is_same_bits(&o))
+}
+
+/// Runs `f` in the main realm (no switch when already in the main realm).
+pub(crate) fn in_main_realm<'s, R>(
+    cx: &mut Cx<'s>,
+    f: impl FnOnce(&mut Cx<'s>) -> JsResult<R>,
+) -> JsResult<R> {
+    let Some(main) = own(cx, Own::MainGlobal)?.as_object() else {
+        return f(cx);
+    };
+    if cx.global().is_same_bits(&main) {
+        f(cx)
+    } else {
+        cx.with_realm(main, f)
+    }
+}
+
+/// Like `cx.runs_host(f, h)`, also matching host functions created in the main realm when called
+/// from a `vm` context realm (such as `moveMessagePortToContext`).
+pub(crate) fn runs_host_main<'s>(
+    cx: &mut Cx<'s>,
+    f: impl Into<Local<'s>>,
+    h: ep9_vm::HostFn,
+) -> JsResult<bool> {
+    let f = f.into();
+    if cx.runs_host(f, h) {
+        return Ok(true);
+    }
+    let Some(main) = own(cx, Own::MainGlobal)?.as_object() else {
+        return Ok(false);
+    };
+    if cx.global().is_same_bits(&main) {
+        return Ok(false);
+    }
+    cx.with_realm(main, |cx| Ok(cx.runs_host(f, h)))
 }
 
 /// The private record of the current realm. No code of a program runs, and none can change what is there.
